@@ -15,5 +15,5 @@ fn has(T: type) bool {
 }
 
 pub fn get(T: type) if (has(T)) @FieldType(@TypeOf(T.zrx_inspection), "value") else @TypeOf(.{}) {
-    return if (has(T)) T.zrx_inspection.value else .{};
+    return if (comptime has(T)) T.zrx_inspection.value else .{};
 }

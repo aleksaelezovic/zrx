@@ -49,3 +49,27 @@ test "a merged source and a worker body appear once" {
     try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, graph.nodes[comptime id(graph, "merge", 0)].parents);
     try std.testing.expectEqualSlices(usize, &.{comptime id(graph, "worker", 0)}, graph.nodes[comptime id(graph, "take", 0)].parents);
 }
+
+test "a request gets its own nested pipe without a listener or an Io" {
+    const http = z.ext.http;
+    const app = z.program(http.connections(), .{http.serve(.{http.status(.ok)})});
+    const graph = z.inspect(app);
+    const requests = comptime id(graph, "requests per connection", 0);
+    try std.testing.expectEqual(http.Request, graph.nodes[requests].declaration.?);
+    try std.testing.expectEqualSlices(usize, &.{requests}, graph.nodes[comptime id(graph, "http.status", 0)].parents);
+}
+
+test "an attempt joins both paths while a recover ends its error path" {
+    const app = z.program(z.fromValue(@as(u32, 2)), .{
+        z.attempt(.{z.take(1)}, error{Invalid}, .{z.skip(0)}),
+        z.recover(error{Invalid}, .{z.drain()}),
+        z.drain(),
+    });
+    const graph = z.inspect(app);
+    const join = comptime id(graph, "rejoin", 0);
+    try std.testing.expectEqualSlices(usize, &.{ comptime id(graph, "take", 0), comptime id(graph, "skip", 0) }, graph.nodes[join].parents);
+    const recovered = comptime id(graph, "handled downstream push error", 0);
+    try std.testing.expectEqual(error{Invalid}, graph.nodes[recovered].declaration.?);
+    try std.testing.expectEqualSlices(usize, &.{recovered}, graph.nodes[comptime id(graph, "drain", 0)].parents);
+    try std.testing.expectEqualSlices(usize, &.{comptime id(graph, "recover", 0)}, graph.nodes[comptime id(graph, "drain", 1)].parents);
+}

@@ -24,7 +24,7 @@ fn workerCount(comptime count: anytype) usize {
 
 fn Concurrent(comptime count: usize, comptime P: type) type {
     return struct {
-        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths, .boundary = true });
+        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
 
         fn paths(g: anytype, start: usize, continues: bool) usize {
             const worker = g.add(.{ .kind = .path, .name = "worker", .parents = &.{start} });

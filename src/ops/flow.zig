@@ -49,8 +49,6 @@ fn QueueFromBuffer(comptime Pointer: type) type {
 fn Queue(comptime capacity: usize, comptime Buffer: type) type {
     if (capacity == 0) @compileError("queue: capacity must be at least 1");
     return struct {
-        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .boundary = true });
-
         slots: Buffer,
 
         const Op = @This();
