@@ -36,6 +36,14 @@ pub fn each(comptime source_of: anytype, sub: anytype) Each(source_of, core.Norm
 
 fn Each(comptime source_of: anytype, comptime Sub: type) type {
     return struct {
+        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
+
+        fn paths(g: anytype, start: usize, _: bool) usize {
+            const source = g.add(.{ .kind = .source, .name = "source per item", .parents = &.{start} });
+            const end = g.pipe(Sub, source, true);
+            return g.add(.{ .kind = .path, .name = "tag with outer item", .parents = &.{end} });
+        }
+
         pipe: Sub,
 
         const Op = @This();
@@ -230,6 +238,15 @@ fn ErrorPath(comptime Given: type) type {
 
 fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
     return struct {
+        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
+
+        fn paths(g: anytype, start: usize, _: bool) usize {
+            const ok = g.pipe(Sub, start, true);
+            const failed = g.add(.{ .kind = .path, .name = "handled item error", .declaration = E, .parents = &.{start} });
+            const fallback = g.pipe(Path, failed, true);
+            return g.add(.{ .kind = .join, .name = "rejoin", .parents = &.{ ok, fallback } });
+        }
+
         pipe: Sub,
         path: Path,
 
@@ -381,6 +398,14 @@ pub fn recover(comptime handled: anytype, path: anytype) Recover(
 
 fn Recover(comptime E: type, comptime P: type) type {
     return struct {
+        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
+
+        fn paths(g: anytype, start: usize, _: bool) usize {
+            const failed = g.add(.{ .kind = .path, .name = "handled downstream push error", .declaration = E, .parents = &.{start} });
+            _ = g.pipe(P, failed, false);
+            return start;
+        }
+
         path: P,
 
         const Op = @This();

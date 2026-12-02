@@ -3,6 +3,7 @@
 - [Handlers and dependencies](#handlers-and-dependencies)
 - [Pipes](#pipes)
 - [Programs and systems](#programs-and-systems)
+- [Inspecting a program](#inspecting-a-program)
 - [Sources](#sources)
 - [Operators](#operators)
 - [Handler combinators](#handler-combinators)
@@ -172,6 +173,32 @@ so systems nest. With more than one program, each runs as a task of its own,
 so the `Io` must be able to run tasks concurrently; with one that cannot,
 the run fails with `error.ConcurrencyUnavailable`. A system of several
 programs can therefore always fail, and is run with a rescue.
+
+## Inspecting a program
+
+`zrx.inspect(app)` reads the source and pipe of a single `zrx.program` at
+compile time. It works before supplying bindings, including on an unfinished
+pipe. For example, a read-only analyzer can count incoming paths to joins:
+
+```zig
+const graph = zrx.inspect(app);
+const inputs_to_joins = comptime blk: {
+    var count: usize = 0;
+    for (graph.nodes) |node| {
+        if (node.kind == .join) count += node.parents.len;
+    }
+    break :blk count;
+};
+```
+
+A node's index identifies it within this graph. Its `parents` are earlier
+indices. A node also has a `kind`, a `name`, and, where available, its
+`declaration` (a Zig type) and zero-based arm or case `index`. Kinds are
+`source`, `operator`, `arm`, `case`, `otherwise`, `path` and `join`.
+A caller's own operator appears as one node. A rejoining route has one shared
+continuation. A worker body and an `each` source factory appear once.
+The graph describes declared possibilities. Predicates, error handling and
+runtime inputs determine which paths an item actually takes.
 
 ## Sources
 
