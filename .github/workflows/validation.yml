@@ -61,6 +61,10 @@ jobs:
       - name: Run native tests
         run: zig build test -Dcpu=baseline --summary all
 
+      - name: Inspect a downstream program
+        working-directory: examples/routing
+        run: zig build test
+
       - name: Run ReleaseFast native tests
         run: zig build test -Doptimize=ReleaseFast -Dcpu=baseline --summary all
 

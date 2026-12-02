@@ -89,21 +89,14 @@ item starts when the owner picks it up.
 - **proposed** `pairwise`, and `concat` of sources.
 - **proposed** `.publish` finding an existing destination before the run
   does its work, not only when it publishes.
-- **proposed** Consumers of the [read-only program graph](guide.md#inspecting-a-program).
-
-  - A visualizer could label route cases and error paths, then highlight
-    the path through a selected case. In `nquads-check`, selecting the
-    statement case would show its nested route to cleaned output or a
-    length diagnostic. [N-Quads check](../examples/nquads-check/README.md#the-pipe)
-  - A compile-time check could carry facts between stages. A
-    `filter(ge(10))` establishes that every emitted integer is at least
-    10. If a later handler needs that bound after a route rejoins, every
-    case that can emit must establish or preserve it.
-  - An optimizer could apply ordered, composable rewrite rules from zrx or
-    its extensions. For example, `fromSlice(items)` followed by
-    `skip(offset)` and `take(limit)` could iterate over a narrower slice
-    and jump directly to the first retained item. Two consecutive `take`s
-    were measured and gained nothing. The owner called rewrites a nice-to-have.
+- **proposed** A compile-time check over the [program graph](guide.md#inspecting-a-program)
+  could carry facts between stages. A `filter(ge(10))` establishes that every
+  emitted integer is at least 10. If a later handler needs that bound after
+  a route rejoins, every emitting case must establish or preserve it.
+- **proposed** Ordered, composable rewrite rules. For example, `fromSlice(items)`
+  followed by `skip(offset)` and `take(limit)` could iterate over a narrower
+  slice. Two consecutive `take`s were measured and gained nothing. The owner
+  called rewrites a nice-to-have.
 
 - **proposed** A compile-time warning for a handler that never looks at
   cancellation, such as a busy loop. Not now.

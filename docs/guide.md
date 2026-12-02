@@ -202,6 +202,20 @@ continuation. A worker body and an `each` source factory appear once.
 The graph describes declared possibilities. Predicates, error handling and
 runtime inputs determine which paths an item actually takes.
 
+The Graphviz extension consumes that same graph. To write DOT to a
+`*std.Io.Writer`, call `try zrx.ext.graphviz.write(graph, writer)`.
+From the repository root, the [routing app](../examples/routing/inspect.zig)
+can render its own program and create an interactive, offline HTML file:
+
+```sh
+(cd examples/routing && zig build) > routing.dot
+zig run tools/view_graph.zig < routing.dot > routing.html
+```
+
+The package includes `tools/view_graph.zig`. The viewer calls Graphviz's `dot` executable. Open `routing.html`
+and select `kind == .refund` to follow its negated cents to the shared sum.
+The DOT export needs only Zig.
+
 ## Sources
 
 | Source | Items |

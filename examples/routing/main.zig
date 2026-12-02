@@ -57,19 +57,20 @@ const journal = pipe(.{
     print(Stdout, "order {d}: {d}\n"),
 });
 
+const orders = [_]Order{
+    .{ .id = 1, .kind = .sale, .cents = 4_000 },
+    .{ .id = 2, .kind = .sale, .cents = 25_000 },
+    .{ .id = 3, .kind = .refund, .cents = 4_000 },
+};
+pub const app = program(fromSlice(&orders), .{
+    branch(.{
+        journal,
+        revenue,
+    }),
+}).provide(.{stdout(Stdout, 256)});
+
 pub fn main(init: std.process.Init) u8 {
     var exit: process.Exit = .{};
-    const orders = [_]Order{
-        .{ .id = 1, .kind = .sale, .cents = 4_000 },
-        .{ .id = 2, .kind = .sale, .cents = 25_000 },
-        .{ .id = 3, .kind = .refund, .cents = 4_000 },
-    };
-    const app = program(fromSlice(&orders), .{
-        branch(.{
-            journal,
-            revenue,
-        }),
-    }).provide(.{stdout(Stdout, 256)});
     // A run returns nothing: what ends it goes to a rescue, and here becomes
     // the exit status.
     app.run(.{ init.io, &exit, rescue(process.fail(.{ .prefix = null })) });

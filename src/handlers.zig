@@ -120,6 +120,8 @@ fn Verdict(comptime who: []const u8, comptime predicates: anytype, comptime last
 pub fn compose(comptime handlers: anytype) type {
     Handlers("compose", handlers);
     return struct {
+        pub const zrx_inspection = @import("inspection/metadata.zig").declare(.{ .steps = handlers });
+
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
@@ -338,6 +340,8 @@ pub fn reduce(comptime seed: anytype, comptime reducer: anytype) type {
 /// Projects a struct item to one of its fields: `map(field(.price))`.
 pub fn field(comptime name: @EnumLiteral()) type {
     return struct {
+        pub const zrx_inspection = @import("inspection/metadata.zig").declare(.{ .field = name });
+
         pub const zrx_handler = {};
 
         pub fn requires(comptime _: usize) []const type {
@@ -397,6 +401,8 @@ pub fn ge(comptime value: anytype) type {
 
 fn Comparison(comptime op: std.math.CompareOperator, comptime value: anytype) type {
     return struct {
+        pub const zrx_inspection = @import("inspection/metadata.zig").declare(.{ .comparison = op, .operand = value });
+
         pub const zrx_handler = {};
 
         pub fn requires(comptime _: usize) []const type {

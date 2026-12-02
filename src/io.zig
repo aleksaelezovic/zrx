@@ -66,6 +66,8 @@ pub fn write(comptime Role: type, comptime format: []const u8) Text("write", Rol
 fn Text(comptime who: []const u8, comptime Role: type, comptime format: []const u8, comptime flush: enum { every_item, at_end }) type {
     expectWriter(who, Role);
     return struct {
+        pub const zrx_inspection = @import("inspection/metadata.zig").declare(.{ .format = format });
+
         const Op = @This();
         pub const zrx_operator = {};
         pub const name = who;
