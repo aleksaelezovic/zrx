@@ -10,6 +10,7 @@
 
 // Composition
 pub const pipe = @import("pipe.zig").pipe;
+pub const inspect = @import("inspection.zig").inspect;
 pub const program = @import("program.zig").program;
 pub const system = @import("program.zig").system;
 

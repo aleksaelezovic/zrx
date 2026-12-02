@@ -89,10 +89,7 @@ item starts when the owner picks it up.
 - **proposed** `pairwise`, and `concat` of sources.
 - **proposed** `.publish` finding an existing destination before the run
   does its work, not only when it publishes.
-- **proposed** A program graph built by walking its source and pipe at
-  compile time. Each composite operator describes its own shape, and an
-  operator of the caller's own appears as one node. The same walk could
-  support several uses.
+- **proposed** Consumers of the [read-only program graph](guide.md#inspecting-a-program).
 
   - A visualizer could label route cases and error paths, then highlight
     the path through a selected case. In `nquads-check`, selecting the

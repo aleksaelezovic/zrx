@@ -153,6 +153,16 @@ fn Branch(comptime Ps: type) type {
     const pipes = di.types(Ps);
     const n = pipes.len;
     return struct {
+        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
+
+        fn paths(g: anytype, start: usize, _: bool) usize {
+            for (pipes, 0..) |P, i| {
+                const arm = g.add(.{ .kind = .arm, .name = "arm", .index = i, .parents = &.{start} });
+                _ = g.pipe(P, arm, false);
+            }
+            return start;
+        }
+
         pipes: Ps,
 
         const Op = @This();
@@ -290,6 +300,18 @@ fn Route(comptime Cs: type) type {
     const cases = di.types(Cs);
     const n = cases.len;
     return struct {
+        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
+
+        fn paths(g: anytype, start: usize, continues: bool) usize {
+            var ends: [n]usize = undefined;
+            for (cases, 0..) |C, i| {
+                const arm = g.add(.{ .kind = if (C.is_otherwise) .otherwise else .case, .name = if (C.is_otherwise) "otherwise" else "case", .declaration = C, .index = i, .parents = &.{start} });
+                ends[i] = g.pipe(C.Sub, arm, continues);
+            }
+            if (!cases[n - 1].is_otherwise) _ = g.add(.{ .kind = .path, .name = "no match: drop", .parents = &.{start} });
+            return if (continues) g.add(.{ .kind = .join, .name = "rejoin", .parents = &ends }) else start;
+        }
+
         cases: Cs,
 
         const Op = @This();
