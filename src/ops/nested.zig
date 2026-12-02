@@ -242,7 +242,7 @@ fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
 
         fn paths(g: anytype, start: usize, _: bool) usize {
             const ok = g.pipe(Sub, start, true);
-            const failed = g.add(.{ .kind = .path, .name = "handled item error", .declaration = E, .parents = &.{start} });
+            const failed = g.add(.{ .kind = .handled_error, .name = "handled item error", .declaration = E, .parents = &.{start} });
             const fallback = g.pipe(Path, failed, true);
             return g.add(.{ .kind = .join, .name = "rejoin", .parents = &.{ ok, fallback } });
         }
@@ -401,7 +401,7 @@ fn Recover(comptime E: type, comptime P: type) type {
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
 
         fn paths(g: anytype, start: usize, _: bool) usize {
-            const failed = g.add(.{ .kind = .path, .name = "handled downstream push error", .declaration = E, .parents = &.{start} });
+            const failed = g.add(.{ .kind = .handled_error, .name = "handled downstream push error", .declaration = E, .parents = &.{start} });
             _ = g.pipe(P, failed, false);
             return start;
         }

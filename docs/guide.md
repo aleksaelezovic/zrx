@@ -194,7 +194,9 @@ const inputs_to_joins = comptime blk: {
 A node's index identifies it within this graph. Its `parents` are earlier
 indices. A node also has a `kind`, a `name`, and, where available, its
 `declaration` (a Zig type) and zero-based arm or case `index`. Kinds are
-`source`, `operator`, `arm`, `case`, `otherwise`, `path` and `join`.
+`source`, `operator`, `arm`, `case`, `otherwise`, `path`, `handled_error` and `join`.
+For an `attempt` or `recover` error path, `kind` is `.handled_error` and
+`declaration` is the error-set type supplied to the operator.
 A caller's own operator appears as one node. A rejoining route has one shared
 continuation. A worker body and an `each` source factory appear once.
 The graph describes declared possibilities. Predicates, error handling and

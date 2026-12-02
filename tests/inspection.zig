@@ -62,14 +62,23 @@ test "a request gets its own nested pipe without a listener or an Io" {
 test "an attempt joins both paths while a recover ends its error path" {
     const app = z.program(z.fromValue(@as(u32, 2)), .{
         z.attempt(.{z.take(1)}, error{Invalid}, .{z.skip(0)}),
-        z.recover(error{Invalid}, .{z.drain()}),
+        z.recover(error{Disconnected}, .{z.drain()}),
         z.drain(),
     });
     const graph = z.inspect(app);
     const join = comptime id(graph, "rejoin", 0);
     try std.testing.expectEqualSlices(usize, &.{ comptime id(graph, "take", 0), comptime id(graph, "skip", 0) }, graph.nodes[join].parents);
-    const recovered = comptime id(graph, "handled downstream push error", 0);
-    try std.testing.expectEqual(error{Invalid}, graph.nodes[recovered].declaration.?);
+    const errors = comptime blk: {
+        var found: []const usize = &.{};
+        for (graph.nodes, 0..) |node, index| {
+            if (node.kind == .handled_error) found = found ++ .{index};
+        }
+        break :blk found;
+    };
+    try std.testing.expectEqual(2, errors.len);
+    try std.testing.expectEqual(error{Invalid}, graph.nodes[errors[0]].declaration.?);
+    const recovered = errors[1];
+    try std.testing.expectEqual(error{Disconnected}, graph.nodes[recovered].declaration.?);
     try std.testing.expectEqualSlices(usize, &.{recovered}, graph.nodes[comptime id(graph, "drain", 0)].parents);
     try std.testing.expectEqualSlices(usize, &.{comptime id(graph, "recover", 0)}, graph.nodes[comptime id(graph, "drain", 1)].parents);
 }

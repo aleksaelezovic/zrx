@@ -3,9 +3,9 @@ const di = @import("di.zig");
 const metadata = @import("inspection/metadata.zig");
 
 pub const Node = struct {
-    kind: enum { source, operator, arm, case, otherwise, path, join },
+    kind: enum { source, operator, arm, case, otherwise, path, handled_error, join },
     name: []const u8,
-    /// The source, operator or route case that declared this node, when present.
+    /// The associated declaration, when present. For handled_error this is the error-set type.
     declaration: ?type = null,
     /// Zero-based position of an arm in a branch or a case in a route.
     index: ?usize = null,
