@@ -24,6 +24,8 @@ fn Timed(comptime mode: Mode, comptime size: usize, comptime duration: Io.Durati
     if (size == 0) @compileError(who ++ ": size must be at least 1; pass a positive comptime size");
     if (duration.nanoseconds <= 0) @compileError(who ++ ": duration must be positive; pass e.g. `.fromSeconds(1)`");
     return struct {
+        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .boundary = true });
+
         const Op = @This();
         pub const zrx_operator = {};
         pub const name = who;

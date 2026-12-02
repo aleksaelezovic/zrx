@@ -50,6 +50,19 @@ test "a merged source and a worker body appear once" {
     try std.testing.expectEqualSlices(usize, &.{comptime id(graph, "worker", 0)}, graph.nodes[comptime id(graph, "take", 0)].parents);
 }
 
+test "the renderer uses graph structure and escapes format literals as label text" {
+    const p = z.program(z.fromValue(@as(u32, 7)), .{
+        z.route(.{z.when(z.lt(8), .{z.take(1)})}),
+        z.print(*std.Io.Writer, "<&> {d}\n"),
+    });
+    const graph = z.inspect(p);
+    var buffer: [2048]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try z.ext.graphviz.write(graph, &writer);
+    for ([_][]const u8{ "item &lt; 8", "&quot;&lt;&amp;&gt; {d}\\\\n&quot;", "<B>rejoin</B>" }) |part|
+        try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), part) != null);
+}
+
 test "a request gets its own nested pipe without a listener or an Io" {
     const http = z.ext.http;
     const app = z.program(http.connections(), .{http.serve(.{http.status(.ok)})});

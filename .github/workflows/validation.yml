@@ -61,6 +61,19 @@ jobs:
       - name: Run native tests
         run: zig build test -Dcpu=baseline --summary all
 
+      - name: Inspect a downstream program
+        working-directory: examples/routing
+        run: zig build test
+
+      - name: Check refund path selection in the browser
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v dot >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y graphviz
+          fi
+          bash examples/routing/tests/viewer.sh
+
       - name: Run ReleaseFast native tests
         run: zig build test -Doptimize=ReleaseFast -Dcpu=baseline --summary all
 

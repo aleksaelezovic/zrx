@@ -170,6 +170,8 @@ pub const checked = struct {
     pub const product = Reducer(.product, true);
 };
 
+const Description = struct {};
+
 const Operation = enum { add, sub, mul, div, mod };
 
 fn Binary(comptime operation: Operation, comptime is_checked: bool, comptime n: anytype) type {
@@ -177,6 +179,8 @@ fn Binary(comptime operation: Operation, comptime is_checked: bool, comptime n: 
     const who = (if (is_checked) "math.checked." else "math.") ++ name;
     expectOperand(who, "operand", n);
     return struct {
+        pub const zrx_math = .{ .mark = Description{}, .arithmetic = .{ .op = operation, .checked = is_checked, .operand = n } };
+
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
@@ -331,6 +335,8 @@ const Reduction = enum { sum, product, min, max, count };
 
 fn Reducer(comptime reduction: Reduction, comptime is_checked: bool) type {
     return struct {
+        pub const zrx_math = .{ .mark = Description{}, .reduction = (if (is_checked) "checked." else "") ++ @tagName(reduction) };
+
         pub const zrx_handler = {};
         const name = @tagName(reduction);
         const who = (if (is_checked) "math.checked." else "math.") ++ name;
