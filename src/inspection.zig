@@ -20,7 +20,7 @@ pub inline fn inspect(program: anytype) Graph {
 
 fn build(P: type) Graph {
     @setEvalBranchQuota(di.quota);
-    if (!@import("program.zig").isProgram(P) or !@hasField(P, "source") or !@hasField(P, "pipe"))
+    if (!@import("program.zig").isOwn(P) or !@hasField(P, "pipe"))
         @compileError("inspect expects one program made by zrx.program");
     var count: Builder = .{};
     count.walk(P);

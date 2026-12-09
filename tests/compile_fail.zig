@@ -2,6 +2,7 @@
 //! what to do instead. Each entry names a file in `compile_fail/` and the
 //! compile error it must produce (the build matches it as the end of a line).
 pub const cases = .{
+    .{ "inspect_custom_runnable", "inspect expects one program made by zrx.program" },
     .{ "concurrent_zero", "concurrent: worker count must be positive and fit in usize; pass a positive comptime count such as `concurrent(4, .{ ... })`" },
     .{ "concurrent_negative", "concurrent: worker count must be positive and fit in usize; pass a positive comptime count such as `concurrent(4, .{ ... })`" },
     .{ "concurrent_count_type", "concurrent: worker count must be an integer; pass a positive comptime count such as `concurrent(4, .{ ... })`" },
