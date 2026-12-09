@@ -245,6 +245,22 @@ Extension-owned fields are ordinary Zig fields, accessible directly, for
 example `DeductFee.zrx_meta.billing.unit`. These declarations describe
 compile-time facts and can be read before supplying run bindings.
 
+### Visualizing the graph
+
+The Graphviz extension consumes that same graph. To write DOT to a
+`*std.Io.Writer`, call `try zrx.ext.graphviz.write(graph, writer)`.
+From the repository root, the [routing app](../examples/routing/inspect.zig)
+can render its own program and create an interactive, offline HTML file:
+
+```sh
+(cd examples/routing && zig build) > routing.dot
+zig run tools/view_graph.zig < routing.dot > routing.html
+```
+
+The package includes `tools/view_graph.zig`. The viewer calls Graphviz's `dot` executable. Open `routing.html`
+and select `kind == .refund` to follow its negated cents to the shared sum.
+The DOT export needs only Zig.
+
 ## Sources
 
 | Source | Items |
