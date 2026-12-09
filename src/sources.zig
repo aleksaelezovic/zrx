@@ -198,6 +198,14 @@ fn Sources(comptime Given: type) type {
 fn Merge(comptime Ss: type) type {
     const members = di.types(Ss);
     return struct {
+        pub const zrx_inspection = @import("inspection/metadata.zig").declare(.{ .sources = inputs });
+
+        fn inputs(g: anytype) usize {
+            var ends: [members.len]usize = undefined;
+            for (members, 0..) |S, i| ends[i] = g.source(S);
+            return g.add(.{ .kind = .join, .name = "merge", .declaration = @This(), .parents = &ends });
+        }
+
         sources: Ss,
 
         pub const zrx_source = {};
@@ -315,6 +323,13 @@ fn Mark(comptime T: type, comptime tag: [:0]const u8, comptime S: type) type {
     const by_enum = @typeInfo(T) == .@"enum";
     const Out = if (by_enum) Tagged(T, S.Item) else T;
     return struct {
+        pub const zrx_inspection = @import("inspection/metadata.zig").declare(.{ .sources = input });
+
+        fn input(g: anytype) usize {
+            const inner = g.source(S);
+            return g.add(.{ .kind = .path, .name = tag, .declaration = @This(), .parents = &.{inner} });
+        }
+
         source: S,
 
         pub const zrx_source = {};

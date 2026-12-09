@@ -274,8 +274,8 @@ fn Member(comptime P: type, comptime Env: type, comptime rescued: bool) type {
 /// `runResolved` of theirs is theirs, and so is a `zrx_own`.
 const Own = struct {};
 
-fn isOwn(comptime M: type) bool {
-    return @hasDecl(M, "zrx_own") and @TypeOf(M.zrx_own) == Own;
+pub fn isOwn(comptime M: type) bool {
+    return @typeInfo(M) == .@"struct" and @hasDecl(M, "zrx_own") and @TypeOf(M.zrx_own) == Own;
 }
 
 /// Hands a member the environment its system resolved. A program or system
