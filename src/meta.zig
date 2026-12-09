@@ -1,0 +1,21 @@
+//! Read public facts from a declaration's zrx_meta.zrx namespace.
+fn Facts(Decl: type) type {
+    if (@typeInfo(Decl) != .@"struct" or !@hasDecl(Decl, "zrx_meta")) return @TypeOf(.{});
+    const T = @TypeOf(Decl.zrx_meta);
+    return if (@hasField(T, "zrx")) @FieldType(T, "zrx") else @TypeOf(.{});
+}
+
+/// The zrx namespace, or an empty record when the declaration has none.
+pub fn facts(Decl: type) Facts(Decl) {
+    return if (Facts(Decl) == @TypeOf(.{})) .{} else Decl.zrx_meta.zrx;
+}
+
+fn Handler(Op: type) type {
+    const T = Facts(Op);
+    return if (@hasField(T, "handler")) @FieldType(T, "handler") else void;
+}
+
+/// The function or composite handler published by an operator, if present.
+pub fn handler(Op: type) ?Handler(Op) {
+    return if (Handler(Op) == void) null else facts(Op).handler;
+}

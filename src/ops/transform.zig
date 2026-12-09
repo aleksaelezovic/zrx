@@ -13,6 +13,8 @@ pub fn map(comptime handler: anytype) Map(handler) {
 
 fn Map(comptime handler: anytype) type {
     return struct {
+        pub const zrx_meta = .{ .zrx = .{ .handler = handler } };
+
         const Op = @This();
         pub const zrx_operator = {};
         pub const name = "map";
@@ -47,6 +49,8 @@ pub fn filter(comptime predicate: anytype) Filter(predicate) {
 
 fn Filter(comptime predicate: anytype) type {
     return struct {
+        pub const zrx_meta = .{ .zrx = .{ .handler = predicate } };
+
         const Op = @This();
         pub const zrx_operator = {};
         pub const name = "filter";
@@ -198,6 +202,8 @@ const Mark = struct {};
 
 fn Accumulate(comptime kind: enum { scan, fold }, comptime Seed: type, comptime reducer: anytype) type {
     return struct {
+        pub const zrx_meta = .{ .zrx = .{ .handler = reducer } };
+
         seed: Seed,
 
         const Op = @This();
