@@ -10,6 +10,8 @@
 
 // Composition
 pub const pipe = @import("pipe.zig").pipe;
+pub const meta = @import("meta.zig");
+pub const inspect = @import("inspection.zig").inspect;
 pub const program = @import("program.zig").program;
 pub const system = @import("program.zig").system;
 
@@ -96,6 +98,7 @@ pub const lines = io.lines;
 
 /// Modules built on the contracts below. Each is compiled only when used.
 pub const ext = struct {
+    pub const graphviz = @import("ext/graphviz.zig");
     pub const json = @import("ext/json.zig");
     pub const http = @import("ext/http.zig");
     pub const pattern = @import("ext/pattern.zig");

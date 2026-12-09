@@ -3,6 +3,7 @@
 - [Handlers and dependencies](#handlers-and-dependencies)
 - [Pipes](#pipes)
 - [Programs and systems](#programs-and-systems)
+- [Inspecting a program](#inspecting-a-program)
 - [Sources](#sources)
 - [Operators](#operators)
 - [Handler combinators](#handler-combinators)
@@ -172,6 +173,93 @@ so systems nest. With more than one program, each runs as a task of its own,
 so the `Io` must be able to run tasks concurrently; with one that cannot,
 the run fails with `error.ConcurrencyUnavailable`. A system of several
 programs can therefore always fail, and is run with a rescue.
+
+## Inspecting a program
+
+`zrx.inspect(app)` reads the source and pipe of a single `zrx.program` at
+compile time. It works before supplying bindings, including on an unfinished
+pipe. For example, a read-only analyzer can count incoming paths to joins:
+
+```zig
+const graph = zrx.inspect(app);
+const inputs_to_joins = comptime blk: {
+    var count: usize = 0;
+    for (graph.nodes) |node| {
+        if (node.kind == .join) count += node.parents.len;
+    }
+    break :blk count;
+};
+```
+
+A node's index identifies it within this graph. Its `parents` are earlier
+indices. A node also has a `kind`, a `name`, and, where available, its
+`declaration` (a Zig type) and zero-based arm or case `index`. Kinds are
+`source`, `operator`, `arm`, `case`, `otherwise`, `path`, `handled_error` and `join`.
+For an `attempt` or `recover` error path, `kind` is `.handled_error` and
+`declaration` is the error-set type supplied to the operator.
+A caller's own operator appears as one node. A rejoining route has one shared
+continuation. A worker body and an `each` source factory appear once.
+The graph describes declared possibilities. Predicates, error handling and
+runtime inputs determine which paths an item actually takes.
+
+### Publishing operator metadata
+
+A custom operator can expose the handler it calls in a public `zrx_meta`
+declaration. Use the `zrx` namespace for the shared contract and a namespace
+named for your extension for its own facts. For example, inside a custom
+`DeductFee` operator:
+
+```zig
+const deduct = zrx.ext.math.sub(250); // also used by the stage's push
+
+pub const zrx_meta = .{
+    .zrx = .{ .handler = deduct },
+    .billing = .{ .unit = "cents" },
+};
+```
+
+`zrx.handler` holds the operator's actual comptime function or composite
+handler type. Its role depends on the operator: a map transforms, a filter
+tests, and a fold reduces. A reader can follow the same declarations for a
+built-in map or a custom operator:
+
+```zig
+for (graph.nodes) |node| {
+    if (node.kind != .operator) continue;
+    const h = zrx.meta.handler(node.declaration.?) orelse continue;
+    const a = zrx.ext.math.meta.arithmetic(h) orelse continue;
+    // Both DeductFee and map(math.sub(250)) give .sub, 250 and checked == false.
+    consume(a.op, a.operand, a.checked);
+}
+```
+
+Both readers return `null` when their fact is absent. Arithmetic preserves
+the operand's declared type. The math namespace also describes reducers
+through `zrx.ext.math.meta.reduction(h)` (`op`, `checked`).
+
+`zrx.meta.facts(Decl)` returns the raw `zrx` record, or an empty record.
+Other optional fields used by built-ins are `boundary` (a task boundary),
+`format` (a text sink's format), `steps` (a composition's handlers),
+`field` (a projected field), and `comparison` with its `operand`.
+Extension-owned fields are ordinary Zig fields, accessible directly, for
+example `DeductFee.zrx_meta.billing.unit`. These declarations describe
+compile-time facts and can be read before supplying run bindings.
+
+### Visualizing the graph
+
+The Graphviz extension consumes that same graph. To write DOT to a
+`*std.Io.Writer`, call `try zrx.ext.graphviz.write(graph, writer)`.
+From the repository root, the [routing app](../examples/routing/inspect.zig)
+can render its own program and create an interactive, offline HTML file:
+
+```sh
+(cd examples/routing && zig build) > routing.dot
+zig run tools/view_graph.zig < routing.dot > routing.html
+```
+
+The package includes `tools/view_graph.zig`. The viewer calls Graphviz's `dot` executable. Open `routing.html`
+and select `kind == .refund` to follow its negated cents to the shared sum.
+The DOT export needs only Zig.
 
 ## Sources
 

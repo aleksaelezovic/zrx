@@ -13,6 +13,7 @@
         "src",
         ".zigversion",
         "tests/compile_fail.zig",
+        "tools/view_graph.zig",
         "LICENSE",
         "README.md",
     },
