@@ -152,3 +152,28 @@ test "math reader preserves the operand type and accepts external declarations" 
     try std.testing.expectEqual(.mul, fact.op);
     try std.testing.expectEqual(@as(f32, 0.5), fact.operand);
 }
+
+test "the renderer uses graph structure and escapes format literals as label text" {
+    const p = z.program(z.fromValue(@as(u32, 7)), .{
+        z.route(.{z.when(z.lt(8), .{z.take(1)})}),
+        z.print(*std.Io.Writer, "<&> {d}\n"),
+    });
+    const graph = z.inspect(p);
+    var buffer: [2048]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try z.ext.graphviz.write(graph, &writer);
+    for ([_][]const u8{ "item &lt; 8", "&quot;&lt;&amp;&gt; {d}\\\\n&quot;", "<B>rejoin</B>" }) |part|
+        try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), part) != null);
+}
+
+test "the visualizer labels an external operator through its published handler" {
+    const p = z.program(z.fromValue(@as(i32, 1000)), .{
+        z.map(math.sub(250)), DeductFee{}, z.drain(),
+    });
+    var buf: [2048]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    const graph = z.inspect(p);
+    try z.ext.graphviz.write(graph, &writer);
+    for ([_][]const u8{ "<B>map</B><BR/>item - 250", "<B>deductFee</B><BR/>item - 250" }) |label|
+        try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), label) != null);
+}
