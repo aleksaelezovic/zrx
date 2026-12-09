@@ -202,6 +202,49 @@ continuation. A worker body and an `each` source factory appear once.
 The graph describes declared possibilities. Predicates, error handling and
 runtime inputs determine which paths an item actually takes.
 
+### Publishing operator metadata
+
+A custom operator can expose the handler it calls in a public `zrx_meta`
+declaration. Use the `zrx` namespace for the shared contract and a namespace
+named for your extension for its own facts. For example, inside a custom
+`DeductFee` operator:
+
+```zig
+const deduct = zrx.ext.math.sub(250); // also used by the stage's push
+
+pub const zrx_meta = .{
+    .zrx = .{ .handler = deduct },
+    .billing = .{ .unit = "cents" },
+};
+```
+
+`zrx.handler` holds the operator's actual comptime function or composite
+handler type. Its role depends on the operator: a map transforms, a filter
+tests, and a fold reduces. A reader can follow the same declarations for a
+built-in map or a custom operator:
+
+```zig
+for (graph.nodes) |node| {
+    if (node.kind != .operator) continue;
+    const h = zrx.meta.handler(node.declaration.?) orelse continue;
+    const a = zrx.ext.math.meta.arithmetic(h) orelse continue;
+    // Both DeductFee and map(math.sub(250)) give .sub, 250 and checked == false.
+    consume(a.op, a.operand, a.checked);
+}
+```
+
+Both readers return `null` when their fact is absent. Arithmetic preserves
+the operand's declared type. The math namespace also describes reducers
+through `zrx.ext.math.meta.reduction(h)` (`op`, `checked`).
+
+`zrx.meta.facts(Decl)` returns the raw `zrx` record, or an empty record.
+Other optional fields used by built-ins are `boundary` (a task boundary),
+`format` (a text sink's format), `steps` (a composition's handlers),
+`field` (a projected field), and `comparison` with its `operand`.
+Extension-owned fields are ordinary Zig fields, accessible directly, for
+example `DeductFee.zrx_meta.billing.unit`. These declarations describe
+compile-time facts and can be read before supplying run bindings.
+
 ## Sources
 
 | Source | Items |

@@ -170,13 +170,50 @@ pub const checked = struct {
     pub const product = Reducer(.product, true);
 };
 
-const Operation = enum { add, sub, mul, div, mod };
+pub const Operation = enum { add, sub, mul, div, mod };
+
+pub const meta = struct {
+    pub fn Arithmetic(Operand: type) type {
+        return struct { op: Operation, checked: bool, operand: Operand };
+    }
+
+    fn has(comptime h: anytype, comptime key: []const u8) bool {
+        if (@TypeOf(h) != type or @typeInfo(h) != .@"struct" or !@hasDecl(h, "zrx_meta")) return false;
+        const data = h.zrx_meta;
+        return @hasField(@TypeOf(data), "math") and @hasField(@TypeOf(data.math), key);
+    }
+
+    fn Record(comptime h: anytype) type {
+        return if (has(h, "arithmetic")) Arithmetic(@TypeOf(h.zrx_meta.math.arithmetic.operand)) else void;
+    }
+
+    /// Arithmetic as declared, with the original operand type.
+    pub fn arithmetic(comptime h: anytype) ?Record(h) {
+        if (Record(h) == void) return null;
+        const a = h.zrx_meta.math.arithmetic;
+        return .{ .op = a.op, .checked = a.checked, .operand = a.operand };
+    }
+
+    pub const ReductionInfo = struct { op: Reduction, checked: bool };
+
+    pub fn reduction(comptime h: anytype) ?ReductionInfo {
+        if (!has(h, "reduction")) return null;
+        const r = h.zrx_meta.math.reduction;
+        return .{ .op = r.op, .checked = r.checked };
+    }
+};
 
 fn Binary(comptime operation: Operation, comptime is_checked: bool, comptime n: anytype) type {
     const name = @tagName(operation);
     const who = (if (is_checked) "math.checked." else "math.") ++ name;
     expectOperand(who, "operand", n);
     return struct {
+        pub const zrx_meta = .{ .math = .{ .arithmetic = .{
+            .op = operation,
+            .checked = is_checked,
+            .operand = n,
+        } } };
+
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
@@ -327,10 +364,12 @@ pub const max = Reducer(.max, false);
 /// count is a `usize` unless the seed has a type.
 pub const count = Reducer(.count, false);
 
-const Reduction = enum { sum, product, min, max, count };
+pub const Reduction = enum { sum, product, min, max, count };
 
 fn Reducer(comptime reduction: Reduction, comptime is_checked: bool) type {
     return struct {
+        pub const zrx_meta = .{ .math = .{ .reduction = .{ .op = reduction, .checked = is_checked } } };
+
         pub const zrx_handler = {};
         const name = @tagName(reduction);
         const who = (if (is_checked) "math.checked." else "math.") ++ name;

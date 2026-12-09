@@ -26,6 +26,8 @@ fn Concurrent(comptime count: usize, comptime P: type) type {
     return struct {
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
 
+        pub const zrx_meta = .{ .zrx = .{ .boundary = true } };
+
         fn paths(g: anytype, start: usize, continues: bool) usize {
             const worker = g.add(.{ .kind = .path, .name = "worker", .parents = &.{start} });
             const end = g.pipe(P, worker, continues);

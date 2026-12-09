@@ -82,3 +82,73 @@ test "an attempt joins both paths while a recover ends its error path" {
     try std.testing.expectEqualSlices(usize, &.{recovered}, graph.nodes[comptime id(graph, "drain", 0)].parents);
     try std.testing.expectEqualSlices(usize, &.{comptime id(graph, "recover", 0)}, graph.nodes[comptime id(graph, "drain", 1)].parents);
 }
+
+const math = z.ext.math;
+
+const DeductFee = struct {
+    pub const name = "deductFee";
+    pub const zrx_operator = {};
+    pub const zrx_meta = .{
+        .zrx = .{ .handler = math.sub(250) },
+        .billing = .{ .unit = "cents" },
+    };
+
+    pub fn Out(_: type, In: type) type {
+        return In;
+    }
+
+    pub fn Stage(_: type, In: type) type {
+        return struct {
+            pub fn push(_: *@This(), item: In, down: anytype) !z.Flow {
+                return down.push(zrx_meta.zrx.handler.call(.{}, .{item}));
+            }
+        };
+    }
+};
+
+// Consumer code imports only the public zrx module.
+fn report(comptime graph: anytype) []const u8 {
+    var rows: []const u8 = "";
+    for (graph.nodes) |node| {
+        if (node.kind != .operator) continue;
+        const h = z.meta.handler(node.declaration.?) orelse continue;
+        const a = math.meta.arithmetic(h) orelse continue;
+        rows = rows ++ std.fmt.comptimePrint("{s}: {t} {d}, checked={}\n", .{
+            node.name, a.op, a.operand, a.checked,
+        });
+    }
+    return rows;
+}
+
+fn identity(n: i32) i32 {
+    return n;
+}
+
+fn record(out: *i32, n: i32) void {
+    out.* = n;
+}
+
+test "one external inspector reads both operators and skips missing facts" {
+    const p = z.program(z.fromValue(@as(i32, 1000)), .{
+        z.map(math.sub(250)), DeductFee{}, z.map(identity), z.forEach(record),
+    });
+    const graph = z.inspect(p);
+    try std.testing.expectEqualStrings("map: sub 250, checked=false\ndeductFee: sub 250, checked=false\n", comptime report(graph));
+    var output: i32 = 0;
+    p.run(.{&output});
+    try std.testing.expectEqual(500, output);
+}
+
+test "math reader preserves the operand type and accepts external declarations" {
+    const Example = struct {
+        pub const zrx_meta = .{ .math = .{ .arithmetic = .{
+            .op = .mul,
+            .operand = @as(f32, 0.5),
+            .checked = false,
+        } } };
+    };
+    const fact = comptime math.meta.arithmetic(Example).?;
+    try std.testing.expectEqual(math.meta.Arithmetic(f32), @TypeOf(fact));
+    try std.testing.expectEqual(.mul, fact.op);
+    try std.testing.expectEqual(@as(f32, 0.5), fact.operand);
+}
