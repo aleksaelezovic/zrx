@@ -103,6 +103,34 @@ fn countPull(pulls: *Pulls, _: u32) void {
     pulls.count += 1;
 }
 
+test "a slice applies its leading limits in order and starts fresh on reuse" {
+    const values = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    const window = pipe(.{ take(5), skip(2), take(std.math.maxInt(usize)), skip(1) });
+    const app = program(fromSlice(&values), .{ window, forEach(record) });
+    var seen: Numbers = .{};
+    app.run(.{&seen});
+    app.run(.{&seen});
+    try seen.expect(&.{ 4, 5, 4, 5 });
+}
+
+test "an empty window still finishes the stages that follow it" {
+    var seen: Numbers = .{};
+    const values = [_]u32{ 1, 2, 3 };
+    program(fromSlice(&values), .{ take(0), fold(7, add), forEach(record) }).run(.{&seen});
+    program(fromSlice(&values), .{ skip(4), fold(9, add), forEach(record) }).run(.{&seen});
+    try seen.expect(&.{ 7, 9 });
+}
+
+test "a window stops at an intervening handler" {
+    var seen: Numbers = .{};
+    var tapped: Numbers = .{};
+    const values = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    const work = .{ skip(1), tap(audit), skip(2), take(1), forEach(record) };
+    program(fromSlice(&values), work).run(.{ &seen, Audit{ .seen = &tapped } });
+    try tapped.expect(&.{ 2, 3, 4 });
+    try seen.expect(&.{4});
+}
+
 test "take stops the source as soon as it has enough" {
     var seen: Numbers = .{};
     var pulls: Pulls = .{};

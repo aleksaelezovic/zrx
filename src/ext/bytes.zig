@@ -15,6 +15,7 @@
 //! constant time.
 const std = @import("std");
 const di = @import("../di.zig");
+const values = @import("value.zig");
 
 // --- digests ------------------------------------------------------------------
 
@@ -243,13 +244,9 @@ fn Encode(comptime who: []const u8, comptime encoding: type) type {
     return struct {
         pub const zrx_handler = {};
 
-        pub fn requires(comptime _: usize) []const type {
-            return &.{};
-        }
-
         pub fn call(_: anytype, args: anytype) Encoded(who, encoding, di.types(@TypeOf(args))) {
             const Item = @TypeOf(args[0]);
-            if (comptime shapeOf(Item).? == .array) return encoding.array(@typeInfo(Item).array.len, &args[0]);
+            if (comptime values.bytes(Item).? == .array) return encoding.array(@typeInfo(Item).array.len, &args[0]);
             return .{ .item = args[0] };
         }
     };
@@ -266,7 +263,7 @@ fn Encoded(comptime who: []const u8, comptime encoding: type, comptime Args: []c
         item: Item,
 
         pub fn format(text: @This(), writer: *std.Io.Writer) std.Io.Writer.Error!void {
-            return encoding.print(writer, bytesOf(&text.item));
+            return encoding.print(writer, values.view(&text.item));
         }
     };
 }
@@ -287,12 +284,8 @@ pub fn fromHex(comptime len: usize) type {
     return struct {
         pub const zrx_handler = {};
 
-        pub fn requires(comptime _: usize) []const type {
-            return &.{};
-        }
-
         pub fn call(_: anytype, args: anytype) Decoded("bytes.fromHex", HexError, len, 2 * len, "hexadecimal digits", di.types(@TypeOf(args))) {
-            const text = bytesOf(&args[0]);
+            const text = values.view(&args[0]);
             if (text.len != 2 * len) return error.InvalidLength;
             var out: [len]u8 = undefined;
             _ = std.fmt.hexToBytes(&out, text) catch |err| switch (err) {
@@ -313,12 +306,8 @@ pub fn fromBase64(comptime codecs: std.base64.Codecs, comptime len: usize) type 
     return struct {
         pub const zrx_handler = {};
 
-        pub fn requires(comptime _: usize) []const type {
-            return &.{};
-        }
-
         pub fn call(_: anytype, args: anytype) Decoded("bytes.fromBase64", Base64Error, len, codecs.Encoder.calcSize(len), "characters of this alphabet", di.types(@TypeOf(args))) {
-            const text = bytesOf(&args[0]);
+            const text = values.view(&args[0]);
             const size = codecs.Decoder.calcSizeForSlice(text) catch return error.InvalidPadding;
             if (size != len) return error.InvalidLength;
             var out: [len]u8 = undefined;
@@ -353,57 +342,12 @@ fn Decoded(
     return E![len]u8;
 }
 
-// --- items that are bytes -----------------------------------------------------
-
-const Shape = enum {
-    /// `[n]u8`: the bytes, with a length known at compile time.
-    array,
-    /// `[]const u8`, or a pointer to an array: bytes that are elsewhere.
-    slice,
-    /// A value that holds its bytes and reads them with `text()`, as a `Line` does.
-    holder,
-};
-
-fn shapeOf(comptime T: type) ?Shape {
-    switch (@typeInfo(T)) {
-        .array => |array| return if (array.child == u8) .array else null,
-        .pointer => |pointer| switch (pointer.size) {
-            .slice => return if (pointer.child == u8) .slice else null,
-            .one => return switch (@typeInfo(pointer.child)) {
-                .array => |array| if (array.child == u8) .slice else null,
-                else => null,
-            },
-            else => return null,
-        },
-        .@"struct" => {
-            // Told by name: it is what a caller's own type may declare.
-            if (!@hasDecl(T, "text")) return null;
-            const reads = switch (@typeInfo(@TypeOf(T.text))) {
-                .@"fn" => |reads| reads,
-                else => return null,
-            };
-            if (reads.param_types.len != 1 or reads.param_types[0] != *const T or reads.return_type != []const u8) return null;
-            return .holder;
-        },
-        else => return null,
-    }
-}
-
 /// The shape of the one item a handler of this extension is asked about.
-fn Asked(comptime who: []const u8, comptime does: []const u8, comptime Args: []const type) Shape {
-    if (Args.len == 1) if (shapeOf(Args[0])) |shape| return shape;
+fn Asked(comptime who: []const u8, comptime does: []const u8, comptime Args: []const type) values.Bytes {
+    if (Args.len == 1) if (values.bytes(Args[0])) |shape| return shape;
     const number = Args.len == 1 and @typeInfo(Args[0]) == .int and std.mem.eql(u8, who, "bytes.hex");
     @compileError(
         who ++ ": " ++ does ++ ", got " ++ di.listTypes(Args) ++
             if (number) "; a number is written in hexadecimal by its format, as in `print(Role, \"{x:0>8}\")`" else "",
     );
-}
-
-/// The bytes of `item.*`, read where the item is.
-fn bytesOf(item: anytype) []const u8 {
-    return switch (comptime shapeOf(@TypeOf(item.*)).?) {
-        .array => item,
-        .slice => item.*,
-        .holder => item.text(),
-    };
 }

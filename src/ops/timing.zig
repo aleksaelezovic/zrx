@@ -27,17 +27,13 @@ fn Timed(comptime mode: Mode, comptime size: usize, comptime duration: Io.Durati
         pub const zrx_meta = .{ .zrx = .{ .boundary = true } };
 
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = who;
-
-        pub fn Out(comptime Env: type, comptime In: type) type {
-            if (!di.has(Env, Io)) @compileError(who ++ ": needs `std.Io` to run its timer task; pass `io` to `run(.{ io, ... })`");
-            return if (mode == .batch) Batch(In, size) else In;
-        }
+        pub const zrx_operator = who;
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
-            const Output = Out(Env, In);
+            if (!di.has(Env, Io)) @compileError(who ++ ": needs `std.Io` to run its timer task; pass `io` to `run(.{ io, ... })`");
             return struct {
+                pub const Output = if (mode == .batch) Batch(In, size) else In;
+
                 io: Io,
                 mutex: Io.Mutex,
                 changed: Io.Condition,

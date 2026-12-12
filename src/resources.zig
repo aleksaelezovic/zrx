@@ -15,6 +15,7 @@
 //! A `rescue` is the third kind of binding. It provides nothing and is not
 //! acquired: it stands outside the run, and is given what the run failed
 //! with once everything the run acquired has been released.
+const std = @import("std");
 const di = @import("di.zig");
 const failure = @import("failure.zig");
 const lift = @import("pipe.zig").lift;
@@ -34,19 +35,13 @@ fn Resource(comptime acquire: anytype, comptime release: anytype) type {
         pub const zrx_resource = {};
         pub const Provides = Value;
         pub const needs = di.merge(
-            di.requires("resource acquire", acquire, 0),
-            if (releases) di.requires("resource release", release, 1) else &.{},
+            di.signature("resource acquire", acquire, 0).needs,
+            if (releases) di.signature("resource release", release, 1).needs else &.{},
         );
 
         pub fn bind(_: @This(), env: anytype, next: anytype) !void {
-            const Env = @TypeOf(env);
-            const Acquire = di.Bound("resource acquire", acquire, Env, &.{});
-            const Release = if (releases) di.Bound("resource release", release, Env, &.{Value}) else void;
-
-            const open: Acquire = .init(env);
-            const close: Release = if (releases) .init(env) else {};
-            const value = try lift(open.call(.{}));
-            defer if (releases) close.call(.{value});
+            const value = try lift(di.invoke(acquire, env, .{}));
+            defer if (releases) di.invoke(release, env, .{value});
             return next.call(value);
         }
     };
@@ -77,13 +72,14 @@ pub fn rescue(comptime handler: anytype) Rescue(handler, @Tuple(&.{})) {
 fn Rescue(comptime handler: anytype, comptime Own: type) type {
     @setEvalBranchQuota(di.quota);
     if (!di.isHandler(handler)) @compileError("rescue: expected a handler `fn (deps..., err) void`, got `" ++ @typeName(@TypeOf(handler)) ++ "`");
-    const Declared: ?type = di.Param("rescue", handler, 1, 0);
+    const sig = di.signature("rescue", handler, 1);
+    const Declared = sig.data[0];
     if (Declared) |E| if (@typeInfo(E) != .error_set) @compileError(
         "rescue: the handler's data parameter is the failure of the run, so it must be an error set, `anyerror` or `anytype`, got `" ++ @typeName(E) ++ "`",
     );
     // Checked here, where the rescue is written, and not where it is
     // called: a run that cannot fail never calls it.
-    if (declaredReturn(handler)) |Returned| expectNothing(Returned);
+    if (sig.declared) |Returned| expectNothing(Returned);
     return struct {
         bindings: Own,
 
@@ -112,16 +108,11 @@ fn Rescue(comptime handler: anytype, comptime Own: type) type {
             // the handler is called with. With none, there is no call to
             // ask about, and asking would have the handler's body checked
             // against errors that cannot occur.
-            if (declaredReturn(handler) == null and callable(Taken(Possible)))
+            if (sig.declared == null and callable(Taken(Possible)))
                 expectNothing(di.Result("rescue", handler, &.{Taken(Possible)}));
             // Its own bindings must be acquirable from the values alone.
-            const own = plan(Own, Values, true, true);
-            var provided: []const type = di.types(Values);
-            for (own.resources) |i| provided = provided ++ [_]type{di.types(Own)[i].Provides};
-            for (own.values) |i| {
-                if (i < di.types(Own).len) provided = provided ++ [_]type{di.types(Own)[i]};
-            }
-            for (di.requires("rescue", handler, 1)) |Need| {
+            const provided = plan(Own, Values, .rescued).types;
+            for (sig.needs) |Need| {
                 if (contains(provided, Need)) continue;
                 if (contains(held, Need)) @compileError(
                     "rescue: the handler asks for `" ++ @typeName(Need) ++ "`, which a resource of the run provides. A rescue is called when the run is over " ++
@@ -140,7 +131,7 @@ fn Rescue(comptime handler: anytype, comptime Own: type) type {
             const T = Taken(@TypeOf(err));
             switch (failure.take(T, .taken, err)) {
                 .left => |rest| return rest,
-                .taken => |taken| return run(self.bindings, resolved(values, true), Handle(T){ .err = taken }),
+                .taken => |taken| return run(self.bindings, values, .rescued, Handle(T){ .err = taken }),
             }
         }
 
@@ -149,19 +140,11 @@ fn Rescue(comptime handler: anytype, comptime Own: type) type {
                 err: T,
 
                 pub fn call(body: @This(), env: anytype, comptime _: bool) !void {
-                    const bound: di.Bound("rescue", handler, @TypeOf(env), &.{T}) = .init(env);
-                    bound.call(.{body.err});
+                    di.invoke(handler, env, .{body.err});
                 }
             };
         }
     };
-}
-
-/// What `handler` says it returns, where that does not depend on what it
-/// is called with. Read from its type: nothing of its body is looked at.
-fn declaredReturn(comptime handler: anytype) ?type {
-    if (@typeInfo(@TypeOf(handler)) != .@"fn") return null; // a composite handler
-    return @typeInfo(@TypeOf(handler)).@"fn".return_type;
 }
 
 /// Whether a handler that takes `Taken` can be called at all.
@@ -186,19 +169,12 @@ fn OwnBindings(comptime A: type, comptime B: type) type {
     return Bindings(@Tuple(di.types(A) ++ di.types(B)));
 }
 
-/// Marks what only this file makes: a rescue, and an environment handed on
-/// as resolved. The type is private, so nothing a caller declares carries
-/// it, whatever the caller names its declarations. A resource is told by
-/// `zrx_resource` alone because that is the contract a caller writes one
-/// against; these two have no such contract.
+/// Only this library makes a rescue. A caller may have a dependency
+/// with a declaration of the same name.
 const Mark = struct {};
 
-fn isMarked(comptime B: type, comptime mark: []const u8) bool {
-    return @typeInfo(B) == .@"struct" and @hasDecl(B, mark) and @TypeOf(@field(B, mark)) == Mark;
-}
-
 fn isRescue(comptime B: type) bool {
-    return isMarked(B, "zrx_rescue");
+    return @typeInfo(B) == .@"struct" and @hasDecl(B, "zrx_rescue") and @TypeOf(B.zrx_rescue) == Mark;
 }
 
 fn isResource(comptime B: type) bool {
@@ -218,17 +194,30 @@ fn contains(comptime list: []const type, comptime T: type) bool {
 /// A tuple of bindings in which every type has one provider.
 pub fn Bindings(comptime Given: type) type {
     @setEvalBranchQuota(di.quota);
-    const list = di.types(di.Normalized(Given));
-    for (list, 0..) |B, i| for (list[0..i]) |Earlier| {
-        if (isRescue(Earlier) and isRescue(B)) @compileError(
-            "zrx: two `rescue` bindings are given together, but the failure of a run goes to one place; keep one. Given to `run`, a rescue replaces the one a program provides",
-        );
-        if (isRescue(Earlier) or isRescue(B)) continue;
-        if (Provided(Earlier) == Provided(B)) @compileError(
-            "zrx: dependency type `" ++ @typeName(Provided(B)) ++ "` is provided twice, by " ++ describe(Earlier) ++ " and by " ++ describe(B) ++
-                "; keep one of them, or have one provide a distinct struct type",
-        );
-    };
+    if (!di.isTuple(Given)) @compileError("zrx: dependencies must be a tuple such as `.{ io, logger }`, got `" ++ @typeName(Given) ++ "`");
+    const list = di.types(Given);
+    for (list, 0..) |B, i| {
+        switch (@typeInfo(B)) {
+            .type, .comptime_int, .comptime_float, .enum_literal, .null, .undefined, .noreturn, .void => @compileError(
+                "zrx: dependency " ++ std.fmt.comptimePrint("{d}", .{i}) ++ " has type `" ++ @typeName(B) ++
+                    "`; a dependency is a runtime value keyed by its type, so give it a named type",
+            ),
+            else => {},
+        }
+        for (list[0..i]) |Earlier| {
+            if (Earlier == B) @compileError(
+                "zrx: dependency type `" ++ @typeName(B) ++ "` is provided twice; wrap one in a distinct struct type to tell them apart",
+            );
+            if (isRescue(Earlier) and isRescue(B)) @compileError(
+                "zrx: two `rescue` bindings are given together, but the failure of a run goes to one place; keep one. Given to `run`, a rescue replaces the one a program provides",
+            );
+            if (isRescue(Earlier) or isRescue(B)) continue;
+            if (Provided(Earlier) == Provided(B)) @compileError(
+                "zrx: dependency type `" ++ @typeName(Provided(B)) ++ "` is provided twice, by " ++ describe(Earlier) ++ " and by " ++ describe(B) ++
+                    "; keep one of them, or have one provide a distinct struct type",
+            );
+        }
+    }
     return @Tuple(list);
 }
 
@@ -236,28 +225,10 @@ fn describe(comptime B: type) []const u8 {
     return if (isResource(B)) "`" ++ @typeName(B) ++ "`" else "a value";
 }
 
-/// An environment handed on as it is: every element is a value, whatever
-/// its type looks like. A system gives its programs what it resolved this
-/// way; sorting those values into values and resources a second time would
-/// take a value that has the shape of a binding for a binding. `rescued`
-/// says whether a rescue already stands outside: a program's own is then
-/// left out, as a default is that `run` replaces.
-pub fn Resolved(comptime Env: type, comptime is_rescued: bool) type {
-    return struct {
-        env: Env,
-
-        pub const zrx_resolved: Mark = .{};
-        pub const rescued = is_rescued;
-    };
-}
-
-pub fn resolved(env: anytype, comptime rescued: bool) Resolved(@TypeOf(env), rescued) {
-    return .{ .env = env };
-}
-
-fn isResolved(comptime Given: type) bool {
-    return isMarked(Given, "zrx_resolved");
-}
+/// Only a public run interprets its argument as bindings. An inner
+/// scope inherits values, even when one has the shape of a resource.
+/// With an outer rescue the inner scope also omits its default rescue.
+pub const Input = enum { bindings, values, rescued };
 
 /// Positions in `defaults ++ given`: the values, then the resources in the
 /// order they are acquired, and the rescue that stands outside them all.
@@ -265,6 +236,16 @@ const Plan = struct {
     values: []const usize,
     resources: []const usize,
     rescue: ?usize,
+    /// In acquisition order, first the plain values, then resource outputs.
+    types: []const type,
+
+    fn Values(comptime self: Plan) type {
+        return @Tuple(self.types[0..self.values.len]);
+    }
+
+    fn held(comptime self: Plan) []const type {
+        return self.types[self.values.len..];
+    }
 };
 
 /// Plain values come first. Then, again and again, the first resource in
@@ -273,8 +254,9 @@ const Plan = struct {
 /// neither a value nor a resource and takes no part in the order: one that
 /// is given replaces a default one, and so does one that already stands
 /// outside (`rescued`).
-fn plan(comptime Defaults: type, comptime Given: type, comptime given_values: bool, comptime rescued: bool) Plan {
+fn plan(comptime Defaults: type, comptime Given: type, comptime input: Input) Plan {
     @setEvalBranchQuota(di.quota);
+    const given_values = input != .bindings;
     const given = if (given_values) di.types(Given) else di.types(Bindings(Given));
     const all = di.types(Defaults) ++ given;
     const overridable = di.types(Defaults).len;
@@ -287,7 +269,7 @@ fn plan(comptime Defaults: type, comptime Given: type, comptime given_values: bo
         // In a resolved environment every element is a value.
         const bound = i < overridable or !given_values;
         if (bound and isRescue(B)) {
-            if (i >= overridable or (guard == null and !rescued)) guard = i;
+            if (input != .rescued) guard = i;
             continue :next;
         }
         if (i < overridable) for (given) |Over| {
@@ -315,7 +297,7 @@ fn plan(comptime Defaults: type, comptime Given: type, comptime given_values: bo
         }
         @compileError(stuck(all, pending, available));
     }
-    return .{ .values = values, .resources = resources, .rescue = guard };
+    return .{ .values = values, .resources = resources, .rescue = guard, .types = available };
 }
 
 /// Why none of `pending` can be acquired: a need nobody provides, or
@@ -352,55 +334,62 @@ fn stuck(comptime all: []const type, comptime pending: []const usize, comptime a
     return text ++ ". Pass one of these as a value, or build it from something else.";
 }
 
+/// A per-item scope can add bindings to a resolved environment. It cannot
+/// replace a dependency of its parent or handle failures of the whole run.
+pub fn Inner(comptime Outer: type, comptime Local: type) type {
+    @setEvalBranchQuota(di.quota);
+    if (!di.isTuple(Local)) @compileError("using: the handler must return a tuple of bindings, got `" ++ @typeName(Local) ++ "`; return `.{ binding }` for one binding");
+    const Checked = Bindings(Local);
+    for (di.types(Checked)) |B| {
+        if (isRescue(B)) @compileError("using: a rescue belongs to the run; bind it with `run` or `provide`");
+        if (di.has(Outer, Provided(B))) @compileError("using: `" ++ @typeName(Provided(B)) ++ "` is already provided outside the sub-pipe; use a distinct type for the local binding");
+    }
+    return @Tuple(plan(Checked, Outer, .rescued).types);
+}
+
 /// Calls `program.call(env, rescued)` with the environment built from
 /// `given` and from the `defaults` it does not replace. Resources are held
 /// around the call and released in the reverse of the order they were
 /// acquired in. A rescue among the bindings stands outside all of that: it
 /// is given what the call or a resource failed with, after the release.
-/// `rescued` tells the body whether a rescue stands outside it.
-pub fn run(defaults: anytype, given: anytype, program: anytype) !void {
-    const Given = @TypeOf(given);
-    if (comptime isResolved(Given)) return runWith(defaults, given.env, true, Given.rescued, program);
-    return runWith(defaults, given, false, false, program);
-}
-
-fn runWith(defaults: anytype, given: anytype, comptime given_values: bool, comptime rescued: bool, program: anytype) !void {
+pub fn run(defaults: anytype, given: anytype, comptime input: Input, program: anytype) !void {
     const Defaults = @TypeOf(defaults);
     const Given = @TypeOf(given);
-    const order = comptime plan(Defaults, Given, given_values, rescued);
+    const order = comptime plan(Defaults, Given, input);
     const types = comptime di.types(Defaults) ++ di.types(Given);
     const all: @Tuple(types) = defaults ++ given;
 
-    const Values = comptime values: {
-        var list: [order.values.len]type = undefined;
-        for (order.values, 0..) |i, at| list[at] = types[i];
-        break :values @Tuple(&list);
-    };
+    const Values = order.Values();
     var env: Values = undefined;
     inline for (order.values, 0..) |i, at| env[at] = all[i];
 
-    if (comptime order.rescue == null) return hold(order.resources, all, env, program, rescued);
+    if (comptime order.rescue == null) return hold(order.resources, all, env, program, input == .rescued);
     const guard = all[comptime order.rescue.?];
     const Possible = @typeInfo(@TypeOf(hold(order.resources, all, env, program, true))).error_union.error_set;
-    comptime @TypeOf(guard).check(Values, Possible, held: {
-        var list: []const type = &.{};
-        for (order.resources) |i| list = list ++ [_]type{types[i].Provides};
-        break :held list;
-    });
+    comptime @TypeOf(guard).check(Values, Possible, order.held());
     return hold(order.resources, all, env, program, true) catch |err| guard.handle(env, err);
 }
 
 fn hold(comptime rest: []const usize, all: anytype, env: anytype, program: anytype, comptime rescued: bool) !void {
     if (rest.len == 0) return program.call(env, rescued);
     const binding = all[rest[0]];
+    // A copy of the continuation must share the same check. A failed
+    // acquisition can return without ever entering the continuation.
+    var entered = false;
     const Next = struct {
+        entered: *bool,
         all: @TypeOf(all),
         env: @TypeOf(env),
         program: @TypeOf(program),
 
         pub fn call(self: @This(), value: @TypeOf(binding).Provides) !void {
+            if (std.debug.runtime_safety or @inComptime()) {
+                if (self.entered.*) @panic("zrx: a resource called rest.call more than once");
+                self.entered.* = true;
+            }
             return hold(rest[1..], self.all, di.extend(self.env, value), self.program, rescued);
         }
     };
-    return binding.bind(env, Next{ .all = all, .env = env, .program = program });
+    try binding.bind(env, Next{ .entered = &entered, .all = all, .env = env, .program = program });
+    if ((std.debug.runtime_safety or @inComptime()) and !entered) @panic("zrx: a resource succeeded without calling rest.call");
 }

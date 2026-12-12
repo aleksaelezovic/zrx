@@ -136,11 +136,10 @@ composite reducer may declare
 
     pub fn State(comptime Item: type) type
 
-what it accumulates items of type `Item` in. `scan`, `fold` and `reduce`
+what it accumulates items of type `Item` in. `scan`, `fold`, `foldBy` and `reduce`
 ask for it only when the seed has no type. `sum` answers the item's type,
 `count` answers `usize`. `State` and `Inferred` in `src/ops/transform.zig`
-are the one place that reads a seed, for all three; `src/di.zig` is
-unchanged. The order is: the parameter a reducer function declares, else
+read the seed for all four. The order is the parameter a reducer function declares, else
 the type of the seed, else `State(Item)`, else a compile error that says to
 write `@as(T, seed)`. A seed that is no value of the declared type (`-1`
 for `u32` items) is a compile error too. That is asked of the seed as the
@@ -152,8 +151,9 @@ held exactly, and a float may not round to 0 or to infinity.
 A seed without a type cannot be a field of the operator: there is no
 runtime type to store it in until the items are known, and a
 `comptime_int` field would make the whole program a compile-time value. It
-is kept in the type of the operator (`Untyped`), told by a private `Mark`
-and not by a name.
+is kept in the operator's `Initial` type until the item type is known.
+When the seed already has a type, the same wrapper stores its value
+in the operator so callers can supply it at runtime.
 
 A handler that is no reducer is asked for its dependencies before the seed
 is looked at. Without that, `fold(0, add(1))` was told to write

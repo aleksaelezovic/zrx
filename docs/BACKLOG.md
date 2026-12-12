@@ -20,7 +20,7 @@ item starts when the owner picks it up.
 
 ## Decisions awaiting the owner
 
-- **decide** The seed of `scan`, `fold` and `reduce`: a reducer says its
+- **decide** The seed of `scan`, `fold`, `foldBy` and `reduce`: a reducer says its
   state type with `State(Item)` when the seed is a bare number.
   [Math: the seed](spec-math.md#the-seed)
 - **decide** The choices of each extension's design record, written as
@@ -52,11 +52,6 @@ item starts when the owner picks it up.
   ends as it does when the source returns. `timeout` and ending a run on
   Ctrl-C wait for it.
   [Segments: stopping from outside](spec-segments.md#stopping-from-outside)
-- **wanted** `using(bindings, sub)`: bindings, values and resources alike,
-  provided to an inner pipe only, a resource acquired and released for each
-  item. Open: how a binding can depend on the item, such as opening the
-  file an item names. A first attempt (#30) took one resource made from the
-  item and was closed; it is not the design.
 - **gap** A worker count for `concurrent` known only when the program
   starts. It is a compile-time count, so `http-bench` takes it as a build
   option. [HTTP benchmark](../examples/http-bench/README.md#what-this-app-needed-from-zrx)
@@ -65,8 +60,6 @@ item starts when the owner picks it up.
   them all; cases that each end in a sink of their own cannot share one.
   `nquads-check` has such cases and counts through `tap` into a
   `*Summary`. [N-Quads check](../examples/nquads-check/README.md#what-this-app-needed-from-zrx)
-- **gap** `reduce` over an iterator. It folds an array, a slice or a batch;
-  a query's pairs are an iterator, so `http-bench` loops in a handler.
 - **gap** A test cannot wait for one item to reach the writer of `write`:
   it flushes when its buffer fills and at the end, so when an item gets
   there depends on the buffer. `offline-telemetry` brings an unbuffered
@@ -82,8 +75,6 @@ item starts when the owner picks it up.
   for the next item, so such a reference cannot cross a `queue`. A pointer
   into storage that outlives the run needs nothing new, and crosses a
   `queue` as any value does (`same_line_reference`).
-- **gap** Nothing checks the binding contract: that `bind` calls
-  `rest.call` once. [Guide: writing your own](guide.md#writing-your-own)
 - **proposed** A channel between the programs of a system.
   `examples/system/main.zig` writes a bounded `Mailbox` by hand.
 - **proposed** `pairwise`, and `concat` of sources.
@@ -93,10 +84,11 @@ item starts when the owner picks it up.
   could carry facts between stages. A `filter(ge(10))` establishes that every
   emitted integer is at least 10. If a later handler needs that bound after
   a route rejoins, every emitting case must establish or preserve it.
-- **proposed** Ordered, composable rewrite rules. For example, `fromSlice(items)`
-  followed by `skip(offset)` and `take(limit)` could iterate over a narrower
-  slice. Two consecutive `take`s were measured and gained nothing. The owner
-  called rewrites a nice-to-have.
+- **proposed** An optimizer could apply ordered rewrite rules across the graph.
+  [Narrowing a source](spec-composition.md#narrowing-a-source) already
+  handles leading `skip` and `take` on a slice. Rewriting two consecutive
+  `take`s on their own was measured and gained nothing. The owner called
+  rewrites a nice-to-have.
 
 - **proposed** A compile-time warning for a handler that never looks at
   cancellation, such as a busy loop. Not now.
@@ -105,13 +97,6 @@ item starts when the owner picks it up.
 
 ## Concurrency
 
-- **wanted** Document how to hand chunks over a queue:
-  `batch(n), queue(k), flatten()`, which keeps a short last batch, since a
-  `Batch` is a value. Measure it again first: the figure in the design
-  record (about 5 ns an item, where `queue(256)` alone takes about 35) is
-  from the slice-based `batch` that came before. A chunking operator was
-  the alternative, not chosen.
-  [Segments: costs](spec-segments.md#costs)
 - **proposed** `concurrent` that keeps the order of its input. A worker's
   output is pushed on as the worker produces it, one push at a time, so
   items from different workers come out in no particular order.
@@ -165,8 +150,6 @@ Small on purpose for now. [Guide: HTTP](guide.md#http) ·
   [Guide: limits](guide.md#limits)
 - **proposed** Backpressure on connections that wait for a worker. Not for
   now.
-- **proposed** `http.json` taking `std.json`'s options, or being made of
-  `json.encode`.
 - **proposed** Measuring under `std.Io.Evented`, not only `Threaded`.
 - **proposed** A test that sees `connections` stop accepting when its table
   is full; that is pinned only indirectly.
@@ -204,11 +187,6 @@ Small on purpose for now. [Guide: HTTP](guide.md#http) ·
   check that it is text (a string, or an array of byte values).
   [Audit archive](../examples/audit-archive/README.md#what-this-app-needed-from-zrx)
 - **out** A default for `.scratch`: what a text needs differs by target.
-- **proposed** One place for the rule "a `[]const u8`, or a value with
-  `text()`". The JSON, pattern, text and collections extensions each have a
-  copy (`isText`, `holdsText`). Review tightened the copy in JSON, which now
-  refuses a `volatile` slice and a `text` that takes its receiver at compile
-  time; the copy in patterns still takes both.
 
 ## Math
 
@@ -312,7 +290,6 @@ A handler of your own over `std.math` is a few lines.
   `take(n)`, which is the first `n` items.
 - **proposed** A bounded model of one queue between two segments (TLA+ or
   the like), its counterexamples turned into tests in `tests/flow.zig`.
-- **gap** `ext.collections` has no test of a cancelled run.
 - **gap** No test holds the safeguard in `zrx.testing.Clock.waitingAt` for
   a waiter that was woken and has not left the list.
 

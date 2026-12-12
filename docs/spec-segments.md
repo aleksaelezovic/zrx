@@ -45,7 +45,7 @@ among its bindings is called with that error (15). A run that can fail with
 nothing has no rescue to call.
 
 1. **On success**, every stage instance with a `finish` hook has finished exactly once.
-   The stages of an `each` sub-pipe are instances per item: see 14.
+   The stages inside `each` and `using` are instances per item (14).
    *Tests: "the end of the stream travels with the data", "queued sub-pipes of
    a branch each finish once", the six "invariants" (`tests/flow.zig`), "an
    error path has stages, state and an end of the stream of its own"
@@ -67,8 +67,8 @@ nothing has no rescue to call.
    the caller while the run joins its tasks is not lost", "the caller's
    cancellation also comes before a failure" (`tests/flow.zig`), "cancelling
    the caller cancels every member" (`tests/programs.zig`).*
-4. **Always**, every task of the program has returned before its resources
-   are released. Resources are released in the reverse of the order they
+4. **Always**, every task of the program has returned before its program-level
+   resources are released. Resources are released in the reverse of the order they
    were acquired in.
    *Test: "nothing is released while a handler behind a queue is still using
    it", "resources outlive every concurrent worker on failure"
@@ -165,7 +165,19 @@ nothing has no rescue to call.
     are not finished, also when a `recover` or an `attempt` then handles the
     failure. A sub-pipe that is done ends its item only; when the pipe after
     the `each` is done, the item's source is answered `.done` and so is the
-    stage before the `each`. `attempt(sub, E, path)` emits what `path` makes
+    stage before the `each`.
+
+    `using(bindings_of, sub)` gives each item a fresh synchronous sub-pipe
+    with its own bindings. A stop inside it ends that item. A stop from
+    downstream ends the stream. Successfully acquired local resources
+    are released on success, early stop, failure of a later acquisition
+    or failure while processing the item.
+    *Tests in `tests/nested.zig` cover "using orders bindings", "using releases
+    when the sub-pipe or the next stage fails", "using releases earlier
+    bindings", "using propagates acquisition failure" and "using accepts
+    fixed bindings". The file reader case is in `tests/fs.zig`.*
+
+    `attempt(sub, E, path)` emits what `path` makes
     of an item `sub` fails on with an error in `E`, never for
     `error.Canceled`; a failure of the pipe after it, or of `sub`'s own end
     of stream, is what the run fails with, and the path is not asked. The
@@ -287,8 +299,9 @@ Mechanism, not promises. It may change as long as the guarantees hold.
 - **The end of the stream travels with the data.** `finish` runs in order up
   to and including a queue, on the task of the segment before it; the
   queue's task finishes what follows. No task finishes another segment's
-  stages. Construction and resource acquisition run on the caller. Resource
-  release also runs there, after joining. (With `merge`, the sources run as tasks of their
+  stages. The caller constructs the program stages, acquires program
+  resources and releases them after joining. A per-item sub-pipe runs
+  on the task that pushed its item, including its local bindings. (With `merge`, the sources run as tasks of their
   own and take turns pushing; the segment's own task ends the stream.)
 - **Every task ends its work through the same steps**, in one function
   (`Scope.Runner`). A segment and an operator only say what each step is.
@@ -361,9 +374,10 @@ lock, right before what it allows and after every step that can take time.
   ends. The continuation returning `.done` or the last worker reaching its
   own input limit closes input and withdraws demand. Scope retirement closes
   input and wakes the coordinator's wait.
-- **A stage whose sub-pipe runs within one push** (`each`, `attempt`)
-  declares none of these: it rejects a sub-pipe with a boundary, so it has
-  no tasks to pass on.
+- **A stage with synchronous sub-pipes** (`each`, `using`, `attempt`,
+  `recover`) rejects boundaries in those pipes and has no tasks to pass on.
+  [Pipe composition](spec-composition.md#one-plan-for-a-pipe) describes how
+  the source, boundaries and nested pipes enter and finish their stages.
 - `src/pipe.zig` knows these markers and hooks, not `queue`.
 
 ## Stopping from outside
@@ -429,7 +443,9 @@ several items per read.
   down on purpose gets to about 21: the sleeping costs what it saves.
 - Handing over chunks instead of items gets under that floor. The benchmark
   measured about 4.7 ns/item using the original slice-based `batch(64)`, a
-  `map` to an array, `queue(64)`, and `flatten()`.
+  `map` to an array, `queue(64)`, and `flatten()`. The
+  [current benchmark](guide.md#concurrency-and-backpressure) uses inline
+  batches and compares queues with equal capacity in items.
 - No cost is attributed to running the source as a task. The project's
   benchmark reads about 36 ns/item on `main` and 47 to 57 here, but another
   harness of the same pipeline reads 35 to 37 here and 43 to 47 on `main`,

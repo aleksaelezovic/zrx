@@ -48,9 +48,11 @@ to this file; edit `AGENTS.md`, not copies.
   its gate); the synchronous chain remembers nothing, and no promise is made that no
   handler runs for a value nobody takes. PR 3 tried to make that a guarantee and
   needed machinery in the chain, across tasks, that kept regressing.
-- **Operators are values; state is separate.** An operator declares
-  `Out(Env, In)` and `Stage(Env, In)`. Pipeline type checks happen in `Out`.
-  A pipe is an operator and nesting is associative.
+- **Operators are values with separate state.** Set `zrx_operator` to
+  the name used in diagnostics. `Stage(Env, In)` checks the input and
+  returns a stage with `pub const Output` naming the next input, or
+  `zrx.End` for a terminal. A pipe is an operator and nesting is associative.
+  Keep output queries independent of the layout of stage fields.
 - **Dependencies are resolved once.** The environment is a tuple keyed by exact
   type. A stage copies what its handler asked for at `init`; nothing is looked
   up per item. `std.Io` and the allocator are ordinary dependencies.
@@ -72,19 +74,23 @@ to this file; edit `AGENTS.md`, not copies.
   shadowing and no left-to-right application: that made `provide` and `run`
   two things that behaved differently, and a resource given to `run` a
   confusing compile error.
-- **Handlers** are comptime-known functions: leading parameters are
-  dependencies, trailing parameters are the operator's data and may be
-  `anytype`. Composite handlers (`all`, `compose`, ...) are struct types that
-  forward their children's requirements. No closures, no runtime function pointers.
+- **Handlers** are comptime-known functions. Leading parameters are
+  dependencies. Trailing parameters are the operator's data and may be
+  `anytype`. A composite declares `zrx_handler` and `call(env, args)`.
+  Add `requires(arity)` when it needs dependencies or checks the arity.
+  Use `di.signature` to read a child's requirements, `di.Result` to check
+  its data and `di.invoke` to call it. Stages use `di.Bound` once. Repeated
+  dependency types share storage and keep all their argument positions.
+  No closures or runtime function pointers.
 - **A seed that has a type is the state; a number without one asks the
-  reducer.** `scan`, `fold` and `reduce` take the type of the state from
+  reducer.** `scan`, `fold`, `foldBy` and `reduce` take the type of the state from
   the parameter a reducer function declares, else from the seed. A
   `comptime_int` or `comptime_float` seed has none to give, and then a
   composite reducer says it with `State(Item) type`: `fold(0, sum)`
   accumulates in the item's type, `fold(0, count)` in a `usize`, and
   `fold(@as(u64, 0), sum)` in a `u64` whatever is declared. `State` and
   `Inferred` in `src/ops/transform.zig` are the one place that reads a
-  seed, for all three; `src/di.zig` knows nothing of it. A reducer that
+  seed, for all four; `src/di.zig` knows nothing of it. A reducer that
   declares nothing is a compile error that says to write `@as(T, seed)`.
   The rule is decided; `State(Item)` is the shape proposed for it, a
   decision that awaits the owner's approval, and
@@ -170,13 +176,14 @@ to this file; edit `AGENTS.md`, not copies.
   errors of the run, and for a run that cannot fail those are none: the
   handler's body was then checked against an empty set, and a valid
   `switch` over the one error it was written for no longer compiled.
-  `declaredReturn` reads the return type off the function type. Only a
-  return type that depends on the argument is asked for by a call, and
-  only with errors that can occur.
+  A rescue reads `di.signature(...).declared` off the function or the
+  composite's `call`. Ask for a dependent result only with errors that
+  can occur.
 - **What only this library makes is marked by a private type, not a
-  name.** A rescue and a resolved environment carry a declaration of the
-  type `Mark`, private to `src/resources.zig`, as a program carries
-  `Own`. A declaration merely named `zrx_rescue` on a caller's
+  name.** A rescue carries a declaration of the type `Mark`, private to
+  `src/resources.zig`, as a program carries `Own`. A comptime `Input`
+  distinguishes bindings from resolved values. A declaration merely
+  named `zrx_rescue` on a caller's
   dependency once had that dependency taken out of the environment.
   `zrx_resource`, `zrx_operator` and the like are told by name because
   they are contracts a caller writes against.
@@ -226,8 +233,11 @@ to this file; edit `AGENTS.md`, not copies.
   program per item: its stage keeps the environment and a pointer to its
   operator, and for every item constructs `sub`'s stages, runs the item's
   source into them and finishes them, all inside that item's `push`. That is
-  construction per item, not a lookup per item: a stage still copies what it
-  asked for when it is constructed. `attempt(sub, E, path)` keeps a failed
+  construction per item. A stage still copies what it asks for at construction.
+  `using(bindings_of, sub)` uses the same synchronous lifetime. It extends
+  the environment for one item with the tuple returned by `bindings_of`.
+  Keep resource ordering and release in the shared binding planner.
+  `attempt(sub, E, path)` keeps a failed
   item, as whatever its error path makes of the `Failed(E, Item)`: the
   path rejoins, where the path of a `recover` terminates, and both select
   by `E` with the same code. It took a fallback handler before; that is a
@@ -554,12 +564,11 @@ to this file; edit `AGENTS.md`, not copies.
     rejected leaves the table exactly as it was. An earlier version took
     a place first and gave it back on a failure, and did not give back
     all of it.
-  - Every operator is two stages: `Room`, which is the arrays and
-    nothing else, and one that holds the counters and works through a
-    pointer `Room` hands on with each item. Do not put a counter beside
-    an array, and do not have a stage pushed to from two places when
-    what it does for an item is large: the spec has what each of those
-    measured.
+  - Each operator uses one stage. Keep its counters in the stage and its
+    indexed arrays in `Storage`. The pipe supplies a separate buffer per
+    instance as the fourth argument to `init`. Keep that pointer valid
+    through `finish`, even on empty input. See the
+    [storage measurements](docs/spec-collections.md#separate-storage).
   - The table of `distinct` and `foldBy` is this extension's own, with
     `std`'s hash and comparison: `std`'s maps cannot be sized without an
     allocator. Nothing is ever taken out of it.
@@ -703,11 +712,10 @@ to this file; edit `AGENTS.md`, not copies.
   `down.push(x)` directly or compare its result and return a constant; never
   store a `Flow` and later select between it and a constant (it defeats the
   optimizer; `lean_take` exists because of this).
-- Each stage of a program is its own local (`Chain.withLocals`); nested pipes
-  are spliced so this holds for them too. Sub-pipes of `branch` and `route`
-  are stored as one value. A stage that indexes into an array it owns cannot
-  be kept in registers at all, so give such a buffer a stage of its own and
-  keep counters in another (see `batch`).
+- A cursor points at the tuple of stages. `drive` keeps that tuple and its
+  buffers in separate locals. Stored pipes own both. Keep indexed arrays in
+  `Storage` and counters in the stage (see `batch` and the
+  [composition measurements](docs/spec-composition.md#one-plan-for-a-pipe)).
 - `tools/same_code.zig` compares instruction shape: the multiset of
   instructions with value and block names erased, phi inputs in any order, and
   `> c` equal to `>= c + 1`. Nothing else is equated; a comparison never

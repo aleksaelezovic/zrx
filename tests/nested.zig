@@ -1,4 +1,4 @@
-//! Sub-pipes within one item: `each` and `attempt`.
+//! Sub-pipes within one item.
 const std = @import("std");
 const zrx = @import("zrx");
 const support = @import("support.zig");
@@ -21,6 +21,7 @@ const otherwise = zrx.otherwise;
 const forEach = zrx.forEach;
 const field = zrx.field;
 const each = zrx.each;
+const using = zrx.using;
 const attempt = zrx.attempt;
 
 const Numbers = support.Recorder(u32);
@@ -56,15 +57,12 @@ const Lives = struct { made: usize = 0, pushed: usize = 0, finished: usize = 0 }
 
 /// Passes every item on and counts its own hooks in `*Lives`.
 const Counted = struct {
-    pub const zrx_operator = {};
-    pub const name = "counted";
-
-    pub fn Out(comptime _: type, comptime In: type) type {
-        return In;
-    }
+    pub const zrx_operator = "counted";
 
     pub fn Stage(comptime Env: type, comptime In: type) type {
         return struct {
+            pub const Output = In;
+
             lives: *Lives,
 
             pub fn init(self: *@This(), _: *const Counted, env: Env) void {
@@ -84,7 +82,101 @@ const Counted = struct {
     }
 };
 
+// --- using ------------------------------------------------------------------
+
+const Local = struct {
+    const Key = struct { value: u32 };
+    const Handle = struct { key: u32 };
+    const Binding = @TypeOf(zrx.resource(open, close));
+    const Events = struct { log: Numbers = .{} };
+
+    fn bindings(item: u32) struct { Binding, Key } {
+        return .{ zrx.resource(open, close), .{ .value = item } };
+    }
+
+    fn open(events: *Events, key: Key) error{Open}!Handle {
+        if (key.value == 4) return error.Open;
+        events.log.add(10 + key.value);
+        return .{ .key = key.value };
+    }
+
+    fn close(events: *Events, handle: Handle) void {
+        events.log.add(30 + handle.key);
+    }
+
+    fn use(events: *Events, handle: Handle, value: u32) u32 {
+        events.log.add(20 + handle.key);
+        return value + handle.key;
+    }
+};
+
+test "using orders bindings, finishes a fresh pipe per item, then releases even on downstream stop" {
+    var events: Local.Events = .{};
+    var seen: Numbers = .{};
+    const sub = pipe(.{ take(1), fold(0, add), map(Local.use) });
+    const work = program(range(u32, 1, 6), .{ using(Local.bindings, sub), take(2), forEach(record) });
+    try support.run(work, .{ &events, &seen });
+    try seen.expect(&.{ 2, 4 });
+    try events.log.expect(&.{ 11, 21, 31, 12, 22, 32 });
+}
+
+test "using releases when the sub-pipe or the next stage fails" {
+    inline for (.{ true, false }) |inside| {
+        var events: Local.Events = .{};
+        const work = if (inside)
+            program(range(u32, 1, 4), .{using(Local.bindings, .{ map(failAtTwo), zrx.drain() })})
+        else
+            program(range(u32, 1, 4), .{ using(Local.bindings, .{map(double)}), map(failAtTwo), zrx.drain() });
+        try std.testing.expectError(error.Two, support.run(work, .{&events}));
+        if (inside) try events.log.expect(&.{ 11, 31, 12, 32 }) else try events.log.expect(&.{ 11, 31 });
+    }
+}
+
+test "using releases earlier bindings if a later acquisition fails" {
+    const Other = struct {
+        fn open(_: Local.Handle) error{Second}!@This() {
+            return error.Second;
+        }
+
+        fn bindings(item: u32) @TypeOf(Local.bindings(item) ++ .{zrx.resource(open, null)}) {
+            return Local.bindings(item) ++ .{zrx.resource(open, null)};
+        }
+    };
+    var events: Local.Events = .{};
+    const work = program(range(u32, 1, 3), .{using(Other.bindings, .{zrx.drain()})});
+    try std.testing.expectError(error.Second, support.run(work, .{&events}));
+    try events.log.expect(&.{ 11, 31 });
+}
+
+test "using propagates acquisition failure and only releases acquired resources" {
+    var events: Local.Events = .{};
+    const work = program(range(u32, 3, 6), .{using(Local.bindings, .{zrx.drain()})});
+    try std.testing.expectError(error.Open, support.run(work, .{&events}));
+    try events.log.expect(&.{ 13, 33 });
+}
+
+test "using accepts fixed bindings and leaves outer dependencies available" {
+    var events: Local.Events = .{};
+    var seen: Numbers = .{};
+    const fixed = zrx.constant(.{Local.Handle{ .key = 7 }});
+    program(range(u32, 1, 3), .{ using(fixed, .{map(Local.use)}), forEach(record) }).run(.{ &events, &seen });
+    try seen.expect(&.{ 8, 9 });
+    try events.log.expect(&.{ 27, 27 });
+}
+
 // --- each -------------------------------------------------------------------
+
+test "a slice window can be the entire pipe of each" {
+    const values = [_]u32{ 10, 20, 30, 40 };
+    const window = each(zrx.constant(fromSlice(&values)), .{ zrx.skip(1), take(2) });
+    var seen: Pairs = .{};
+    program(range(u32, 1, 4), .{ window, take(3), forEach(recordPair) }).run(.{&seen});
+    try seen.expect(&.{
+        .{ .source = 1, .item = 20 },
+        .{ .source = 1, .item = 30 },
+        .{ .source = 2, .item = 20 },
+    });
+}
 
 test "each runs a fresh sub-pipe over the source made from every item" {
     var seen: Pairs = .{};
@@ -554,15 +646,12 @@ test "a recover in an error path still takes what the path itself fails with" {
 /// A stage that does not keep to the contract: it pushes every item twice,
 /// whatever it is answered, and fails when it is answered `.done`.
 const Insistent = struct {
-    pub const zrx_operator = {};
-    pub const name = "insistent";
-
-    pub fn Out(comptime _: type, comptime In: type) type {
-        return In;
-    }
+    pub const zrx_operator = "insistent";
 
     pub fn Stage(comptime _: type, comptime In: type) type {
         return struct {
+            pub const Output = In;
+
             pub fn push(_: *@This(), item: In, down: anytype) !zrx.Flow {
                 _ = try down.push(item);
                 if (try down.push(item) == .done) return error.Refused;
@@ -596,6 +685,14 @@ test "once the pipe after an attempt has failed, it is not pushed to again and i
     try std.testing.expectError(error.Ended, result);
     try std.testing.expectEqual(@as(usize, 1), pulls.count);
     try std.testing.expectEqual(@as(usize, 0), fallbacks.count);
+}
+
+test "a failing sink takes priority over a second failure in the attempt fallback" {
+    var pulls: Pulls = .{};
+    const path = .{ map(field(.item)), Insistent{} };
+    const work = .{ attempt(.{map(evenOnly)}, ParseError, path), map(countThenFail), zrx.drain() };
+    try std.testing.expectError(error.Ended, support.run(program(zrx.fromValue(@as(u32, 1)), work), .{&pulls}));
+    try std.testing.expectEqual(@as(usize, 1), pulls.count);
 }
 
 fn neverOdd(value: u32) error{Odd}!u32 {

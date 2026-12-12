@@ -38,7 +38,7 @@ fn Element(comptime T: type) type {
     @compileError("fromSlice: expected a slice or a pointer to an array, got `" ++ @typeName(T) ++ "`");
 }
 
-fn FromSlice(comptime T: type) type {
+pub fn FromSlice(comptime T: type) type {
     return struct {
         items: []const T,
 
@@ -100,19 +100,32 @@ pub fn fromIterator(iterator: anytype) FromIterator(@TypeOf(iterator)) {
     return .{ .iterator = iterator };
 }
 
+/// The same iterator contract serves a source borrowing a cursor and a
+/// reducer consuming a cursor by value. Preserve any errors from next().
+pub fn IteratorNext(comptime who: []const u8, comptime T: type) ?type {
+    if (@typeInfo(T) != .@"struct" or !@hasDecl(T, "next")) return null;
+    const method = switch (@typeInfo(@TypeOf(T.next))) {
+        .@"fn" => |info| info,
+        else => return null,
+    };
+    if (method.param_types.len != 1 or method.attrs.varargs) return null;
+    if (method.param_types[0]) |Self| {
+        if (method.is_generic or (Self != *T and Self != *const T)) return null;
+    }
+    const R = method.return_type orelse return null;
+    if (@typeInfo(di.Payload(R)) != .optional) @compileError(who ++ ": `next` must return `?T` or `E!?T`, got `" ++ @typeName(R) ++ "`");
+    return R;
+}
+
 fn FromIterator(comptime Pointer: type) type {
     const Next = switch (@typeInfo(Pointer)) {
-        .pointer => |pointer| if (pointer.size == .one and !pointer.attrs.@"const" and
-            @typeInfo(pointer.child) == .@"struct" and @hasDecl(pointer.child, "next"))
-            @typeInfo(@TypeOf(pointer.child.next)).@"fn".return_type.?
+        .pointer => |p| if (p.size == .one and !p.attrs.@"const")
+            IteratorNext("fromIterator", p.child) orelse notAnIterator(Pointer)
         else
             notAnIterator(Pointer),
         else => notAnIterator(Pointer),
     };
-    const T = switch (@typeInfo(di.Payload(Next))) {
-        .optional => |optional| optional.child,
-        else => @compileError("fromIterator: `next` must return `?T` or `E!?T`, got `" ++ @typeName(Next) ++ "`"),
-    };
+    const T = @typeInfo(di.Payload(Next)).optional.child;
     return struct {
         iterator: Pointer,
 
@@ -145,7 +158,7 @@ pub fn fromProducer(comptime T: type, comptime producer: anytype) FromProducer(T
 fn FromProducer(comptime T: type, comptime producer: anytype) type {
     return struct {
         pub const zrx_source = {};
-        pub const zrx_stop_source = std.mem.indexOfScalar(type, di.requires("fromProducer", producer, 1), completion.Stop) != null;
+        pub const zrx_stop_source = std.mem.indexOfScalar(type, di.signature("fromProducer", producer, 1).needs, completion.Stop) != null;
         pub const Item = T;
 
         pub fn run(_: *const @This(), env: anytype, down: anytype) !void {

@@ -164,16 +164,13 @@ fn Throttle(comptime window: Io.Duration) type {
     const length = span("time.throttle: window", window);
     return struct {
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = "time.throttle";
-
-        pub fn Out(comptime Env: type, comptime In: type) type {
-            if (!di.has(Env, Io)) @compileError("time.throttle: needs `std.Io` to read the clock; pass `io` to `run(.{ io, ... })`");
-            return In;
-        }
+        pub const zrx_operator = "time.throttle";
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
+            if (!di.has(Env, Io)) @compileError("time.throttle: needs `std.Io` to read the clock; pass `io` to `run(.{ io, ... })`");
             return struct {
+                pub const Output = In;
+
                 io: Io,
                 /// When the last item passed. It starts as a time that no
                 /// reading is within a window of: one past the limit.

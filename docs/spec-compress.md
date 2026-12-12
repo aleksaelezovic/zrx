@@ -39,9 +39,10 @@ written. Without it, the user would get the planner's message that a
 binding needs what it provides itself, or that a type is provided twice,
 neither of which says to give the compressed bytes a role of their own.
 
-The role a binding provides must be `*std.Io.Reader` or a struct with a
-single such field, as for `fileReader`: the binding makes the value. The
-role it needs may be any struct with such a field.
+Compression shares the [stream role checks](../src/io.zig) with file and
+process bindings. A reader binding can construct a `*std.Io.Reader` or a
+struct with that single `reader` field. A role it consumes can carry other
+fields too. The same rule applies to writers.
 
 **Rejected: a binding that opens the file itself** (`gzipFileReader(Role,
 path, n)`). It needs no second role, but it composes with nothing: not

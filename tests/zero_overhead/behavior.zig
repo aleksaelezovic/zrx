@@ -23,6 +23,16 @@ test "sumScaled, nestedProvide" {
     };
 }
 
+test "scoped and reducedCursor" {
+    for (inputs) |items| inline for (.{ cases.scoped, cases.reducedCursor }) |case| {
+        var with: u64 = 99;
+        var without: u64 = 98;
+        case(true, items, &with);
+        case(false, items, &without);
+        try std.testing.expectEqual(without, with);
+    };
+}
+
 test "routed" {
     for (inputs) |items| {
         var with: u64 = 99;
@@ -172,6 +182,17 @@ test "skipped" {
         var without: u64 = 98;
         cases.skipped(true, items, count, &with);
         cases.skipped(false, items, count, &without);
+        try std.testing.expectEqual(without, with);
+    };
+}
+
+test "slice windows" {
+    const sizes = [_]usize{ 0, 1, 5, 13, std.math.maxInt(usize) };
+    for (inputs) |items| for (sizes) |offset| for (sizes) |limit| {
+        var with: u64 = 99;
+        var without: u64 = 98;
+        cases.windowed(true, items, offset, limit, &with);
+        cases.windowed(false, items, offset, limit, &without);
         try std.testing.expectEqual(without, with);
     };
 }

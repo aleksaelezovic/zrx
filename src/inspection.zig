@@ -61,7 +61,7 @@ const Builder = struct {
         const ops = di.types(@FieldType(P, "ops"));
         var tail = start;
         for (ops, 0..) |Op, i| {
-            tail = g.add(.{ .kind = .operator, .name = Op.name, .declaration = Op, .parents = &.{tail} });
+            tail = g.add(.{ .kind = .operator, .name = Op.zrx_operator, .declaration = Op, .parents = &.{tail} });
             const data = metadata.get(Op);
             if (@hasField(@TypeOf(data), "paths")) tail = data.paths(g, tail, i + 1 < ops.len or continues);
         }

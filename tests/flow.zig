@@ -40,12 +40,29 @@ fn add(sum: u32, value: u32) u32 {
 
 // --- queue ----------------------------------------------------------------
 
+test "a slice window before a queue still closes it when the window is empty" {
+    const values = [_]u32{ 1, 2, 3, 4, 5 };
+    var seen: Numbers = .{};
+    for ([_]usize{ 1, 5 }) |offset| {
+        const work = .{ zrx.skip(offset), take(2), queue(1), fold(0, add), forEach(record) };
+        try support.run(program(zrx.fromSlice(&values), work), .{ io, &seen });
+    }
+    try seen.expect(&.{ 5, 0 });
+}
+
 test "a queue delivers every item in order" {
     var seen: Numbers = .{};
     const capacity: usize = 8;
     try support.run(program(range(u32, 0, 100), pipe(.{ map(double), queue(capacity), filter(isEven), forEach(record) })), .{ io, &seen });
     try std.testing.expectEqual(@as(usize, 100), seen.len);
     for (seen.slice(), 0..) |value, i| try std.testing.expectEqual(@as(u32, @intCast(i * 2)), value);
+}
+
+test "batching across a queue preserves order and the short last batch" {
+    var seen: Numbers = .{};
+    const work = program(range(u32, 0, 8), .{ zrx.batch(3), queue(1), zrx.flatten(), forEach(record) });
+    try support.run(work, .{ io, &seen });
+    try seen.expect(&.{ 0, 1, 2, 3, 4, 5, 6, 7 });
 }
 
 test "a borrowed queue can reuse the same slots on a later run" {
@@ -836,15 +853,12 @@ test "once the pipe after a route is done, no case forwards to it again" {
 const Trailer = struct {
     value: u32,
 
-    pub const zrx_operator = {};
-    pub const name = "trailer";
-
-    pub fn Out(comptime _: type, comptime In: type) type {
-        return In;
-    }
+    pub const zrx_operator = "trailer";
 
     pub fn Stage(comptime Env: type, comptime In: type) type {
         return struct {
+            pub const Output = In;
+
             value: u32,
 
             pub fn init(self: *@This(), op: *const Trailer, _: Env) void {
@@ -1049,15 +1063,12 @@ fn mark(comptime id: u8) Mark(id) {
 
 fn Mark(comptime id: u8) type {
     return struct {
-        pub const zrx_operator = {};
-        pub const name = "mark";
-
-        pub fn Out(comptime _: type, comptime In: type) type {
-            return In;
-        }
+        pub const zrx_operator = "mark";
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
             return struct {
+                pub const Output = In;
+
                 trace: *Trace(id),
                 ticks: *Ticks,
 
@@ -1300,15 +1311,12 @@ const Ending = struct {
 
 /// Sets `Ending.ended` when the stream ends where it stands.
 const RaiseAtEnd = struct {
-    pub const zrx_operator = {};
-    pub const name = "raiseAtEnd";
-
-    pub fn Out(comptime _: type, comptime In: type) type {
-        return In;
-    }
+    pub const zrx_operator = "raiseAtEnd";
 
     pub fn Stage(comptime Env: type, comptime In: type) type {
         return struct {
+            pub const Output = In;
+
             ending: *Ending,
 
             pub fn init(self: *@This(), _: *const RaiseAtEnd, env: Env) void {
@@ -1959,15 +1967,12 @@ test "the caller's cancellation also comes before a failure the run already has"
 
 /// Lets a retiring `handoff` go once the stream has ended where this stands.
 const ReleaseGateAtEnd = struct {
-    pub const zrx_operator = {};
-    pub const name = "releaseGateAtEnd";
-
-    pub fn Out(comptime _: type, comptime In: type) type {
-        return In;
-    }
+    pub const zrx_operator = "releaseGateAtEnd";
 
     pub fn Stage(comptime Env: type, comptime In: type) type {
         return struct {
+            pub const Output = In;
+
             gate: *support.RetireGate,
 
             pub fn init(self: *@This(), _: *const ReleaseGateAtEnd, env: Env) void {

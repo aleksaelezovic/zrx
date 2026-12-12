@@ -191,6 +191,25 @@ test "orElse turns a failure into a value, with the error and the item" {
     try seen.expect(&.{ 5, 99, 500 });
 }
 
+test "orElse forwards a reducer's original state and item after the error" {
+    const Sum = struct {
+        fn add(limit: Limit, state: u64, value: u32) error{Large}!u64 {
+            if (value > limit.max) return error.Large;
+            return state + value;
+        }
+
+        fn cap(limit: Limit, err: anytype, state: u64, value: u32) u64 {
+            return switch (err) {
+                error.Large => state + @min(value, limit.max),
+            };
+        }
+    };
+    var seen: support.Recorder(u64) = .{};
+    const work = zrx.fold(@as(u64, 10), orElse(Sum.add, Sum.cap));
+    program(range(u32, 1, 5), .{ work, forEach(support.record(u64)) }).run(.{ Limit{ .max = 2 }, &seen });
+    try seen.expect(&.{17});
+}
+
 test "orElse works on composed handlers and may itself fail" {
     var seen: Numbers = .{};
     const orders = [_]Order{ .{ .id = 1, .price = 0 }, .{ .id = 2, .price = 7 }, .{ .id = 3, .price = 5000 } };
@@ -365,4 +384,57 @@ test "reduce composes: a struct seed, then a handler over the result" {
     const rows = [_][3]u32{ .{ 5, 1, 9 }, .{ 7, 7, 7 } };
     try support.run(program(fromSlice(&rows), .{ map(compose(.{ reduce(Spread{}, Spread.add), Spread.width })), forEach(record) }), .{&seen});
     try seen.expect(&.{ 8, 0 });
+}
+
+test "orElse with anyerror keeps only cancellation when the fallback is infallible" {
+    const Wide = struct {
+        fn check(item: u32) anyerror!u32 {
+            return interrupted(item);
+        }
+
+        fn fallback(_: anyerror, _: u32) u32 {
+            return 42;
+        }
+    };
+    var seen: Numbers = .{};
+    const work = program(range(u32, 0, 5), .{ map(orElse(Wide.check, Wide.fallback)), forEach(record) });
+    const left = support.runLeft(work, .{&seen});
+    try std.testing.expectEqualStrings("Canceled ", left.names());
+    try std.testing.expectEqual(error.Canceled, left.err.?);
+    try seen.expect(&.{ 0, 42 });
+}
+
+test "reduce consumes a copy of an iterator and propagates reader and reducer errors" {
+    const Cursor = struct {
+        value: u32,
+
+        pub fn next(self: *@This()) error{Read}!?u32 {
+            if (self.value == 0) return null;
+            if (self.value == 5) return error.Read;
+            self.value -= 1;
+            return self.value;
+        }
+    };
+    const rows = [_]Cursor{ .{ .value = 3 }, .{ .value = 0 }, .{ .value = 5 } };
+    var seen: Numbers = .{};
+    const work = program(fromSlice(&rows), .{ map(reduce(1, scaledSum)), forEach(record) });
+    try std.testing.expectError(error.Read, support.run(work, .{ Scale{ .by = 2 }, &seen }));
+    try seen.expect(&.{ 7, 1 });
+    const failing = program(zrx.fromValue(Cursor{ .value = 12 }), .{ map(reduce(0, sumBelowTen)), forEach(record) });
+    const left = support.runLeft(failing, .{&seen});
+    try std.testing.expectEqualStrings("Read TooLarge ", left.names());
+    try std.testing.expectEqual(error.TooLarge, left.err.?);
+}
+
+test "reduce folds the values of a query iterator" {
+    const Query = zrx.ext.http.Request.Query;
+    const Reducer = struct {
+        fn add(total: u32, pair: zrx.ext.http.Request.Pair) u32 {
+            return total + (std.fmt.parseInt(u32, pair.value, 10) catch 0);
+        }
+    };
+    const query: Query = .{ .pairs = std.mem.splitScalar(u8, "x=3&&y=5", '&') };
+    var seen: Numbers = .{};
+    program(zrx.fromValue(query), .{ map(reduce(0, Reducer.add)), forEach(record) }).run(.{&seen});
+    try seen.expect(&.{8});
 }

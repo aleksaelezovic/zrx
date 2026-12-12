@@ -3,7 +3,9 @@
 //! Each returns a composite handler: a type usable wherever a handler function
 //! is. Composites forward the dependencies of the handlers they are built from.
 const std = @import("std");
+const failure = @import("failure.zig");
 const di = @import("di.zig");
+const sources = @import("sources.zig");
 const sequence = @import("ops/transform.zig");
 
 fn Handlers(comptime who: []const u8, comptime handlers: anytype) void {
@@ -27,18 +29,7 @@ fn expectOneItem(comptime who: []const u8, comptime does: []const u8, comptime u
 
 /// A predicate that is true when `predicate` is false.
 pub fn not(comptime predicate: anytype) type {
-    return struct {
-        pub const zrx_handler = {};
-
-        pub fn requires(comptime arity: usize) []const type {
-            return di.requires("not", predicate, arity);
-        }
-
-        pub fn call(env: anytype, args: anytype) Verdict("not", .{predicate}, false, di.types(@TypeOf(args))) {
-            const result = di.invoke(predicate, env, args);
-            return if (comptime Fallible(@TypeOf(result))) !(try result) else !result;
-        }
-    };
+    return Junction(.not, .{predicate});
 }
 
 /// A predicate that holds when every one of `predicates` does; stops at the
@@ -47,32 +38,36 @@ pub fn not(comptime predicate: anytype) type {
 /// before it are what must be true first:
 /// `all(.{ http.method(.GET), http.path(item) })`.
 pub fn all(comptime predicates: anytype) type {
-    return Junction("all", predicates, false);
+    return Junction(.all, predicates);
 }
 
 /// A predicate that is true when at least one of `predicates` is; stops at the first true.
 pub fn any(comptime predicates: anytype) type {
-    return Junction("any", predicates, true);
+    return Junction(.any, predicates);
 }
 
-fn Junction(comptime who: []const u8, comptime predicates: anytype, comptime decisive: bool) type {
+fn Junction(comptime kind: enum { not, all, any }, comptime predicates: anytype) type {
+    const who = @tagName(kind);
+    const decisive = kind == .any;
     Handlers(who, predicates);
     return struct {
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
             var out: []const type = &.{};
-            for (predicates) |predicate| out = di.merge(out, di.requires(who, predicate, arity));
+            for (predicates) |predicate| out = di.merge(out, di.signature(who, predicate, arity).needs);
             return out;
         }
 
-        pub fn call(env: anytype, args: anytype) Verdict(who, predicates, !decisive, di.types(@TypeOf(args))) {
-            const finds = comptime Finding(who, predicates, !decisive, di.types(@TypeOf(args))) != null;
+        pub fn call(env: anytype, args: anytype) Verdict(who, predicates, kind == .all, di.types(@TypeOf(args))) {
+            const R = Verdict(who, predicates, kind == .all, di.types(@TypeOf(args)));
+            const finds = @typeInfo(di.Payload(R)) == .optional;
             inline for (predicates, 0..) |predicate, i| {
                 const result = di.invoke(predicate, env, args);
                 // What the last predicate found is the answer, returned as it is.
                 if (comptime finds and i + 1 == predicates.len) return result;
                 const verdict = if (comptime Fallible(@TypeOf(result))) try result else result;
+                if (kind == .not) return !verdict;
                 if (verdict == decisive) return if (finds) null else decisive;
             }
             return !decisive;
@@ -80,39 +75,33 @@ fn Junction(comptime who: []const u8, comptime predicates: anytype, comptime dec
     };
 }
 
-/// What the last of `predicates` finds, where `last_may_find` (in `all`):
-/// null when every predicate answers `bool`.
-fn Finding(comptime who: []const u8, comptime predicates: anytype, comptime last_may_find: bool, comptime Args: []const type) ?type {
+/// One pass over the predicates checks the shape of each answer and
+/// combines their errors. Only the last predicate in `all` may find a value.
+fn Verdict(comptime who: []const u8, comptime predicates: anytype, comptime last_may_find: bool, comptime Args: []const type) type {
     @setEvalBranchQuota(di.quota);
-    var T: ?type = null;
+    var Answer = bool;
     for (predicates, 0..) |predicate, i| {
         const R = di.Result(who, predicate, Args);
-        const found = switch (@typeInfo(di.Payload(R))) {
+        Answer = Then(Answer, R);
+        switch (@typeInfo(di.Payload(R))) {
             .bool => continue,
-            .optional => |found| found.child,
+            .optional => {},
             else => @compileError(who ++ ": every predicate must return `bool` or `E!bool`, got `" ++ @typeName(R) ++ "`"),
-        };
+        }
         if (!last_may_find) sequence.expectHolds(who, R, "return `bool` here; `when`, `require` and the last predicate of `all` take a value");
         if (i + 1 != predicates.len) @compileError(std.fmt.comptimePrint(
             "all: only its last predicate can find a value, but predicate {d} of {d} returns `{s}`; put the predicates that return `bool` before it",
             .{ i + 1, predicates.len, @typeName(R) },
         ));
-        T = found;
     }
-    return T;
+    return Answer;
 }
 
-/// `bool`, or `?T` when the last predicate of `all` finds a `T`; `E!` of
-/// that when any predicate can fail.
-fn Verdict(comptime who: []const u8, comptime predicates: anytype, comptime last_may_find: bool, comptime Args: []const type) type {
-    @setEvalBranchQuota(di.quota);
-    const Answer = if (Finding(who, predicates, last_may_find, Args)) |T| ?T else bool;
-    var Set: ?type = null;
-    for (predicates) |predicate| {
-        const R = di.Result(who, predicate, Args);
-        if (Fallible(R)) Set = (Set orelse error{}) || @typeInfo(R).error_union.error_set;
-    }
-    return if (Set) |E| E!Answer else Answer;
+/// A result after a preceding step that may also fail.
+fn Then(comptime Step: type, comptime Result: type) type {
+    if (!Fallible(Step)) return Result;
+    const E = @typeInfo(Step).error_union.error_set;
+    return if (Fallible(Result)) (E || @typeInfo(Result).error_union.error_set)!di.Payload(Result) else E!Result;
 }
 
 /// One handler made of several applied left to right: `compose(.{ f, g })`
@@ -126,7 +115,7 @@ pub fn compose(comptime handlers: anytype) type {
 
         pub fn requires(comptime arity: usize) []const type {
             var out: []const type = &.{};
-            for (handlers, 0..) |handler, i| out = di.merge(out, di.requires("compose", handler, if (i == 0) arity else 1));
+            for (handlers, 0..) |handler, i| out = di.merge(out, di.signature("compose", handler, if (i == 0) arity else 1).needs);
             return out;
         }
 
@@ -146,36 +135,9 @@ pub fn compose(comptime handlers: anytype) type {
             @setEvalBranchQuota(di.quota);
             const R = di.Result("compose", handlers[i], Args);
             if (i + 1 == handlers.len) return R;
-            const Rest = Composed(i + 1, &.{di.Payload(R)});
-            if (!Fallible(R)) return Rest;
-            const E = @typeInfo(R).error_union.error_set;
-            return if (Fallible(Rest))
-                (E || @typeInfo(Rest).error_union.error_set)!@typeInfo(Rest).error_union.payload
-            else
-                E!Rest;
+            return Then(R, Composed(i + 1, &.{di.Payload(R)}));
         }
     };
-}
-
-/// Whether a fallback's error parameter of type `Takes` takes every error it
-/// can be handed: all of `E`, except `Canceled`, which is never handed over.
-pub fn takesAll(comptime Takes: type, comptime E: type) bool {
-    if (@typeInfo(Takes) != .error_set) return false;
-    const takes = @typeInfo(Takes).error_set.error_names orelse return true; // anyerror
-    const names = @typeInfo(E).error_set.error_names orelse return false;
-    next: for (names) |name| {
-        if (std.mem.eql(u8, name, "Canceled")) continue;
-        for (takes) |have| if (std.mem.eql(u8, have, name)) continue :next;
-        return false;
-    }
-    return true;
-}
-
-/// Whether `E` holds a cancellation, which is not a failure to fall back from.
-pub fn canCancel(comptime E: type) bool {
-    const names = @typeInfo(E).error_set.error_names orelse return true; // anyerror
-    for (names) |name| if (std.mem.eql(u8, name, "Canceled")) return true;
-    return false;
 }
 
 /// `handler`, with a failure turned into a value: when `handler` returns an
@@ -187,56 +149,37 @@ pub fn orElse(comptime handler: anytype, comptime fallback: anytype) type {
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
-            return di.merge(di.requires("orElse", handler, arity), di.requires("orElse", fallback, arity + 1));
+            return di.merge(di.signature("orElse", handler, arity).needs, di.signature("orElse", fallback, arity + 1).needs);
         }
 
-        pub fn call(env: anytype, args: anytype) Fallen(di.types(@TypeOf(args))) {
-            return di.invoke(handler, env, args) catch |err| {
-                if (comptime canCancel(Failure(di.types(@TypeOf(args))))) {
-                    if (@as(anyerror, err) == error.Canceled) return error.Canceled;
-                }
-                const Args = comptime di.types(@TypeOf(args));
-                var with_error: @Tuple(WithError(Args)) = undefined;
-                // A cancellation never gets here, so the error fits the
-                // fallback's parameter even when that leaves `Canceled` out.
-                with_error[0] = if (comptime Given(Args) == Failure(Args)) err else @errorCast(err);
-                inline for (0..args.len) |i| with_error[i + 1] = args[i];
-                return di.invoke(fallback, env, with_error);
+        pub fn call(env: anytype, args: anytype) Fallback(di.types(@TypeOf(args))).Return {
+            const F = Fallback(di.types(@TypeOf(args)));
+            return di.invoke(handler, env, args) catch |err| switch (failure.take(F.Given, .passes, err)) {
+                .taken => |e| di.invoke(fallback, env, .{e} ++ args),
+                .left => |e| if (comptime @TypeOf(e) == error{}) unreachable else return e,
             };
         }
 
-        fn Failure(comptime Args: []const type) type {
+        /// A generic fallback receives the handler's error set. A typed
+        /// one must cover everything except cancellation, which passes.
+        fn Fallback(comptime Args: []const type) type {
+            @setEvalBranchQuota(di.quota);
             const R = di.Result("orElse", handler, Args);
             if (!Fallible(R)) @compileError("orElse: the handler returns `" ++ @typeName(R) ++ "`, which cannot fail; there is nothing to fall back from");
-            return @typeInfo(R).error_union.error_set;
-        }
-
-        /// The type the fallback's error parameter is given: the one it
-        /// declares, or the handler's whole error set when it is generic.
-        fn Given(comptime Args: []const type) type {
-            return di.Param("orElse", fallback, Args.len + 1, 0) orelse Failure(Args);
-        }
-
-        /// The fallback's data: the error, then the handler's own data.
-        fn WithError(comptime Args: []const type) []const type {
-            return &[_]type{Given(Args)} ++ Args;
-        }
-
-        /// What the fallback returns, which must be what the handler would
-        /// have; plus `error.Canceled` when the handler can be cancelled.
-        fn Fallen(comptime Args: []const type) type {
-            @setEvalBranchQuota(di.quota);
-            const Wanted = di.Payload(di.Result("orElse", handler, Args));
-            if (!takesAll(Given(Args), Failure(Args))) @compileError(
-                "orElse: the fallback takes `" ++ @typeName(Given(Args)) ++ "` but the handler can fail with `" ++ @typeName(Failure(Args)) ++ "`",
+            const Errors = @typeInfo(R).error_union.error_set;
+            const E = di.signature("orElse", fallback, Args.len + 1).data[0] orelse Errors;
+            const Left = if (@typeInfo(E) == .error_set) failure.Left(E, .passes, Errors) else anyerror;
+            if (!di.accepts(error{Canceled}, Left)) @compileError(
+                "orElse: the fallback takes `" ++ @typeName(E) ++ "` but the handler can fail with `" ++ @typeName(Errors) ++ "`",
             );
-            const F = di.Result("orElse", fallback, WithError(Args));
-            if (di.Payload(F) != Wanted) @compileError(
-                "orElse: the fallback must return `" ++ @typeName(Wanted) ++ "` like the handler, got `" ++ @typeName(F) ++ "`",
+            const F = di.Result("orElse", fallback, &[_]type{E} ++ Args);
+            if (di.Payload(F) != di.Payload(R)) @compileError(
+                "orElse: the fallback must return `" ++ @typeName(di.Payload(R)) ++ "` like the handler, got `" ++ @typeName(F) ++ "`",
             );
-            if (!canCancel(Failure(Args))) return F;
-            const Own = if (Fallible(F)) @typeInfo(F).error_union.error_set else error{};
-            return (Own || error{Canceled})!Wanted;
+            return struct {
+                const Given = E;
+                const Return = if (Left == error{}) F else Then(Left!void, F);
+            };
         }
     };
 }
@@ -253,16 +196,16 @@ pub fn require(comptime predicate: anytype, comptime err: anytype) type {
         "require: the second argument must be an error such as `error.Invalid`, got `" ++ @typeName(@TypeOf(err)) ++ "`",
     );
     // Checks the predicate's shape where the combinator is written, not where it is used.
-    _ = di.requires("require", predicate, 1);
+    const needs = di.signature("require", predicate, 1).needs;
     return struct {
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
-            expectOne(arity);
-            return di.requires("require", predicate, 1);
+            expectOneItem("require", "checks", "map(require(predicate, error.Invalid))", arity);
+            return needs;
         }
 
-        pub fn call(env: anytype, args: anytype) Required(@TypeOf(env), di.types(@TypeOf(args))) {
+        pub fn call(env: anytype, args: anytype) Required(di.types(@TypeOf(args))) {
             const result = di.invoke(predicate, env, args);
             const holds = if (comptime Fallible(@TypeOf(result))) try result else result;
             if (comptime @typeInfo(@TypeOf(holds)) == .optional) return holds orelse return err;
@@ -272,67 +215,61 @@ pub fn require(comptime predicate: anytype, comptime err: anytype) type {
             return args[0];
         }
 
-        fn expectOne(comptime arity: usize) void {
-            expectOneItem("require", "checks", "map(require(predicate, error.Invalid))", arity);
-        }
-
         /// `error{Named}!Item`, or `error{Named}!T` for a predicate that finds
         /// a `T`, with the predicate's own errors when it can fail.
-        fn Required(comptime Env: type, comptime Args: []const type) type {
+        fn Required(comptime Args: []const type) type {
             @setEvalBranchQuota(di.quota);
-            expectOne(Args.len);
-            di.check("require", predicate, Env, Args);
             const R = di.Result("require", predicate, Args);
             const Kept = sequence.Finds("require", R) orelse Args[0];
-            const Named = @TypeOf(err);
-            return (if (Fallible(R)) Named || @typeInfo(R).error_union.error_set else Named)!Kept;
+            return Then(R, @TypeOf(err)!Kept);
         }
     };
 }
 
-/// Folds the elements of an array, slice or batch item into one value:
+/// Folds an array, slice, batch or iterator item into one value:
 /// `map(reduce(Window{}, Window.add))`. The result is `seed` for an empty
 /// item. Where `fold` reduces a stream, this reduces one item.
 pub fn reduce(comptime seed: anytype, comptime reducer: anytype) type {
-    // The reducer's declared state parameter, else the seed's type, as for
-    // `fold`; null for a seed without a type, until the elements are known.
-    const Stated = sequence.State("reduce", reducer, @TypeOf(seed));
+    const Seed = sequence.Initial(sequence.State("reduce", reducer, @TypeOf(seed)) orelse seed);
     return struct {
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
-            expectOne(arity);
-            return di.requires("reduce", reducer, 2);
+            expectOneItem("reduce", "folds the elements of", "map(reduce(seed, f))", arity);
+            return di.signature("reduce", reducer, 2).needs;
         }
 
-        pub fn call(env: anytype, args: anytype) Reduced(@TypeOf(env), di.types(@TypeOf(args))) {
+        pub fn call(env: anytype, args: anytype) Reduction(@TypeOf(env), @TypeOf(args[0])).Return {
             const In = @TypeOf(args[0]);
-            var state: State(sequence.Element(In).?) = seed;
-            for (if (comptime sequence.isBatch(In)) args[0].slice() else args[0]) |element| {
-                const next = di.invoke(reducer, env, .{ state, element });
-                state = if (comptime Fallible(@TypeOf(next))) try next else next;
+            const Fold = Reduction(@TypeOf(env), In);
+            const step = Fold.Step.init(env);
+            var state: di.Payload(Fold.Return) = seed;
+            if (comptime sequence.Element(In) != null) {
+                for (if (comptime sequence.isBatch(In)) args[0].slice() else args[0]) |element| {
+                    const next = step.call(.{ state, element });
+                    state = if (comptime Fallible(@TypeOf(next))) try next else next;
+                }
+            } else {
+                var cursor = args[0];
+                while (true) {
+                    const read = cursor.next();
+                    const element = (if (comptime Fallible(@TypeOf(read))) try read else read) orelse break;
+                    const next = step.call(.{ state, element });
+                    state = if (comptime Fallible(@TypeOf(next))) try next else next;
+                }
             }
             return state;
         }
 
-        fn expectOne(comptime arity: usize) void {
-            expectOneItem("reduce", "folds the elements of", "map(reduce(seed, f))", arity);
-        }
-
-        fn State(comptime Element: type) type {
-            return Stated orelse sequence.Inferred("reduce", reducer, seed, Element);
-        }
-
-        fn Reduced(comptime Env: type, comptime Args: []const type) type {
+        fn Reduction(comptime Env: type, comptime In: type) type {
             @setEvalBranchQuota(di.quota);
-            expectOne(Args.len);
-            const Element = sequence.Element(Args[0]) orelse
-                @compileError("reduce: items must be arrays, slices, or batches, got `" ++ @typeName(Args[0]) ++ "`");
-            const A = State(Element);
-            di.check("reduce", reducer, Env, &.{ A, Element });
-            const R = di.Result("reduce", reducer, &.{ A, Element });
-            sequence.expectReturn("reduce", "reducer", R, A);
-            return if (Fallible(R)) @typeInfo(R).error_union.error_set!A else A;
+            const Next = if (sequence.Element(In)) |T| ?T else sources.IteratorNext("reduce", In) orelse
+                @compileError("reduce: expected an array, slice, batch or iterator value with `next(*T)`, got `" ++ @typeName(In) ++ "`");
+            const Element = @typeInfo(di.Payload(Next)).optional.child;
+            return struct {
+                const Step = Seed.Bind("reduce", reducer, Env, Element);
+                const Return = Then(Next, Step.Return);
+            };
         }
     };
 }
@@ -344,10 +281,6 @@ pub fn field(comptime name: @EnumLiteral()) type {
 
         pub const zrx_handler = {};
 
-        pub fn requires(comptime _: usize) []const type {
-            return &.{};
-        }
-
         pub fn call(_: anytype, args: anytype) @TypeOf(@field(args[0], @tagName(name))) {
             return @field(args[0], @tagName(name));
         }
@@ -358,10 +291,6 @@ pub fn field(comptime name: @EnumLiteral()) type {
 pub fn constant(comptime value: anytype) type {
     return struct {
         pub const zrx_handler = {};
-
-        pub fn requires(comptime _: usize) []const type {
-            return &.{};
-        }
 
         pub fn call(_: anytype, _: anytype) @TypeOf(value) {
             return value;
@@ -404,10 +333,6 @@ fn Comparison(comptime op: std.math.CompareOperator, comptime value: anytype) ty
         pub const zrx_meta = .{ .zrx = .{ .comparison = op, .operand = value } };
 
         pub const zrx_handler = {};
-
-        pub fn requires(comptime _: usize) []const type {
-            return &.{};
-        }
 
         pub fn call(_: anytype, args: anytype) bool {
             const item = args[0];

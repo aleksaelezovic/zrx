@@ -26,6 +26,7 @@
 const std = @import("std");
 const Io = std.Io;
 const di = @import("../di.zig");
+const values = @import("value.zig");
 const core = @import("../pipe.zig");
 const transform = @import("../ops/transform.zig");
 const Flow = core.Flow;
@@ -271,20 +272,16 @@ pub fn reject() Reject {
 }
 
 const Reject = struct {
-    pub const zrx_operator = {};
-    pub const name = "http.reject";
+    pub const zrx_operator = "http.reject";
 
-    pub fn Out(comptime Env: type, comptime In: type) type {
+    pub fn Stage(comptime Env: type, comptime In: type) type {
         if (In != Connection) @compileError(
             "http.reject: items must be `http.Connection` (from `http.connections()`), got `" ++ @typeName(In) ++ "`",
         );
         expectProvided(Env, Io, "http.reject: needs `std.Io` to close a connection; pass `io` to `run(.{ io, ... })`");
-        return End;
-    }
-
-    pub fn Stage(comptime Env: type, comptime In: type) type {
-        _ = Out(Env, In);
         return struct {
+            pub const Output = End;
+
             io: Io,
 
             pub fn init(self: *@This(), _: *const Reject, env: Env) void {
@@ -569,35 +566,30 @@ fn Serve(comptime P: type) type {
         pipe: P,
 
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = "http.serve";
+        pub const zrx_operator = "http.serve";
 
         fn SubEnv(comptime Env: type) type {
             return di.Extend(Env, Response);
         }
 
-        pub fn Out(comptime Env: type, comptime In: type) type {
+        pub fn Stage(comptime Env: type, comptime In: type) type {
             @setEvalBranchQuota(di.quota);
             if (In != Connection and In != Transport) @compileError(
                 "http.serve: items must be `http.Connection` (from `http.connections()`) or `http.Transport`, got `" ++ @typeName(In) ++ "`",
             );
             if (In == Connection) expectProvided(Env, Io, "http.serve: needs `std.Io` to read and write a connection; pass `io` to `run(.{ io, ... })`");
-            const Left = P.Out(SubEnv(Env), Request);
+            const Chain = P.Stage(SubEnv(Env), Request);
+            const Left = Chain.Output;
             if (Left != End) @compileError(
                 "http.serve: the pipe must answer every request, but it still emits `" ++ @typeName(Left) ++
-                    "`; end it with http.text(...), http.json(), http.status(...) or another terminal operator",
+                    "`; end it with http.text(...), http.json(.{}), http.status(...) or another terminal operator",
             );
-            if (P.Stage(SubEnv(Env), Request).has_boundary) @compileError(
+            if (Chain.has_boundary) @compileError(
                 "http.serve: the pipe contains a task boundary; a connection is served on one task, so put queue(...) and concurrent(...) around http.serve(...), not inside it",
             );
-            return End;
-        }
-
-        pub fn Stage(comptime Env: type, comptime In: type) type {
-            @setEvalBranchQuota(di.quota);
-            _ = Out(Env, In);
-            const Chain = P.Stage(SubEnv(Env), Request);
             return struct {
+                pub const Output = End;
+
                 op: *const Op,
                 env: Env,
 
@@ -848,19 +840,16 @@ fn refuse(out: *Io.Writer, code: Status) Io.Writer.Error!void {
 fn Responder(comptime who: []const u8, comptime Answer: type) type {
     return struct {
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = who;
+        pub const zrx_operator = who;
 
-        pub fn Out(comptime Env: type, comptime In: type) type {
+        pub fn Stage(comptime Env: type, comptime In: type) type {
             expectProvided(Env, Response, who ++ ": answers a request, so it belongs in the pipe given to `http.serve(...)`; no `http.Response` is provided here");
             if (Answer.sends_item and In == Request) @compileError(
                 who ++ ": sends its item, and the item here is still the `http.Request`; put a `map(handler)` before it that returns what to send",
             );
-            return End;
-        }
-
-        pub fn Stage(comptime Env: type, comptime In: type) type {
             return struct {
+                pub const Output = End;
+
                 exchange: *Exchange,
 
                 pub fn init(self: *@This(), _: *const Op, env: Env) void {
@@ -878,39 +867,33 @@ fn Responder(comptime who: []const u8, comptime Answer: type) type {
 
 /// Ends the pipe by answering 200 with the item formatted as `text/plain`:
 /// `http.text("{d}")`. A tuple item supplies several format arguments.
-pub fn text(comptime format: []const u8) Responder("http.text", Text(format)) {
+pub fn text(comptime format: []const u8) Responder("http.text", Formatted(format, null)) {
     return .{};
 }
 
-fn Text(comptime format: []const u8) type {
+/// Ends the pipe by answering 200 with the item as `application/json`.
+/// Pass the same options as `json.encode`, or `.{}` for the defaults.
+pub fn json(comptime options: std.json.Stringify.Options) Responder("http.json", Formatted("{f}", options)) {
+    return .{};
+}
+
+/// Count and send the same format arguments. A JSON tuple is one document,
+/// while a text format can refer to each tuple element independently.
+fn Formatted(comptime format: []const u8, comptime options: ?std.json.Stringify.Options) type {
     return struct {
         const sends_item = true;
 
         fn send(x: *Exchange, item: anytype) Exchange.Lost!void {
-            const args = if (comptime di.isTuple(@TypeOf(item))) item else .{item};
-            const out = try x.begin(.ok, "text/plain", std.fmt.count(format, args)) orelse return;
+            const args = if (options) |opts| .{std.json.fmt(item, opts)} else if (comptime di.isTuple(@TypeOf(item))) item else .{item};
+            const content_type = if (options != null) "application/json" else "text/plain";
+            var scratch: [64]u8 = undefined;
+            var counted: Io.Writer.Discarding = .init(&scratch);
+            try counted.writer.print(format, args);
+            const out = try x.begin(.ok, content_type, @intCast(counted.fullCount())) orelse return;
             try out.print(format, args);
         }
     };
 }
-
-/// Ends the pipe by answering 200 with the item as `application/json`,
-/// written by `std.json`.
-pub fn json() Responder("http.json", Json) {
-    return .{};
-}
-
-const Json = struct {
-    const sends_item = true;
-
-    fn send(x: *Exchange, item: anytype) Exchange.Lost!void {
-        var scratch: [64]u8 = undefined;
-        var counted: Io.Writer.Discarding = .init(&scratch);
-        try std.json.Stringify.value(item, .{}, &counted.writer);
-        const out = try x.begin(.ok, "application/json", @intCast(counted.fullCount())) orelse return;
-        try std.json.Stringify.value(item, .{}, out);
-    }
-};
 
 /// Ends the pipe by answering `code` with an empty body, whatever the item.
 /// `code` is a final status: an interim one (1xx) is a compile error.
@@ -960,17 +943,8 @@ pub fn path(comptime expected: anytype) type {
     // What a `[]const u8` parameter took, which this was, as far as it has
     // a type of its own: a slice, a string literal, or a list of bytes
     // `&.{ '/', 'x' }`, whose elements the coercion below checks.
-    const is_string = switch (@typeInfo(Given)) {
-        .pointer => |pointer| switch (pointer.size) {
-            .slice => pointer.child == u8,
-            .one => switch (@typeInfo(pointer.child)) {
-                .array => |array| array.child == u8,
-                else => di.isTuple(pointer.child),
-            },
-            else => false,
-        },
-        else => false,
-    };
+    const list = @typeInfo(Given) == .pointer and @typeInfo(Given).pointer.size == .one and di.isTuple(@typeInfo(Given).pointer.child);
+    const is_string = values.bytes(Given) == .slice or list;
     if (!is_string) @compileError(
         "http.path: expected a string such as `\"/items\"`, or a predicate of text such as a pattern, got `" ++
             (if (Given == type) @typeName(expected) else @typeName(Given)) ++ "`",
@@ -978,10 +952,6 @@ pub fn path(comptime expected: anytype) type {
     const exact: []const u8 = expected;
     return struct {
         pub const zrx_handler = {};
-
-        pub fn requires(comptime _: usize) []const type {
-            return &.{};
-        }
 
         pub fn call(_: anytype, args: anytype) bool {
             return std.mem.eql(u8, requestOf("http.path", args).path(), exact);
@@ -992,22 +962,21 @@ pub fn path(comptime expected: anytype) type {
 /// `path`, given a predicate of text: the request's path is put to it.
 fn PathPut(comptime predicate: anytype) type {
     // Checks the predicate's shape where `http.path` is written, not where it is used.
-    _ = di.requires("http.path", predicate, 1);
+    const needs = di.signature("http.path", predicate, 1).needs;
     return struct {
         pub const zrx_handler = {};
 
         pub fn requires(comptime _: usize) []const type {
-            return di.requires("http.path", predicate, 1);
+            return needs;
         }
 
-        pub fn call(env: anytype, args: anytype) Answer(@TypeOf(env)) {
+        pub fn call(env: anytype, args: anytype) Answer() {
             return di.invoke(predicate, env, .{requestOf("http.path", args).path()});
         }
 
         /// What the predicate answers for a path: `bool`, or what it finds.
-        fn Answer(comptime Env: type) type {
+        fn Answer() type {
             @setEvalBranchQuota(di.quota);
-            di.check("http.path", predicate, Env, &.{[]const u8});
             const R = di.Result("http.path", predicate, &.{[]const u8});
             _ = transform.Finds("http.path", R);
             return R;
@@ -1020,10 +989,6 @@ fn PathPut(comptime predicate: anytype) type {
 pub fn method(comptime expected: Method) type {
     return struct {
         pub const zrx_handler = {};
-
-        pub fn requires(comptime _: usize) []const type {
-            return &.{};
-        }
 
         pub fn call(_: anytype, args: anytype) bool {
             return requestOf("http.method", args).method() == expected;

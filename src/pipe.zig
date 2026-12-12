@@ -4,13 +4,12 @@
 //!
 //! An operator is a value whose type declares:
 //!
-//!     pub const zrx_operator = {};
-//!     pub const name = "map";                                   // for diagnostics
-//!     pub fn Out(comptime Env: type, comptime In: type) type    // item type sent on, or `End`
-//!     pub fn Stage(comptime Env: type, comptime In: type) type  // its runtime state
+//!     pub const zrx_operator = "map";                           // name for diagnostics
+//!     pub fn Stage(comptime Env: type, comptime In: type) type
 //!
-//! and whose `Stage` declares:
+//! Stage checks the input and dependencies and returns a struct with:
 //!
+//!     pub const Output = T;                                    // sent on, or End
 //!     pub fn init(self: *Stage, op: *const Op, env: Env) void   // optional in-place construction
 //!     pub fn push(self: *Stage, item: In, down: anytype) !Flow
 //!     pub fn finish(self: *Stage, down: anytype) !void   // optional: the stream ended; last chance to push
@@ -20,7 +19,10 @@
 //! every call is resolved at compile time. A pipe is itself an operator, which
 //! is all that nesting a pipe in a pipe means.
 //!
-//! The chain constructs each stage in place with `init`. At a normal end,
+//! The chain constructs each stage in place with `init`, or with `.{}` when
+//! omitted. A stage may declare `pub const Storage = T` for a separate
+//! buffer. Its `init` receives a fourth argument, a `*T` to uninitialized
+//! storage that stays in place for the stage's lifetime. At a normal end,
 //! `finish` runs in stream order. The program owns acquired dependencies.
 //!
 //! ## Task boundaries
@@ -75,7 +77,7 @@ const completion = @import("completion.zig");
 /// to (by trailing emissions upstream) and keeps answering `.done`.
 pub const Flow = enum { more, done };
 
-/// The `Out` of a terminal operator: nothing flows past it.
+/// The `Output` of a terminal operator: nothing flows past it.
 pub const End = opaque {};
 
 /// The `down` given to stages of a terminated pipe. It has no `push`.
@@ -85,41 +87,47 @@ pub fn isOperator(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and @hasDecl(T, "zrx_operator");
 }
 
+fn operatorName(comptime Op: type) []const u8 {
+    if (!di.accepts([]const u8, @TypeOf(Op.zrx_operator)))
+        @compileError("pipe: set `pub const zrx_operator` to the operator name and move `Out` into `Stage` as `pub const Output`");
+    return Op.zrx_operator;
+}
+
 pub fn isPipe(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and @hasDecl(T, "zrx_pipe");
 }
 
-/// Whether `pipe` replaces an operator of type `T` by the operators in its `ops`.
-fn isSpliced(comptime T: type) bool {
-    return @typeInfo(T) == .@"struct" and @hasDecl(T, "zrx_spliced");
-}
-
-/// An operator made of several stages, for when its parts must be stages of
-/// their own (see `batch`). `pipe` splices its `ops` in like a nested pipe's,
-/// but it is one operator to its user: where a sub-pipe is expected, wrap it
-/// in an operator tuple or `pipe(...)` like any other bare operator.
-pub fn Spliced(comptime operator_name: []const u8, comptime Ops: type) type {
-    return struct {
-        ops: Ops,
-
-        pub const zrx_operator = {};
-        pub const zrx_spliced = {};
-        pub const name = operator_name;
-    };
-}
-
-/// Whether any of the chains in the tuple type `Chains` has a task boundary.
+/// Whether any stage in the tuple is or contains a task boundary.
 pub fn anyBoundary(comptime Chains: type) bool {
-    for (di.types(Chains)) |C| if (C.has_boundary) return true;
+    @setEvalBranchQuota(di.quota);
+    for (di.types(Chains)) |C| {
+        if (@hasDecl(C, "zrx_boundary") or (@hasDecl(C, "has_boundary") and C.has_boundary)) return true;
+    }
     return false;
+}
+
+/// Size once and fill in order. Concatenating at every step materializes
+/// one intermediate type list per prefix of the pipe.
+fn Joined(comptime parts: []const []const type) type {
+    var len: usize = 0;
+    for (parts) |part| len += part.len;
+    var fields: [len]type = undefined;
+    var at: usize = 0;
+    for (parts) |part| {
+        @memcpy(fields[at..][0..part.len], part);
+        at += part.len;
+    }
+    return @Tuple(&fields);
 }
 
 /// The tasks of the chains in the tuple type `Chains`, each of which pushes
 /// into a `Tail`: what a stage with sub-pipes declares as its `Tasks`.
 pub fn TasksOf(comptime Chains: type, comptime Tail: type) type {
-    var list: []const type = &.{};
-    for (di.types(Chains)) |C| list = list ++ di.types(C.Tasks(Tail));
-    return @Tuple(list);
+    @setEvalBranchQuota(di.quota);
+    const chains = di.types(Chains);
+    var parts: [chains.len][]const type = undefined;
+    for (chains, &parts) |C, *part| part.* = di.types(C.Tasks(Tail));
+    return Joined(&parts);
 }
 
 /// The tasks of `chains`, a pointer to a tuple of chains: what a stage with
@@ -136,7 +144,7 @@ pub fn subPipeTasks(chains: anytype, tail: anytype, collector: ?completion.Colle
         const inner = if (collector) |collect| child: {
             const demand = &demands[i];
             collect.owner.addConsumer(demand);
-            break :child chains[i].collectTasks(tail, .{ .owner = demand, .nodes = collect.nodes });
+            break :child chains[i].collect(tail, .{ .owner = demand, .nodes = collect.nodes });
         } else chains[i].tasks(tail);
         inline for (0..comptime di.types(@TypeOf(inner)).len) |k| {
             out[next] = inner[k];
@@ -152,6 +160,9 @@ pub fn NormalizedPipe(comptime who: []const u8, comptime Given: type) type {
     @setEvalBranchQuota(di.quota);
     if (isPipe(Given)) return Given;
     if (di.isTuple(Given)) return Pipe(Operators(Given));
+    if (isOperator(Given)) @compileError(
+        who ++ ": got a single operator `" ++ operatorName(Given) ++ "`; wrap it in a tuple `.{ " ++ operatorName(Given) ++ "(...) }` or pass a pipe",
+    );
     @compileError(who ++ ": expected an operator tuple `.{ ... }` or `pipe(.{ ... })`, got `" ++ @typeName(Given) ++ "`");
 }
 
@@ -174,14 +185,10 @@ pub inline fn lift(result: anytype) Lifted(@TypeOf(result)) {
 pub fn pipe(operators: anytype) Pipe(Operators(@TypeOf(operators))) {
     var ops: Operators(@TypeOf(operators)) = undefined;
     comptime var at = 0;
-    inline for (0..operators.len) |i| {
-        if (comptime isSpliced(@TypeOf(operators[i]))) {
-            inline for (0..comptime di.types(@TypeOf(operators[i].ops)).len) |j| {
-                ops[at] = operators[i].ops[j];
-                at += 1;
-            }
-        } else {
-            ops[at] = operators[i];
+    inline for (operators) |op| {
+        const part = if (comptime isPipe(@TypeOf(op))) op.ops else .{op};
+        inline for (part) |child| {
+            ops[at] = child;
             at += 1;
         }
     }
@@ -193,300 +200,253 @@ fn Operators(comptime Given: type) type {
     if (!di.isTuple(Given)) @compileError("pipe: expected a tuple of operators `.{ ... }`, got `" ++ @typeName(Given) ++ "`");
     const given = di.types(Given);
     if (given.len == 0) @compileError("pipe: a pipe needs at least one operator");
-    var ops: []const type = &.{};
+    var parts: [given.len][]const type = undefined;
     for (given, 0..) |Op, i| {
         if (!isOperator(Op)) @compileError(std.fmt.comptimePrint(
             "pipe: element {d} is not an operator (got `{s}`); a pipe holds operators such as map(...), filter(...) or another pipe",
             .{ i, @typeName(Op) },
         ));
-        ops = ops ++ if (isSpliced(Op)) di.types(@FieldType(Op, "ops")) else &[_]type{Op};
+        const name = operatorName(Op);
+        if (!@hasDecl(Op, "Stage")) @compileError(name ++ ": declare `pub fn Stage(comptime Env: type, comptime In: type) type`");
+        parts[i] = if (isPipe(Op)) di.types(@FieldType(Op, "ops")) else &[_]type{Op};
     }
-    return @Tuple(ops);
+    return Joined(&parts);
 }
 
 pub fn Pipe(comptime Ops: type) type {
     return struct {
         ops: Ops,
 
-        pub const zrx_operator = {};
         pub const zrx_pipe = {};
-        pub const zrx_spliced = {};
-        pub const name = "pipe";
-
-        pub fn Out(comptime Env: type, comptime In: type) type {
-            @setEvalBranchQuota(di.quota);
-            return plan(Ops, Env, In)[di.types(Ops).len];
-        }
+        pub const zrx_operator = "pipe";
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
             @setEvalBranchQuota(di.quota);
-            return Chain(Ops, Env, In);
+            return Plan(Ops, Env, In);
         }
     };
 }
 
-/// The forward pass: the item type each operator sees.
-fn plan(comptime Ops: type, comptime Env: type, comptime In: type) [di.types(Ops).len + 1]type {
-    @setEvalBranchQuota(di.quota);
-    const ops = di.types(Ops);
-    var items: [ops.len + 1]type = undefined;
-    items[0] = In;
-    for (ops, 0..) |Op, i| {
-        if (items[i] == End) @compileError(std.fmt.comptimePrint(
-            "pipe: `{s}` at position {d} comes after the terminal operator `{s}`; nothing flows past a terminal operator",
-            .{ Op.name, i, if (i == 0) "upstream" else ops[i - 1].name },
-        ));
-        items[i + 1] = Op.Out(Env, items[i]);
-    }
-    return items;
-}
-
-/// The runtime state of a pipe: one stage per operator.
-///
-/// Every function works on `Refs`, a tuple of pointers to the stages, so the
-/// stages need not live together. A program gives each stage its own local
-/// variable (`withLocals`): the optimizer then treats them independently, and
-/// a stage it cannot keep in registers (one with an indexed buffer, say) does
-/// not drag its neighbours into memory. Where a chain is itself a stage (a
-/// sub-pipe of `branch` or `route`) it is stored as this struct.
-///
-/// Stages reach each other through `Down` handles: the `Refs` plus a comptime
-/// index, so a push is a chain of direct calls.
-fn Chain(comptime Ops: type, comptime Env: type, comptime In: type) type {
+/// Specialize once, left to right. Each stage names the next input, so
+/// the stage types alone describe the pipe, including its final output.
+fn Plan(comptime Ops: type, comptime Env: type, comptime In: type) type {
     @setEvalBranchQuota(di.quota);
     const ops = di.types(Ops);
     const n = ops.len;
-    const items = plan(Ops, Env, In);
     const stages = blk: {
         var list: [n]type = undefined;
         for (ops, 0..) |Op, i| {
-            const Stage = Op.Stage(Env, items[i]);
-            if (@hasDecl(Op, "Provides") or @hasDecl(Stage, "provide") or @hasDecl(Stage, "deinit"))
-                @compileError(Op.name ++ ": bind and release resources with `Program.provide`");
-            if (@hasDecl(Stage, "flush"))
-                @compileError(Op.name ++ ": flush output inside `push` or `finish`");
-            list[i] = Stage;
+            const name = Op.zrx_operator;
+            const Item = if (i == 0) In else list[i - 1].Output;
+            if (Item == End) @compileError(std.fmt.comptimePrint(
+                "pipe: `{s}` at position {d} comes after the terminal operator `{s}`; nothing flows past a terminal operator",
+                .{ name, i, if (i == 0) "upstream" else ops[i - 1].zrx_operator },
+            ));
+            const S = Op.Stage(Env, Item);
+            if (!@hasDecl(S, "Output") or @TypeOf(S.Output) != type)
+                @compileError(name ++ ": declare `pub const Output` in the stage with the emitted type, or `zrx.End` for a terminal");
+            if (@hasDecl(S, "Storage") and !@hasDecl(S, "init"))
+                @compileError(name ++ ": a stage with `Storage` needs `pub fn init(self: *Stage, op: *const Op, env: Env, storage: *Storage) void`");
+            if (@hasDecl(Op, "Provides") or @hasDecl(S, "provide") or @hasDecl(S, "deinit"))
+                @compileError(name ++ ": bind and release resources with `Program.provide`");
+            if (@hasDecl(S, "flush"))
+                @compileError(name ++ ": flush output inside `push` or `finish`");
+            list[i] = S;
         }
-        break :blk list;
-    };
-    const pointers = blk: {
-        var list: [n]type = undefined;
-        for (stages, 0..) |S, i| list[i] = *S;
         break :blk list;
     };
 
     return struct {
-        states: @Tuple(&stages),
-
         const Self = @This();
         const tracks_demand = di.has(Env, completion.Track);
+        pub const Input = In;
+        pub const Output = stages[n - 1].Output;
+        pub const has_boundary = anyBoundary(States);
 
-        /// A pointer to every stage, in order.
-        pub const Refs = @Tuple(&pointers);
-
-        /// Whether part of this chain runs on another task (it contains a
-        /// boundary, in itself or in a sub-pipe).
-        pub const has_boundary = blk: {
-            for (stages) |S| {
-                if (@hasDecl(S, "zrx_boundary")) break :blk true;
-                if (@hasDecl(S, "has_boundary") and S.has_boundary) break :blk true;
-            }
-            break :blk false;
+        // A stored sub-pipe owns both. A program allocates them separately
+        // so indexing a buffer leaves the stage's counters in registers.
+        const States = @Tuple(&stages);
+        const Buffers = struct {
+            slots: blk: {
+                @setEvalBranchQuota(di.quota);
+                var types: [n]type = undefined;
+                for (stages, 0..) |S, i| types[i] = if (@hasDecl(S, "Storage")) S.Storage else void;
+                break :blk @Tuple(&types);
+            },
         };
+        states: States,
+        buffers: Buffers,
 
-        fn Down(comptime Tail: type, comptime i: usize) type {
+        pub fn init(self: *Self, op: *const Pipe(Ops), env: Env) void {
+            initStages(&self.states, &self.buffers, op, env);
+        }
+
+        /// One synchronous source, from initialization through the last
+        /// emission. Both whole programs and per-item pipes use this path.
+        pub fn drive(op: *const Pipe(Ops), env: Env, source: anytype, tail: anytype) !void {
+            var states: States = undefined;
+            var buffers: Buffers = undefined;
+            initStages(&states, &buffers, op, env);
+            const first: Cursor(@TypeOf(tail), 0) = .{ .states = &states, .tail = tail };
+            const deps = if (comptime completion.sourceWantsStop(@TypeOf(source.*))) di.extend(env, completion.Stop{}) else env;
+            try first.feed(source, deps);
+            return first.finish();
+        }
+
+        fn initStages(states: *States, buffers: *Buffers, op: *const Pipe(Ops), env: Env) void {
+            inline for (stages, 0..) |S, i| {
+                const state = &states[i];
+                if (@hasDecl(S, "Storage")) {
+                    state.init(&op.ops[i], env, &buffers.slots[i]);
+                } else if (@hasDecl(S, "init")) {
+                    state.init(&op.ops[i], env);
+                } else state.* = .{};
+            }
+        }
+
+        pub fn entry(self: *Self, tail: anytype) Cursor(@TypeOf(tail), 0) {
+            return .{ .states = &self.states, .tail = tail };
+        }
+
+        pub fn push(self: *Self, item: In, tail: anytype) !Flow {
+            return self.entry(tail).push(item);
+        }
+
+        pub fn finish(self: *Self, tail: anytype) !void {
+            return self.entry(tail).finish();
+        }
+
+        // A segment needs only the shared states and the tail. Keep the
+        // cursor local to run and end so computing the task list doesn't
+        // specialize every downstream cursor or store its collector.
+        pub fn Tasks(comptime Tail: type) type {
+            @setEvalBranchQuota(di.quota);
+            var parts: [n][]const type = undefined;
+            for (0..n, &parts) |j, *part| {
+                const Stage = stages[j];
+                const inner: []const type = if (@hasDecl(Stage, "Tasks")) di.types(Stage.Tasks(Cursor(Tail, j + 1))) else &.{};
+                part.* = if (@hasDecl(Stage, "zrx_boundary")) &[_]type{Segment(Tail, j)} ++ inner else inner;
+            }
+            return Joined(&parts);
+        }
+
+        pub fn tasks(self: *Self, tail: anytype) Tasks(@TypeOf(tail)) {
+            return self.collect(tail, null);
+        }
+
+        // Fill the tuple in stream order, each segment followed by its
+        // auxiliary tasks. Building a tuple for every suffix kept all
+        // intermediate copies on the stack.
+        pub fn collect(self: *Self, tail: anytype, parent: ?completion.Collector) Tasks(@TypeOf(tail)) {
+            var members: Tasks(@TypeOf(tail)) = undefined;
+            var collector = parent;
+            comptime var pos = 0;
+            inline for (stages, 0..) |S, j| {
+                const boundary = @hasDecl(S, "zrx_boundary");
+                if (boundary) {
+                    members[pos] = .{
+                        .states = &self.states,
+                        .tail = tail,
+                        .demand = if (tracks_demand) if (collector) |*c| c.addSegment() else null else {},
+                    };
+                    pos += 1;
+                }
+                if (!@hasDecl(S, "Tasks")) continue;
+
+                var down: Cursor(@TypeOf(tail), j + 1) = .{ .states = &self.states, .tail = tail };
+                if (tracks_demand) down.collector = collector;
+                const before = if (collector) |c| c.owner.consumers.raw else 0;
+                const inner = self.states[j].tasks(down);
+                // Keep input live for extensions without demand tracking.
+                // Auxiliary tasks already share their boundary's demand.
+                if (tracks_demand and !boundary and inner.len != 0) {
+                    if (collector) |c| {
+                        if (c.owner.consumers.raw == before) c.owner.consumers.raw += 1;
+                    }
+                }
+                inline for (0..inner.len) |k| {
+                    members[pos] = inner[k];
+                    pos += 1;
+                }
+            }
+            return members;
+        }
+
+        /// The suffix starting at i. Advancing changes the type alone.
+        /// An item can cross into the tail. Finishing stops at a boundary
+        /// or at the end of this pipe, leaving the tail to its owner.
+        fn Cursor(comptime Tail: type, comptime i: usize) type {
             return struct {
-                refs: Refs,
+                states: *States,
                 tail: Tail,
                 collector: if (tracks_demand) ?completion.Collector else void = if (tracks_demand) null else {},
 
-                pub fn push(down: @This(), item: items[i]) !Flow {
-                    if (i == n) {
-                        return down.tail.push(item);
-                    } else {
-                        const next: Down(Tail, i + 1) = .{ .refs = down.refs, .tail = down.tail };
-                        return down.refs[i].push(item, next);
+                const Here = @This();
+                const S = if (i == n) void else stages[i];
+                const boundary = @hasDecl(S, "zrx_boundary");
+                const Next = Cursor(Tail, i + 1);
+
+                fn next(here: Here) Next {
+                    return .{ .states = here.states, .tail = here.tail };
+                }
+
+                // Only a fresh pipe has the entire input available. A
+                // stage may narrow that exact source in place of pushing
+                // through it. Keep finish rooted at the original cursor.
+                pub fn feed(here: Here, source: anytype, env: anytype) !void {
+                    if (i < n and @hasDecl(S, "zrx_narrow") and S.zrx_narrow == @TypeOf(source.*)) {
+                        const narrowed = here.states[i].narrow(source);
+                        return here.next().feed(&narrowed, env);
                     }
+                    return source.run(env, here);
+                }
+
+                pub fn push(here: Here, item: if (i == 0) In else stages[i - 1].Output) !Flow {
+                    if (i == n) return here.tail.push(item);
+                    return here.states[i].push(item, here.next());
+                }
+
+                pub fn finish(here: Here) !void {
+                    if (i == n) return;
+                    if (@hasDecl(S, "finish")) try here.states[i].finish(here.next());
+                    if (!boundary) try here.next().finish();
                 }
             };
         }
 
-        /// The chain's operations, on stages wherever they live.
-        pub const at = struct {
-            pub fn init(refs: Refs, operators: *const Ops, env: Env) void {
-                inline for (0..n) |i| {
-                    if (@hasDecl(stages[i], "init")) refs[i].init(&operators[i], env) else refs[i].* = .{};
-                }
-            }
-
-            pub fn push(refs: Refs, item: In, tail: anytype) !Flow {
-                const first: Down(@TypeOf(tail), 0) = .{ .refs = refs, .tail = tail };
-                return first.push(item);
-            }
-
-            /// The end of the stream, for the stages up to and including
-            /// the first task boundary. What follows a boundary is finished
-            /// by that boundary's task (`Segment`).
-            pub fn finish(refs: Refs, tail: anytype) !void {
-                return finishFrom(0, refs, tail);
-            }
-
-            /// One task per boundary in this chain and its sub-pipes, in
-            /// order: members of a `Scope`.
-            pub fn tasks(refs: Refs, tail: anytype) Tasks(@TypeOf(tail)) {
-                return @This().collectTasks(refs, tail, null);
-            }
-
-            pub fn collectTasks(refs: Refs, tail: anytype, collect: ?completion.Collector) Tasks(@TypeOf(tail)) {
-                var out: Tasks(@TypeOf(tail)) = undefined;
-                var collector = collect;
-                comptime var next = 0;
-                inline for (0..n) |i| {
-                    if (comptime @hasDecl(stages[i], "zrx_boundary")) {
-                        out[next] = .{
-                            .refs = refs,
-                            .tail = tail,
-                            .demand = if (tracks_demand) if (collector) |*c| c.addSegment() else null else {},
-                        };
-                        next += 1;
-                    }
-                    if (comptime @hasDecl(stages[i], "Tasks")) {
-                        const down: Down(@TypeOf(tail), i + 1) = .{
-                            .refs = refs,
-                            .tail = tail,
-                            .collector = if (tracks_demand) collector else {},
-                        };
-                        const before = if (collector) |c| c.owner.consumers.raw else 0;
-                        const inner = refs[i].tasks(down);
-                        if (tracks_demand and inner.len != 0 and !@hasDecl(stages[i], "zrx_boundary")) {
-                            // An extension can use Tasks without taking part in
-                            // demand tracking. Its input must still stay live.
-                            // A boundary's auxiliary tasks share its own node.
-                            if (collector) |c| {
-                                if (c.owner.consumers.raw == before) c.owner.consumers.raw += 1;
-                            }
-                        }
-                        inline for (0..comptime di.types(@TypeOf(inner)).len) |k| {
-                            out[next] = inner[k];
-                            next += 1;
-                        }
-                    }
-                }
-                return out;
-            }
-        };
-
-        /// Where the segment that begins at stage `from` ends: past the next
-        /// task boundary, or at the end of the chain.
-        fn segmentEnd(comptime from: usize) usize {
-            for (from..n) |i| if (@hasDecl(stages[i], "zrx_boundary")) return i + 1;
-            return n;
-        }
-
-        fn finishFrom(comptime from: usize, refs: Refs, tail: anytype) !void {
-            inline for (from..comptime segmentEnd(from)) |i| {
-                if (@hasDecl(stages[i], "finish")) {
-                    const next: Down(@TypeOf(tail), i + 1) = .{ .refs = refs, .tail = tail };
-                    try refs[i].finish(next);
-                }
-            }
-        }
-
-        /// The member types of `at.tasks`.
-        pub fn Tasks(comptime Tail: type) type {
-            var list: []const type = &.{};
-            for (stages, 0..) |S, i| {
-                if (@hasDecl(S, "zrx_boundary")) {
-                    list = list ++ &[_]type{Segment(Tail, i)};
-                }
-                if (@hasDecl(S, "Tasks")) {
-                    list = list ++ di.types(S.Tasks(Down(Tail, i + 1)));
-                }
-            }
-            return @Tuple(list);
-        }
-
-        /// The task of the boundary stage `j`, as a member of a `Scope`:
-        /// everything from that stage to the next boundary. Its work is to
-        /// feed the stages after `j`; its end is the end of the stream for
-        /// them. The scope decides when each happens.
         fn Segment(comptime Tail: type, comptime j: usize) type {
             return struct {
-                refs: Refs,
+                states: *States,
                 tail: Tail,
                 demand: if (tracks_demand) ?*completion.Demand else void,
 
                 pub fn io(segment: @This()) Io {
-                    return segment.refs[j].taskIo();
+                    return segment.states[j].taskIo();
                 }
 
                 pub fn run(segment: @This()) !void {
-                    const down: Down(Tail, j + 1) = .{ .refs = segment.refs, .tail = segment.tail };
+                    const Next = Cursor(Tail, j + 1);
+                    const down: Next = .{ .states = segment.states, .tail = segment.tail };
                     if (tracks_demand) {
                         if (segment.demand) |demand| {
                             var done = false;
-                            try segment.refs[j].work(ObserveDone(@TypeOf(down), items[j + 1]){ .down = down, .done = &done });
+                            try segment.states[j].work(ObserveDone(Next, stages[j].Output){ .down = down, .done = &done });
                             if (done) demand.complete();
                             return;
                         }
                     }
-                    return segment.refs[j].work(down);
+                    return segment.states[j].work(down);
                 }
 
                 pub fn retire(segment: @This()) void {
-                    segment.refs[j].retire();
+                    segment.states[j].retire();
                 }
 
                 pub fn end(segment: @This()) !void {
-                    return finishFrom(j + 1, segment.refs, segment.tail);
+                    const down: Cursor(Tail, j + 1) = .{ .states = segment.states, .tail = segment.tail };
+                    return down.finish();
                 }
             };
-        }
-
-        /// Calls `body.call(refs)` with every stage in a local variable of its own.
-        pub fn withLocals(body: anytype) @typeInfo(@TypeOf(@TypeOf(body).call)).@"fn".return_type.? {
-            return locals(0, .{}, body);
-        }
-
-        fn locals(
-            comptime i: usize,
-            partial: @Tuple(pointers[0..i]),
-            body: anytype,
-        ) @typeInfo(@TypeOf(@TypeOf(body).call)).@"fn".return_type.? {
-            if (i == n) return body.call(partial);
-            var state: stages[i] = undefined;
-            var next: @Tuple(pointers[0 .. i + 1]) = undefined;
-            inline for (0..i) |k| next[k] = partial[k];
-            next[i] = &state;
-            return locals(i + 1, next, body);
-        }
-
-        // The same operations for a chain stored as one value: the stage contract.
-
-        fn refsOf(self: *Self) Refs {
-            var refs: Refs = undefined;
-            inline for (0..n) |i| refs[i] = &self.states[i];
-            return refs;
-        }
-
-        pub fn init(self: *Self, op: *const Pipe(Ops), env: Env) void {
-            at.init(self.refsOf(), &op.ops, env);
-        }
-
-        pub fn push(self: *Self, item: In, tail: anytype) !Flow {
-            return at.push(self.refsOf(), item, tail);
-        }
-
-        pub fn finish(self: *Self, tail: anytype) !void {
-            return at.finish(self.refsOf(), tail);
-        }
-
-        pub fn tasks(self: *Self, tail: anytype) Tasks(@TypeOf(tail)) {
-            return at.tasks(self.refsOf(), tail);
-        }
-
-        pub fn collectTasks(self: *Self, tail: anytype, collector: completion.Collector) Tasks(@TypeOf(tail)) {
-            return at.collectTasks(self.refsOf(), tail, collector);
         }
     };
 }

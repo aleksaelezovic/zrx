@@ -61,27 +61,29 @@ and not five because the name says what there was too much of. A pipe with
 two tables cannot tell them apart by the error; where that matters, each
 has a `recover` of its own before it.
 
-### Two stages for each operator
+### Separate storage
 
-`AGENTS.md` says a stage that indexes into an array it owns cannot be kept
-in registers, and to give the buffer a stage of its own. Every operator
-here is two stages, spliced as `batch` is:
+Each operator is one stage. It keeps counters and bound handlers in its
+state and declares its indexed arrays as `Storage`. The pipe supplies the
+address of that storage at `init`. Each instance gets a separate buffer,
+including the copies that live in worker pipes. The pointer remains valid
+through `finish`, even for a stream with no items.
 
-- `Room` is the first: the arrays and nothing else. It hands each item on
-  with a pointer to them.
-- The second holds the counters and the bound handlers, and does all the
-  work through that pointer. It keeps the pointer for the end of the
-  stream, where it is used only if something was kept.
+Synchronous programs keep the tuple of stages in one local and all
+buffers in another. A stored pipe owns both. The [fixtures](#zero-overhead)
+check the optimized program against hand-written loops.
 
-The optimizer then keeps every counter in a register, and the fixtures hold
-that: no operator has a load, a store or a stack slot more than its loop by
-hand. Three other shapes were built first and measured on aarch64-linux:
+The previous implementation also separated the arrays, using a `Room`
+stage that passed a pointer with each item. The second stage remembered
+the pointer to use at the end. Giving it the pointer at initialization
+removed the intermediate item type and that extra stage. These earlier
+experiments explain why the state and buffer still live separately.
 
 - **One stage with the array and its counters.** Every counter was read
   from memory and written back for each item.
-- **Counters first, then the array, told what to do in steps** (keep this
-  item at this index; at the end, push so many on), as `batch` does. The
-  stage with the array is then pushed to from two places, once for an item
+- **Counters first, then the array, told what to do in steps**, as in the
+  previous implementation of `batch`. The stage with the array is then
+  pushed to from two places, once for an item
   and once for the end. For `takeLast` the optimizer inlined both. For
   `sorted` it took `std`'s sort into that `push` first and then inlined the
   `push` in neither place: 102 instructions against 1889 by hand, because
@@ -90,11 +92,6 @@ hand. Three other shapes were built first and measured on aarch64-linux:
   `finish`**, which has one caller. Everything was inlined, and the count
   was stored into the array's stage at the end and read back: one store
   more than by hand for `sorted`, four for `takeLast`.
-
-A pointer from one stage into another is safe here because stages are
-constructed in place and stay there until the stream has ended. It is given
-with every item and not once, since `init` has nothing to give it from; it
-is the same every time, and the optimizer takes it out of the loop.
 
 ### The table
 
@@ -149,13 +146,19 @@ The stages of a program are locals of `run`, so the room is on the stack of
 the task that calls `run`. That holds for a segment behind a `queue` too:
 its task works on stages that `run` constructed. The sub-pipes of `branch`
 and `route` and the workers of `concurrent` are values inside such a stage.
-A sub-pipe of `each` is constructed inside the `push` of its item, on the
-stack of the task that runs that segment.
+A sub-pipe of `each` or `using` is constructed inside the `push` of its
+item, on the stack of the task that runs that segment.
 
-Measured on macOS (aarch64) with `sorted(n, descending(itself))` over `u64`
-items, every place of the room written, in Debug and in ReleaseFast, as a
-plain program, behind a `queue(4)`, inside `each`, and inside `each` behind
-a `queue(4)`:
+With the new `Storage` layout, a local test on macOS (aarch64) filled a
+15 MiB buffer using `sorted(1_966_080, descending(itself))` over `u64`.
+It checked every output against the expected descending sequence.
+All four shapes passed in Debug and ReleaseFast with Zig 0.17.0. These
+were a plain program, a sort behind `queue(4)`, a sort inside `each`,
+and a sort inside `each` behind `queue(4)`.
+
+Earlier measurements on the same platform used the two-stage layout.
+The table records those results for the same four shapes in both build
+modes. The upper limits were not measured again for `Storage`.
 
 | Room | Result |
 |---|---|
@@ -197,8 +200,8 @@ Each was checked against what `batch`, `fold`, `scan` and `reduce` can
 already write.
 
 - **`distinct(n, key)`: built.** Nothing in the core writes it.
-- **`countBy(key)`: not built.** It is `foldBy(n, key, @as(u64, 0), count)`,
-  where `count` is one line. With `foldBy` there it would be a second
+- **`countBy(key)`: not built.** It is `foldBy(n, key, 0, math.count)`.
+  The [seed rule](spec-math.md#the-seed) is the same as for `fold`. With `foldBy` there it would be a second
   spelling.
 - **`foldBy(n, key, seed, reducer)`: built**, in the place of `countBy`. It
   is what counting, summing and a minimum per key have in common. For keys
@@ -239,10 +242,9 @@ into the place the heap gave up for it. No second sort is needed.
 kept after its item is gone and nothing is copied for it, so it is a value:
 
 - A type with a pointer anywhere in it is a compile error that says to
-  return a value, for text a `Line(n)`. The type is read as the pattern
-  extension reads it (`holdsPointer`); the function is written out here,
-  since one extension does not import another. The first version copied a
-  `[]const u8` key into the arena.
+  return a value, for text a `Line(n)`. Keys share the recursive
+  [`pointerIn`](../src/ext/value.zig) check with pattern captures and JSON
+  decoding. The first version copied a `[]const u8` key into the arena.
 - A value with no float in it is hashed and compared by its parts.
 - A value that reads its text with `text()`, such as a `Line`, is hashed
   and compared by that text: the bytes behind the text are not part of it.
@@ -333,14 +335,15 @@ variants, so neither calls anything. On aarch64-linux and x86_64-linux:
 | Fixture | With zrx | By hand |
 |---|---|---|
 | `same_take_last` | 41, 103 | the same |
-| `lean_sorted` | 1890, 3295 | 1889, 3294 |
-| `lean_top` | 311, 445 | 329, 463 |
-| `lean_distinct` | 75, 75 | 74, 74 |
+| `lean_sorted` | 1890, 3296 | 1889, 3294 |
+| `lean_top` | 310, 444 | 329, 463 |
+| `lean_distinct` | 73, 73 | 74, 74 |
 | `lean_fold_by` | 98, 131 | 100, 133 |
 
 - `takeLast`: the same instructions. The loop keeps its array in a struct
   of one field, because the comparison reads the type a stack slot is
-  declared with and the stage's is a struct.
+  declared with. The stage asks for a plain array and the pipe holds it
+  in its buffer struct.
 - `sorted`: what differs is inside `std`'s sort, where the optimizer counts
   from zero in one variant and from one in the other.
 - `top`: the optimizer lays out the sifting of the heap differently, and

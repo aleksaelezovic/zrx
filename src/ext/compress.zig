@@ -29,47 +29,18 @@ const zstd = std.compress.zstd;
 // Roles
 // ---------------------------------------------------------------------------
 
-const Side = struct {
-    field: []const u8,
-    Interface: type,
-    interface: []const u8,
-    does: []const u8,
-};
+const reading = @import("../io.zig").ReaderRole;
+const writing = @import("../io.zig").WriterRole;
 
-const reading: Side = .{ .field = "reader", .Interface = Io.Reader, .interface = "std.Io.Reader", .does = "reads the compressed bytes from" };
-const writing: Side = .{ .field = "writer", .Interface = Io.Writer, .interface = "std.Io.Writer", .does = "writes the compressed bytes to" };
-
-fn isRole(comptime side: Side, comptime Role: type) bool {
-    if (Role == *side.Interface) return true;
-    return @typeInfo(Role) == .@"struct" and @hasField(Role, side.field) and @FieldType(Role, side.field) == *side.Interface;
-}
-
-/// `Role` is what the binding provides and `Other` what it needs: two roles
-/// of one kind, and not the same one.
-fn expectRoles(comptime who: []const u8, comptime side: Side, comptime Role: type, comptime Other: type) void {
-    const shape = "`*" ++ side.interface ++ "` or a struct with a `" ++ side.field ++ ": *" ++ side.interface ++ "` field";
-    for ([_]type{ Role, Other }) |R| if (!isRole(side, R)) @compileError(
-        who ++ ": `" ++ @typeName(R) ++ "` is not a " ++ side.field ++ " role; use " ++ shape,
-    );
-    if (Role != *side.Interface and @typeInfo(Role).@"struct".field_names.len != 1) @compileError(
-        who ++ ": it makes the `" ++ @typeName(Role) ++ "` it provides, so that must be `*" ++ side.interface ++ "` or a role with a single `" ++ side.field ++ ": *" ++ side.interface ++ "` field",
-    );
+fn expectRoles(comptime who: []const u8, comptime Stream: type, comptime Role: type, comptime Other: type) void {
+    Stream.expectProvidedRole(who, Role);
+    Stream.expect(who, Other);
+    const does = if (Stream == reading) "reads the compressed bytes from" else "writes the compressed bytes to";
     if (Role == Other) @compileError(
-        who ++ ": `" ++ @typeName(Role) ++ "` is given as the role it provides and as the role it " ++ side.does ++
+        who ++ ": `" ++ @typeName(Role) ++ "` is given as the role it provides and as the role it " ++ does ++
             ", but a type has one provider; give the compressed bytes a role of their own, such as `const Packed = struct { " ++
-            side.field ++ ": *" ++ side.interface ++ " };`",
+            Stream.member ++ " };`",
     );
-}
-
-fn interfaceOf(comptime side: Side, role: anytype) *side.Interface {
-    return if (@TypeOf(role) == *side.Interface) role else @field(role, side.field);
-}
-
-fn roleOf(comptime side: Side, comptime Role: type, interface: *side.Interface) Role {
-    if (Role == *side.Interface) return interface;
-    var role: Role = undefined;
-    @field(role, side.field) = interface;
-    return role;
 }
 
 // ---------------------------------------------------------------------------
@@ -130,14 +101,14 @@ fn FlateReader(comptime container: flate.Container, comptime Role: type, comptim
             // a zlib stream is then still in that reader. One that cannot
             // hold what the decoder looks at is read through `held`, which
             // takes from it whatever fits, past the end of the stream too.
-            const from = interfaceOf(reading, di.get(env, From));
+            const from = reading.get(di.get(env, From));
             var held: [held_bytes]u8 = undefined;
             var ahead = from.limited(.unlimited, &held);
             const compressed = if (from.buffer.len >= flate_ahead) from else &ahead.interface;
             var window: [flate.max_window_len]u8 = undefined;
             var buffer: [buffer_size]u8 = undefined;
             var plain: Plain(Inflate(container)) = .init(.{ .decoder = .init(compressed, container, &window) }, &buffer);
-            return next.call(roleOf(reading, Role, &plain.reader));
+            return next.call(reading.make(Role, &plain.reader));
         }
     };
 }
@@ -184,10 +155,10 @@ fn ZstdReader(comptime Role: type, comptime From: type, comptime buffer_size: us
             // reads to the end of its input, so nothing is taken from that
             // reader that a successful read would have left in it.
             var held: [held_bytes]u8 = undefined;
-            var compressed = interfaceOf(reading, di.get(env, From)).limited(.unlimited, &held);
+            var compressed = reading.get(di.get(env, From)).limited(.unlimited, &held);
             var buffer: [buffer_size]u8 = undefined;
             var plain: Plain(Unzstd) = .init(.{ .decoder = .init(&compressed.interface, self.window, .{ .window_len = window_len }) }, &buffer);
-            return next.call(roleOf(reading, Role, &plain.reader));
+            return next.call(reading.make(Role, &plain.reader));
         }
     };
 }
@@ -381,13 +352,13 @@ fn FlateWriter(comptime container: flate.Container, comptime Role: type, comptim
         pub const needs: []const type = &.{Into};
 
         pub fn bind(self: @This(), env: anytype, next: anytype) !void {
-            const into = interfaceOf(writing, di.get(env, Into));
+            const into = writing.get(di.get(env, Into));
             // `std` asserts this, which is no answer in a release build.
             if (into.buffer.len <= 8) return error.CompressedBufferTooSmall;
             // The compressor's buffer is its window: there is none to size.
             var window: [flate.max_window_len]u8 = undefined;
             var packer: flate.Compress = try .init(into, &window, container, self.options.level);
-            try next.call(roleOf(writing, Role, &packer.writer));
+            try next.call(writing.make(Role, &packer.writer));
             try packer.finish();
             return into.flush();
         }

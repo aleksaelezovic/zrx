@@ -74,7 +74,7 @@ pub fn fileWriter(
 }
 
 fn FileWriter(comptime Role: type, comptime buffer_size: usize) type {
-    expectRole("fileWriter", Role, "writer", Io.Writer);
+    text_io.WriterRole.expectProvidedRole("fileWriter", Role);
     return struct {
         path: []const u8,
         options: FileWriterOptions,
@@ -90,18 +90,14 @@ fn FileWriter(comptime Role: type, comptime buffer_size: usize) type {
                 var pending = try Dir.cwd().createFileAtomic(io, self.path, .{});
                 defer pending.deinit(io);
                 var writer = pending.file.writer(io, &buffer);
-                try next.call(roleOf(&writer.interface));
+                try next.call(text_io.WriterRole.make(Role, &writer.interface));
                 try writer.interface.flush();
                 return pending.link(io);
             }
             const file = try Dir.cwd().createFile(io, self.path, .{ .exclusive = self.options.mode == .create_new });
             defer file.close(io);
             var writer = file.writer(io, &buffer);
-            return next.call(roleOf(&writer.interface));
-        }
-
-        fn roleOf(writer: *Io.Writer) Role {
-            return if (Role == *Io.Writer) writer else .{ .writer = writer };
+            return next.call(text_io.WriterRole.make(Role, &writer.interface));
         }
     };
 }
@@ -119,7 +115,7 @@ pub fn fileReader(comptime Role: type, path: []const u8, comptime buffer_size: u
 }
 
 fn FileReader(comptime Role: type, comptime buffer_size: usize) type {
-    expectRole("fileReader", Role, "reader", Io.Reader);
+    text_io.ReaderRole.expectProvidedRole("fileReader", Role);
     return struct {
         path: []const u8,
 
@@ -133,23 +129,9 @@ fn FileReader(comptime Role: type, comptime buffer_size: usize) type {
             defer file.close(io);
             var buffer: [buffer_size]u8 = undefined;
             var reader = file.reader(io, &buffer);
-            return next.call(if (Role == *Io.Reader) &reader.interface else Role{ .reader = &reader.interface });
+            return next.call(text_io.ReaderRole.make(Role, &reader.interface));
         }
     };
-}
-
-/// A role is the type a file is keyed by: the interface itself, or a struct
-/// of the caller's with that one field.
-fn expectRole(comptime who: []const u8, comptime Role: type, comptime field: []const u8, comptime Interface: type) void {
-    const interface = "*std." ++ @typeName(Interface);
-    const one_field = "`" ++ field ++ ": " ++ interface ++ "` field";
-    if (Role == *Interface) return;
-    if (@typeInfo(Role) != .@"struct" or !@hasField(Role, field) or @FieldType(Role, field) != *Interface) @compileError(
-        who ++ ": `" ++ @typeName(Role) ++ "` is not a " ++ field ++ " role; use `" ++ interface ++ "` or a struct with a " ++ one_field,
-    );
-    if (@typeInfo(Role).@"struct".field_names.len != 1) @compileError(
-        who ++ ": use `" ++ interface ++ "` or a role with a single " ++ one_field,
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -162,31 +144,8 @@ fn expectRole(comptime who: []const u8, comptime Role: type, comptime field: []c
 /// read fails the run with the error the system reported. `path` is
 /// borrowed: its bytes must stay alive through the run, so it is not text
 /// held inline in the item of a `source_of`. Needs `std.Io`.
-pub fn fileLines(path: []const u8, comptime max_line_bytes: usize) FileLines(max_line_bytes) {
+pub fn fileLines(path: []const u8, comptime max_line_bytes: usize) FileSource(.fileLines, max_line_bytes) {
     return .{ .path = path };
-}
-
-fn FileLines(comptime max_line_bytes: usize) type {
-    return struct {
-        path: []const u8,
-
-        pub const zrx_source = {};
-        pub const Item = Line(max_line_bytes);
-
-        pub fn run(self: *const @This(), env: anytype, down: anytype) !void {
-            comptime expectFileIo("fileLines", @TypeOf(env));
-            const io = di.get(env, Io);
-            const file = try Dir.cwd().openFile(io, self.path, .{});
-            defer file.close(io);
-            // Room for the longest line and the newline that ends it.
-            var buffer: [max_line_bytes + 1]u8 = undefined;
-            var reader = file.reader(io, &buffer);
-            // The lines of a reader are the core's: this source is `lines`
-            // over the reader it opened.
-            const of_reader = text_io.lines(*Io.Reader, max_line_bytes);
-            return of_reader.run(.{&reader.interface}, down) catch |err| readCause(&reader, err);
-        }
-    };
 }
 
 /// `std.Io.File.Reader` reports a failed read as `error.ReadFailed` and keeps
@@ -212,19 +171,30 @@ pub fn fileBytes(path: []const u8, comptime max_bytes: usize) FileBytes(max_byte
 /// The type of `fileBytes(path, max_bytes)`, for a handler that returns one.
 pub fn FileBytes(comptime max_bytes: usize) type {
     if (max_bytes == 0) @compileError("fileBytes: needs room for at least one byte at a time; pass a positive comptime size such as `fileBytes(path, 4096)`");
+    return FileSource(.fileBytes, max_bytes);
+}
+
+fn FileSource(comptime mode: enum { fileLines, fileBytes }, comptime limit: usize) type {
+    const lines = mode == .fileLines;
     return struct {
         path: []const u8,
 
         pub const zrx_source = {};
-        pub const Item = []const u8;
+        pub const Item = if (lines) Line(limit) else []const u8;
 
         pub fn run(self: *const @This(), env: anytype, down: anytype) !void {
-            comptime expectFileIo("fileBytes", @TypeOf(env));
+            comptime text_io.expectProvided(@tagName(mode), @TypeOf(env), Io);
             const io = di.get(env, Io);
             const file = try Dir.cwd().openFile(io, self.path, .{});
             defer file.close(io);
-            var buffer: [max_bytes]u8 = undefined;
+
+            // A maximum-length line also needs room for the newline.
+            var buffer: [if (lines) limit + 1 else limit]u8 = undefined;
             var reader = file.reader(io, &buffer);
+            if (lines) {
+                const source = text_io.lines(*Io.Reader, limit);
+                return source.run(.{&reader.interface}, down) catch |err| readCause(&reader, err);
+            }
             while (true) {
                 const bytes = reader.interface.peekGreedy(1) catch |err| switch (err) {
                     error.EndOfStream => return,
@@ -236,12 +206,6 @@ pub fn FileBytes(comptime max_bytes: usize) type {
             }
         }
     };
-}
-
-fn expectFileIo(comptime who: []const u8, comptime Env: type) void {
-    if (!di.has(Env, Io)) @compileError(
-        who ++ ": needs dependency `" ++ @typeName(Io) ++ "`, which is not provided here; provided: " ++ di.listTypes(di.types(Env)),
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -280,31 +244,7 @@ pub fn entries(path: []const u8, comptime max_path_bytes: usize) Entries(max_pat
 /// The type of `entries(path, max_path_bytes)`, for a handler that returns one.
 pub fn Entries(comptime max_path_bytes: usize) type {
     expectRoom("fs.entries", "fs.entries(path, 1024)", max_path_bytes);
-    return struct {
-        /// The directory, or null when its own path is too long.
-        path: ?Line(max_path_bytes),
-
-        pub const zrx_source = {};
-        pub const zrx_stop_source = true;
-        pub const Item = Entry(max_path_bytes);
-
-        pub fn run(self: *const @This(), env: anytype, down: anytype) !void {
-            comptime expectIo("fs.entries", @TypeOf(env));
-            const io = di.get(env, Io);
-            const stop = stopOf(env);
-            var path = self.path orelse return error.PathTooLong;
-            if (!opens(native, path.text())) return error.NameTooLong;
-            const root_len = path.len;
-            const dir = try Dir.cwd().openDir(io, path.text(), .{ .iterate = true });
-            defer dir.close(io);
-            var listing = dir.iterateAssumeFirstIteration();
-            while (!stop.requested()) {
-                const found = try listing.next(io) orelse return;
-                try join(max_path_bytes, &path, root_len, found.name);
-                if (try down.push(Item{ .path = path, .kind = try kindOf(io, dir, found) }) == .done) return;
-            }
-        }
-    };
+    return Directory(max_path_bytes, null);
 }
 
 /// The entries under the directory at `path`, without `.` and `..`. A
@@ -334,6 +274,12 @@ pub fn Walk(comptime max_path_bytes: usize, comptime max_depth: usize) type {
     if (max_depth == 0) @compileError(
         "fs.walk: a depth of 0 has no room for the directory the walk is given; pass a positive comptime depth such as `fs.walk(path, 1024, 16)`",
     );
+    return Directory(max_path_bytes, max_depth);
+}
+
+/// A flat listing keeps only the root open. A bounded walk also descends
+/// into directories, up to the depth given by the caller.
+fn Directory(comptime max_path_bytes: usize, comptime max_depth: ?usize) type {
     return struct {
         /// The directory, or null when its own path is too long.
         path: ?Line(max_path_bytes),
@@ -353,14 +299,14 @@ pub fn Walk(comptime max_path_bytes: usize, comptime max_depth: usize) type {
         };
 
         pub fn run(self: *const @This(), env: anytype, down: anytype) !void {
-            comptime expectIo("fs.walk", @TypeOf(env));
+            comptime expectIo(if (max_depth == null) "fs.entries" else "fs.walk", @TypeOf(env));
             const io = di.get(env, Io);
             const stop = stopOf(env);
             var path = self.path orelse return error.PathTooLong;
             if (!opens(native, path.text())) return error.NameTooLong;
 
             // The directories the walk is inside of, the one it was given first.
-            var levels: [max_depth]Level = undefined;
+            var levels: [max_depth orelse 1]Level = undefined;
             var depth: usize = 0;
             defer for (levels[0..depth]) |*level| level.listing.reader.dir.close(io);
 
@@ -381,8 +327,9 @@ pub fn Walk(comptime max_path_bytes: usize, comptime max_depth: usize) type {
                 // The directory is an item before it is opened: a pipe that
                 // is done with it does not have it opened.
                 if (try down.push(Item{ .path = path, .kind = kind }) == .done) return;
+                if (max_depth == null) continue;
                 if (kind != .directory) continue;
-                if (depth == max_depth) return error.TooDeep;
+                if (depth == levels.len) return error.TooDeep;
                 // Not through a link, if the name has become one since it was
                 // listed. Tested on Linux and macOS only: on Windows `std`
                 // opens a reparse point itself, and nothing here checks that.

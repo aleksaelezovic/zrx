@@ -251,9 +251,10 @@ it shapes the app:
    worker count and nothing here measures many connections.
 3. **Chunked request bodies.** They are answered 411, so the profile's
    chunked `POST` is not served, and the baseline was changed to match.
-4. **Folding something that is not a slice.** `reduce` folds an array, a
-   slice or a batch. A query is an iterator of pairs, so adding up its
-   values is a loop in the handler `sum`.
+
+`reduce` now accepts the iterator returned by `request.query()`. This
+app still reads the query and body together in `sum` because reading the
+body overwrites the request head.
 
 What needed nothing: routing by path and method, the statuses of a refused
 body (`http.fail`), a lost peer (`http.Disconnected`), testing the

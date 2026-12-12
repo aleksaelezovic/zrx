@@ -81,6 +81,30 @@ fn ran(runnable: anytype, deps: anytype) bool {
     return !failed;
 }
 
+// --- per-item bindings -----------------------------------------------------
+
+fn scaleOf(value: u32) struct { Scale } {
+    return .{.{ .by = value }};
+}
+
+pub fn scoped(comptime with_zrx: bool, items: []const u32, out: *u64) void {
+    if (with_zrx) {
+        run(program(fromSlice(items), .{
+            zrx.using(scaleOf, .{map(scale)}),
+            fold(0, add),
+            forEach(store),
+        }), .{Result{ .out = out }});
+    } else {
+        var total: u64 = 0;
+        for (items) |value| total +%= value *% value;
+        out.* = total;
+    }
+}
+
+export fn same_using(ptr: [*]const u32, len: usize, out: *u64) void {
+    scoped(exported_with_zrx, ptr[0..len], out);
+}
+
 // --- injected map, filter, fold ---------------------------------------------
 
 pub fn sumScaled(comptime with_zrx: bool, items: []const u32, by: u32, out: *u64) void {
@@ -639,12 +663,14 @@ export fn same_scan(ptr: [*]const u32, len: usize, out: *u64) void {
 
 pub fn skipped(comptime with_zrx: bool, items: []const u32, count: usize, out: *u64) void {
     if (with_zrx) {
-        const total = pipe(.{ zrx.skip(count), fold(@as(u64, 0), add), forEach(store) });
+        // A filter keeps skip on its ordinary, per-item path.
+        const total = pipe(.{ filter(isEven), zrx.skip(count), fold(@as(u64, 0), add), forEach(store) });
         run(program(fromSlice(items), total), .{Result{ .out = out }});
     } else {
         var sum: u64 = 0;
         var remaining = count;
         for (items) |value| {
+            if (!isEven(value)) continue;
             if (remaining != 0) {
                 remaining -= 1;
                 continue;
@@ -657,6 +683,23 @@ pub fn skipped(comptime with_zrx: bool, items: []const u32, count: usize, out: *
 
 export fn same_skip(ptr: [*]const u32, len: usize, count: usize, out: *u64) void {
     skipped(exported_with_zrx, ptr[0..len], count, out);
+}
+
+/// Compare the leading operators with directly slicing at runtime bounds.
+pub fn windowed(comptime with_zrx: bool, items: []const u32, offset: usize, limit: usize, out: *u64) void {
+    if (with_zrx) {
+        const window = pipe(.{ zrx.skip(offset), take(limit) });
+        run(program(fromSlice(items), .{ window, fold(@as(u64, 0), add), forEach(store) }), .{Result{ .out = out }});
+    } else {
+        const rest = items[@min(offset, items.len)..];
+        var sum: u64 = 0;
+        for (rest[0..@min(limit, rest.len)]) |item| sum +%= item;
+        out.* = sum;
+    }
+}
+
+export fn same_slice_window(ptr: [*]const u32, len: usize, offset: usize, limit: usize, out: *u64) void {
+    windowed(exported_with_zrx, ptr[0..len], offset, limit, out);
 }
 
 // --- takeWhile ----------------------------------------------------------------------------------
@@ -939,6 +982,34 @@ pub fn reduced(comptime with_zrx: bool, rows: []const [4]u32, out: *u64) void {
 
 export fn same_reduce(ptr: [*]const [4]u32, len: usize, out: *u64) void {
     reduced(exported_with_zrx, ptr[0..len], out);
+}
+
+const Cursor = struct {
+    items: []const u32,
+
+    pub fn next(self: *@This()) ?u32 {
+        if (self.items.len == 0) return null;
+        defer self.items = self.items[1..];
+        return self.items[0];
+    }
+};
+
+pub fn reducedCursor(comptime with_zrx: bool, items: []const u32, out: *u64) void {
+    if (with_zrx) {
+        run(program(zrx.fromValue(Cursor{ .items = items }), .{
+            map(zrx.reduce(0, add)),
+            forEach(store),
+        }), .{Result{ .out = out }});
+    } else {
+        var cursor: Cursor = .{ .items = items };
+        var total: u64 = 0;
+        while (cursor.next()) |value| total +%= value;
+        out.* = total;
+    }
+}
+
+export fn same_reduce_iterator(ptr: [*]const u32, len: usize, out: *u64) void {
+    reducedCursor(exported_with_zrx, ptr[0..len], out);
 }
 
 // --- orElse -------------------------------------------------------------------------------------

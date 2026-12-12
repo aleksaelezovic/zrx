@@ -97,7 +97,7 @@ the words of a format as an enum, not two nodes.
 
 Whether what `as` keeps is a value is read off `T`, not off how the pattern
 is written. A `T` with a pointer anywhere in it is taken to point into the
-text `from` was given (`holdsPointer`), so it is extracted from a
+text `from` was given ([`pointerIn`](../src/ext/value.zig)), so it is extracted from a
 `[]const u8` and refused from a `Line`. Review showed a `from` that kept
 its slice being extracted from a `Line` as if it were a copy.
 
