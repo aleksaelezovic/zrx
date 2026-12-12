@@ -35,6 +35,7 @@
 //! Nothing here is known to the core: a pattern is a composite handler.
 const std = @import("std");
 const di = @import("../di.zig");
+const values = @import("value.zig");
 
 /// A set of bytes, one bit for each.
 const Bytes = u256;
@@ -72,14 +73,10 @@ fn Pattern(comptime N: type) type {
         pub const zrx_handler = {};
         const Node = N;
 
-        pub fn requires(comptime _: usize) []const type {
-            return &.{};
-        }
-
         /// Whether the whole of the item is what the pattern describes; with
         /// an `extract` in the pattern, what it extracted.
         pub fn call(_: anytype, args: anytype) Asked(N, di.types(@TypeOf(args))) {
-            const text: []const u8 = if (comptime isText(@TypeOf(args[0]))) args[0] else args[0].text();
+            const text = values.view(&args[0]);
             // A rule that extracts answers its struct, as each of its levels does.
             if (comptime @hasDecl(N, "Record")) {
                 var value: N.Record = undefined;
@@ -129,61 +126,15 @@ fn alwaysMatches(comptime N: type) bool {
     return N.nullable and !refuses(N);
 }
 
-/// Whether a `T` has a pointer in it, and so may point into the text it
-/// was made from.
-fn holdsPointer(comptime T: type) bool {
-    @setEvalBranchQuota(di.quota);
-    return switch (@typeInfo(T)) {
-        .pointer => true,
-        .optional => |optional_info| holdsPointer(optional_info.child),
-        .array => |array| holdsPointer(array.child),
-        .vector => |vector| holdsPointer(vector.child),
-        .error_union => |fallible| holdsPointer(fallible.payload),
-        .@"struct" => |fields| for (fields.field_types) |Field| {
-            if (holdsPointer(Field)) break true;
-        } else false,
-        .@"union" => |fields| for (fields.field_types) |Field| {
-            if (holdsPointer(Field)) break true;
-        } else false,
-        else => false,
-    };
-}
-
-fn isText(comptime T: type) bool {
-    const info = switch (@typeInfo(T)) {
-        .pointer => |pointer| pointer,
-        else => return false,
-    };
-    return switch (info.size) {
-        .slice => info.child == u8,
-        .one => switch (@typeInfo(info.child)) {
-            .array => |array| array.child == u8,
-            else => false,
-        },
-        else => false,
-    };
-}
-
-/// Whether a `T` holds a text of its own and reads it with `text()`, as a
-/// `Line` does. Told by name: it is what a caller's own type may declare.
-fn holdsText(comptime T: type) bool {
-    if (@typeInfo(T) != .@"struct" or !@hasDecl(T, "text")) return false;
-    const reads = switch (@typeInfo(@TypeOf(T.text))) {
-        .@"fn" => |reads| reads,
-        else => return false,
-    };
-    return reads.param_types.len == 1 and reads.param_types[0] == *const T and reads.return_type == []const u8;
-}
-
 /// `Answer(N)`, where what the pattern is asked about is one text. Part of
 /// the type of `call`, so that it is checked where the pattern is used.
 fn Asked(comptime N: type, comptime Args: []const type) type {
-    if (Args.len != 1 or !(isText(Args[0]) or holdsText(Args[0]))) @compileError(
+    if (Args.len != 1 or !values.isText(Args[0])) @compileError(
         "pattern: tests one item that is text, a `[]const u8` or a `Line`, got " ++ di.listTypes(Args) ++
             "; put the handler that yields the text before it, as in `compose(.{ http.Request.path, pattern })`",
     );
     // What a handler is given of a value is a copy, gone when it returns.
-    if (!isText(Args[0])) for (if (@hasDecl(N, "Record")) N.inner else N.kept) |kept| {
+    if (values.bytes(Args[0]) == .holder) for (if (@hasDecl(N, "Record")) N.inner else N.kept) |kept| {
         if (!kept.borrows) continue;
         const what = "` is a value that takes its text along; keep ";
         // A value with a pointer in it, a level of a rule, a named choice.
@@ -208,7 +159,7 @@ fn isPattern(comptime p: anytype) bool {
 fn nodeOf(comptime who: []const u8, comptime p: anytype) type {
     if (isPattern(p)) return p.Node;
     const Given = @TypeOf(p);
-    if (isText(Given)) return Literal(who, p);
+    if (values.bytes(Given) == .slice) return Literal(who, p);
     @compileError(who ++ ": expected a pattern or a string, got `" ++ (if (Given == type) @typeName(p) else @typeName(Given)) ++ "`");
 }
 
@@ -720,7 +671,7 @@ pub fn as(comptime T: type, comptime p: anytype) type {
     return Pattern(struct {
         pub const Value = T;
         /// A `T` with a pointer in it may point into the text it was made of.
-        pub const borrows = holdsPointer(T);
+        pub const borrows = values.pointerIn(T) != null;
         pub const refuses = R != T or pattern_refuses(N);
         pub const nullable = N.nullable;
         pub const never = isNever(N);

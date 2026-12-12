@@ -37,6 +37,54 @@ test "handlers receive the dependencies they name, whatever the order at run" {
     try seen.expect(&.{ 11, 21, 31 });
 }
 
+test "a generic handler can ask for the same dependency twice" {
+    const Handler = struct {
+        fn apply(first: Scale, offset: Offset, second: Scale, item: anytype) @TypeOf(item) {
+            return item * first.by + offset.by * second.by;
+        }
+    };
+    var seen: Numbers = .{};
+    const work = program(range(u32, 1, 3), .{ map(Handler.apply), forEach(record) });
+    work.run(.{ Offset{ .by = 3 }, &seen, Scale{ .by = 2 } });
+    try seen.expect(&.{ 8, 10 });
+}
+
+test "a bound composite stores each key once and gives each child only its own keys" {
+    const Project = struct {
+        pub const zrx_handler = {};
+
+        pub fn requires(comptime _: usize) []const type {
+            return &.{ Scale, Scale };
+        }
+
+        pub fn call(env: anytype, args: anytype) u32 {
+            comptime std.debug.assert(@TypeOf(env) == @Tuple(&.{Scale}));
+            return args[0] * env[0].by;
+        }
+    };
+    const work = zrx.compose(.{ shift, Project, scale });
+    const Env = @Tuple(&.{ Scale, u8, Offset });
+    const Call = zrx.di.Bound("test", work, Env, &.{u32});
+    try std.testing.expectEqual(@sizeOf(Scale) + @sizeOf(Offset), @sizeOf(Call));
+    const bound: Call = .init(.{ .{ .by = 2 }, 123, .{ .by = 3 } });
+    try std.testing.expectEqual(16, bound.call(.{1}));
+}
+
+test "a pure composite stores nothing and sees an empty environment" {
+    const Pure = struct {
+        pub const zrx_handler = {};
+
+        pub fn call(env: anytype, args: anytype) u32 {
+            comptime std.debug.assert(env.len == 0);
+            return args[0] + 1;
+        }
+    };
+    const Env = @Tuple(&.{Scale});
+    try std.testing.expectEqual(0, @sizeOf(zrx.di.Bound("test", Pure, Env, &.{u32})));
+    const op = zrx.compose(.{ Pure, scale });
+    try std.testing.expectEqual(6, zrx.di.invoke(op, .{Scale{ .by = 2 }}, .{@as(u32, 2)}));
+}
+
 test "a dependency may be shared by several handlers" {
     var seen: Numbers = .{};
     const work = pipe(.{ map(scale), map(scale), forEach(record) });
@@ -451,8 +499,7 @@ test "a rescue stays valid for a run that what it is given makes unable to fail"
     try seen.expect(&.{ 8, 9, 100, 101 });
 }
 
-/// A dependency of the caller's own, with declarations named like the ones
-/// this library marks a rescue and a resolved environment with.
+/// A caller can reuse a name from the binding implementation.
 const Lookalike = struct {
     by: u32,
 

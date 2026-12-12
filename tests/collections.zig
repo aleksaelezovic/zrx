@@ -392,6 +392,30 @@ test "foldBy folds every key's items and emits the keys in the order they were f
     });
 }
 
+test "foldBy resolves each key's seed like fold" {
+    const items = [_]u32{ 11, 12, 21 };
+    const math = zrx.ext.math;
+    var sums: Numbers = .{};
+    try support.run(program(fromSlice(&items), .{
+        foldBy(2, lastDigit, 0, math.sum), map(field(.item)), forEach(record),
+    }), .{&sums});
+    try sums.expect(&.{ 32, 12 });
+
+    var counts: support.Recorder(usize) = .{};
+    try support.run(program(fromSlice(&items), .{
+        foldBy(2, lastDigit, 0, math.count), map(field(.item)), forEach(support.record(usize)),
+    }), .{&counts});
+    try counts.expect(&.{ 2, 1 });
+
+    var seed: u64 = std.math.maxInt(u32);
+    std.mem.doNotOptimizeAway(&seed);
+    var wide: support.Recorder(u64) = .{};
+    try support.run(program(fromSlice(&items), .{
+        foldBy(2, lastDigit, seed, math.sum), map(field(.item)), forEach(support.record(u64)),
+    }), .{&wide});
+    try wide.expect(&.{ seed + 32, seed + 12 });
+}
+
 const Scale = struct { by: u32 };
 
 fn scaledDigit(scale: Scale, value: u32) u32 {
@@ -950,4 +974,34 @@ test "every worker of concurrent has room of its own" {
         }), .{ io, &total });
         try std.testing.expectEqual(@as(u32, 200), total);
     }
+}
+
+test "cancelling a run while filling a collection leaves buffered items unreported" {
+    const Waiting = struct {
+        ready: std.Io.Event = .unset,
+        seen: Numbers = .{},
+
+        fn pause(self: *@This(), item: u32) !void {
+            if (item != 3) return;
+            self.ready.set(std.testing.io);
+            var blocked: std.Io.Event = .unset;
+            try blocked.wait(std.testing.io);
+        }
+
+        fn run(self: *@This()) !void {
+            const work = program(range(u32, 0, 6), .{
+                zrx.tap(pause),
+                sorted(6, descending(itself)),
+                forEach(record),
+            });
+            try support.run(work, .{ self, &self.seen });
+        }
+    };
+    const io = std.testing.io;
+    var state: Waiting = .{};
+    var running = try io.concurrent(Waiting.run, .{&state});
+    defer running.cancel(io) catch {};
+    try state.ready.wait(io);
+    try std.testing.expectError(error.Canceled, running.cancel(io));
+    try state.seen.expect(&.{});
 }

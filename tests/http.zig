@@ -86,7 +86,7 @@ const routes = route(.{
     }),
     when(all(.{ http.path("/json"), http.method(.GET) }), .{
         map(constant(hello)),
-        http.json(),
+        http.json(.{}),
     }),
     when(http.path("/json"), .{http.status(.method_not_allowed)}),
     when(http.path("/agent"), .{
@@ -208,6 +208,27 @@ test "text takes a tuple item as several format arguments" {
 
 test "json writes the item with std.json" {
     try expectAnswer(ok("application/json", "{\"message\":\"Hello, World!\"}"), get_json);
+}
+
+test "JSON options determine both the body and the length reported for HEAD" {
+    const Row = struct { id: u8, note: ?u8 = null };
+    const work = .{
+        map(constant(Row{ .id = 7 })),
+        http.json(.{ .emit_null_optional_fields = false, .whitespace = .indent_2 }),
+    };
+    const body = "{\n  \"id\": 7\n}";
+    const answer = ok("application/json", body);
+    const head = "HEAD /json HTTP/1.1\r\nHost: test\r\n\r\n";
+    var wire: Wire = undefined;
+    try converse(work, &.{.{ .buffer = head ++ get_json }}, &wire);
+    try std.testing.expectEqualStrings(answer[0 .. answer.len - body.len] ++ answer, wire.text());
+}
+
+test "JSON writes a tuple as one document" {
+    var wire: Wire = undefined;
+    const pair = .{ @as(u8, 7), @as(u8, 9) };
+    try converse(.{ map(constant(pair)), http.json(.{}) }, &.{.{ .buffer = get_json }}, &wire);
+    try std.testing.expectEqualStrings(ok("application/json", "[7,9]"), wire.text());
 }
 
 test "status answers a code and no body" {
@@ -518,7 +539,7 @@ test "an item that points into the head is answered as it was, whatever body is 
     var wire: Wire = undefined;
     const split = long_unread.len - get_sum.len - 500;
     const arrivals = [_]std.testing.Reader.Call{ .{ .buffer = long_unread[0..split] }, .{ .buffer = long_unread[split..] } };
-    try converse(.{ map(named), http.json() }, &arrivals, &wire);
+    try converse(.{ map(named), http.json(.{}) }, &arrivals, &wire);
     try std.testing.expectEqualStrings(ok("application/json", "{\"path\":\"/no/such/path\"}") ++ ok("application/json", "{\"path\":\"/sum\"}"), wire.text());
     try converse(.{ map(pathOf), http.text("{s}") }, &arrivals, &wire);
     try std.testing.expectEqualStrings(ok("text/plain", "/no/such/path") ++ ok("text/plain", "/sum"), wire.text());

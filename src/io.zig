@@ -15,35 +15,54 @@ const core = @import("pipe.zig");
 const Flow = core.Flow;
 const End = core.End;
 
-fn isRole(comptime Role: type, comptime field_name: []const u8, comptime Interface: type) bool {
-    if (Role == *Interface) return true;
-    return @typeInfo(Role) == .@"struct" and @hasField(Role, field_name) and @FieldType(Role, field_name) == *Interface;
+pub const ReaderRole = StreamRole("reader", Io.Reader);
+pub const WriterRole = StreamRole("writer", Io.Writer);
+
+/// An existing role can carry other data. A binding that constructs a
+/// role only knows how to supply the stream field.
+fn StreamRole(comptime name: []const u8, comptime Interface: type) type {
+    return struct {
+        pub const field = name;
+        pub const pointer = "*std." ++ @typeName(Interface);
+        pub const member = field ++ ": " ++ pointer;
+
+        fn accepts(comptime Role: type) bool {
+            return Role == *Interface or (@typeInfo(Role) == .@"struct" and
+                @hasField(Role, field) and @FieldType(Role, field) == *Interface);
+        }
+
+        pub fn canMake(comptime Role: type) bool {
+            return Role == *Interface or (accepts(Role) and @typeInfo(Role).@"struct".field_names.len == 1);
+        }
+
+        pub fn expect(comptime who: []const u8, comptime Role: type) void {
+            if (!accepts(Role)) @compileError(who ++ ": `" ++ @typeName(Role) ++ "` is not a " ++ field ++
+                " role; use `" ++ pointer ++ "` or a struct with a `" ++ member ++ "` field");
+        }
+
+        pub fn expectProvidedRole(comptime who: []const u8, comptime Role: type) void {
+            expect(who, Role);
+            if (!canMake(Role)) @compileError(who ++ ": it makes the `" ++ @typeName(Role) ++
+                "` it provides, so that must be `" ++ pointer ++ "` or a role with a single `" ++ member ++ "` field");
+        }
+
+        pub fn get(role: anytype) *Interface {
+            return if (@TypeOf(role) == *Interface) role else @field(role, field);
+        }
+
+        pub fn make(comptime Role: type, stream: *Interface) Role {
+            if (Role == *Interface) return stream;
+            var role: Role = undefined;
+            @field(role, field) = stream;
+            return role;
+        }
+    };
 }
 
-fn expectWriter(comptime who: []const u8, comptime Role: type) void {
-    if (!isRole(Role, "writer", Io.Writer)) @compileError(
-        who ++ ": `" ++ @typeName(Role) ++ "` is not a writer role; use `*std.Io.Writer` or a struct with a `writer: *std.Io.Writer` field",
-    );
-}
-
-fn expectReader(comptime who: []const u8, comptime Role: type) void {
-    if (!isRole(Role, "reader", Io.Reader)) @compileError(
-        who ++ ": `" ++ @typeName(Role) ++ "` is not a reader role; use `*std.Io.Reader` or a struct with a `reader: *std.Io.Reader` field",
-    );
-}
-
-fn expectProvided(comptime who: []const u8, comptime Env: type, comptime T: type) void {
+pub fn expectProvided(comptime who: []const u8, comptime Env: type, comptime T: type) void {
     if (!di.has(Env, T)) @compileError(
         who ++ ": needs dependency `" ++ @typeName(T) ++ "`, which is not provided here; provided: " ++ di.listTypes(di.types(Env)),
     );
-}
-
-fn writerOf(role: anytype) *Io.Writer {
-    return if (@TypeOf(role) == *Io.Writer) role else role.writer;
-}
-
-fn readerOf(role: anytype) *Io.Reader {
-    return if (@TypeOf(role) == *Io.Reader) role else role.reader;
 }
 
 // ---------------------------------------------------------------------------
@@ -64,25 +83,22 @@ pub fn write(comptime Role: type, comptime format: []const u8) Text("write", Rol
 }
 
 fn Text(comptime who: []const u8, comptime Role: type, comptime format: []const u8, comptime flush: enum { every_item, at_end }) type {
-    expectWriter(who, Role);
+    WriterRole.expect(who, Role);
     return struct {
         pub const zrx_meta = .{ .zrx = .{ .format = format } };
 
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = who;
-
-        pub fn Out(comptime Env: type, comptime _: type) type {
-            expectProvided(name, Env, Role);
-            return End;
-        }
+        pub const zrx_operator = who;
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
+            expectProvided(who, Env, Role);
             return struct {
+                pub const Output = End;
+
                 writer: *Io.Writer,
 
                 pub fn init(self: *@This(), _: *const Op, env: Env) void {
-                    self.writer = writerOf(di.get(env, Role));
+                    self.writer = WriterRole.get(di.get(env, Role));
                 }
 
                 pub fn push(self: *@This(), item: In, _: anytype) !Flow {
@@ -158,14 +174,14 @@ pub fn lines(comptime Role: type, comptime max_line_bytes: usize) Lines(Role, ma
 }
 
 fn Lines(comptime Role: type, comptime max_line_bytes: usize) type {
-    expectReader("lines", Role);
+    ReaderRole.expect("lines", Role);
     return struct {
         pub const zrx_source = {};
         pub const Item = Line(max_line_bytes);
 
         pub fn run(_: *const @This(), env: anytype, down: anytype) !void {
             comptime expectProvided("lines", @TypeOf(env), Role);
-            return pushLines(max_line_bytes, readerOf(di.get(env, Role)), down);
+            return pushLines(max_line_bytes, ReaderRole.get(di.get(env, Role)), down);
         }
     };
 }

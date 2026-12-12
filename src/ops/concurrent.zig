@@ -37,24 +37,18 @@ fn Concurrent(comptime count: usize, comptime P: type) type {
         pipe: P,
 
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = "concurrent";
-
-        pub fn Out(comptime Env: type, comptime In: type) type {
-            @setEvalBranchQuota(di.quota);
-            if (!di.has(Env, Io)) @compileError("concurrent: needs `std.Io` to run its workers; pass `io` to `run(.{ io, ... })`");
-            if (@sizeOf(In) == 0) @compileError("concurrent: items of type `" ++ @typeName(In) ++ "` carry no data to buffer");
-            const Output = P.Out(Env, In);
-            if (P.Stage(Env, In).has_boundary)
-                @compileError("concurrent: worker pipe contains a task boundary; keep it synchronous and put task boundaries outside concurrent(...)");
-            return Output;
-        }
+        pub const zrx_operator = "concurrent";
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
             @setEvalBranchQuota(di.quota);
-            _ = Out(Env, In);
+            if (!di.has(Env, Io)) @compileError("concurrent: needs `std.Io` to run its workers; pass `io` to `run(.{ io, ... })`");
+            if (@sizeOf(In) == 0) @compileError("concurrent: items of type `" ++ @typeName(In) ++ "` carry no data to buffer");
             const Chain = P.Stage(Env, In);
+            if (Chain.has_boundary)
+                @compileError("concurrent: worker pipe contains a task boundary; keep it synchronous and put task boundaries outside concurrent(...)");
             return struct {
+                pub const Output = Chain.Output;
+
                 io: Io,
                 buffer: [count]In,
                 input: Io.Queue(In),

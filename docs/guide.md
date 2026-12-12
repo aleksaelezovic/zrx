@@ -42,7 +42,8 @@ fn scale(factor: Scale, value: u32) u32 { ... }
 Dependencies come from the *bindings* a program is run with:
 `app.run(.{ io, Scale{ .by = 2 } })`. A program can be given some of them in
 advance with `provide`; see [Programs and systems](#programs-and-systems).
-The source and every stage see the same ones.
+The source and every stage see these bindings. [`using`](#using) can add
+bindings visible only inside a sub-pipe.
 
 Rules:
 
@@ -134,8 +135,8 @@ branch and route cases.
 
 A binding is a value, which provides its own type, a *resource*, or a
 [`rescue`](#the-failure-of-a-run).
-`resource(acquire, release)` calls `acquire(deps...)` once per run and
-provides what it returns. `release(deps..., value)` returns `void`. Use
+At program scope, `resource(acquire, release)` calls `acquire(deps...)` once
+per run and provides what it returns. `release(deps..., value)` returns `void`. Use
 `null` for a computed binding that needs no release. `stdout`, `stderr` and
 `fileWriter` are resources that need `std.Io`.
 
@@ -199,6 +200,10 @@ For an `attempt` or `recover` error path, `kind` is `.handled_error` and
 `declaration` is the error-set type supplied to the operator.
 A caller's own operator appears as one node. A rejoining route has one shared
 continuation. A worker body and an `each` source factory appear once.
+An `each` body sits between a source and a tagging step. A `using` body
+works on the original item, so its first stage follows `using` directly.
+The graph keeps declared stages such as `skip` and `take` even when
+the program can implement them by narrowing the input slice.
 The graph describes declared possibilities. Predicates, error handling and
 runtime inputs determine which paths an item actually takes.
 
@@ -274,6 +279,22 @@ The DOT export needs only Zig.
 | `mergeTagged(T, .{ .a = x, .b = y })` | `merge`, with every item marked by the source it came from; see [below](#knowing-where-an-item-came-from). |
 | `lines(Role, n)` | The text lines of a reader; see [Input and output](#input-and-output). |
 | `fs.fileLines(path, n)`, `fs.fileBytes(path, n)` | The lines of a file, or its bytes at most `n` at a time; see [Input and output](#input-and-output). |
+
+With `fromSlice`, leading `skip` and `take` operators narrow the slice
+before iteration. For example, this reads at most `limit` items starting
+at `offset`, even when both numbers are supplied at runtime.
+
+```zig
+const page = program(fromSlice(items), .{
+    skip(offset),
+    take(limit),
+    forEach(show),
+});
+```
+
+An offset past the end gives an empty stream. The first other operator
+ends the optimization. For example, `filter(isEven)` before `skip(5)`
+still skips the first five even items.
 
 A producer stops when a push answers `.done`:
 
@@ -361,6 +382,7 @@ Within one item:
 | Operator | Effect |
 |---|---|
 | `each(source_of, sub)` | Runs a fresh `sub` over the source that `source_of(deps..., item)` returns, and emits what `sub` emits, paired with the item. See [each](#each). |
+| `using(bindings_of, sub)` | Runs a fresh `sub` on the item with local values and resources. See [using](#using). |
 | `attempt(sub, E, path)` | Runs `sub`; when it fails for an item with an error in `E`, what `path` makes of the `Failed(E, T)` goes on in its place. See [Errors](#errors). |
 
 Terminal:
@@ -479,6 +501,45 @@ const hashed = pipe(.{
   [`attempt`](#errors). The full statement is guarantee 14 of
   [the segments spec](spec-segments.md#guarantees).
 
+### using
+
+Use `using(bindings_of, sub)` when each item needs its own dependencies.
+For example, to read the first byte of each file, make a reader binding
+from its path. The program supplies `std.Io` once.
+
+```zig
+const fileReader = zrx.ext.fs.fileReader;
+const Reader = *std.Io.Reader;
+const Binding = @TypeOf(fileReader(Reader, "", 256));
+
+fn input(path: []const u8) struct { Binding } {
+    return .{fileReader(Reader, path, 256)};
+}
+
+fn firstByte(reader: Reader, _: []const u8) !u8 {
+    return reader.takeByte();
+}
+
+const headers = pipe(.{
+    using(input, .{map(firstByte)}),
+    forEach(report),
+});
+```
+
+- `bindings_of(deps..., item)` returns a tuple of values and resources.
+  It may fail. For fixed bindings use `constant(.{ ... })`. Local types
+  must be distinct from the outer dependencies. A rescue belongs to the run.
+- The fresh sub-pipe receives the original item once. It can end in a sink
+  or pass values on directly. A `take` inside limits that item. Put it
+  after `using` to limit the whole stream.
+- The sub-pipe is synchronous. When it ends, the local resources are
+  released, including on early stop or failure. See
+  [guarantee 14](spec-segments.md#guarantees).
+- Keep borrowed data alive. The path above must refer to bytes that
+  survive the return from `input`. A slice into the reader's buffer
+  expires when the reader is released. Copy anything you need to retain
+  before sending it to a queue, batch or other stage that keeps it.
+
 ## Handler combinators
 
 Small handlers so that domain code does not have to restate them. They are
@@ -491,7 +552,7 @@ they are built from.
 | `compose(.{ f, g })` | `g(f(item))`, left to right. |
 | `orElse(f, fallback)` | `f(item)`, or `fallback(deps..., err, item)` when `f` fails. |
 | `require(p, err)` | The item when `p(item)` is true, the error `err` when it is not. With a predicate that finds a value: what it found, or `err`. |
-| `reduce(seed, f)` | Folds the elements of an array, slice or batch item with `f(deps..., state, element)`; `seed` for an empty one. |
+| `reduce(seed, f)` | Folds an array, slice, batch or iterator with `f(deps..., state, element)`. An empty input gives `seed`. |
 | `field(.name)` | The field `name` of a struct item. |
 | `constant(value)` | `value`, whatever the item. |
 | `eq(v)`, `ne(v)`, `lt(v)`, `le(v)`, `gt(v)`, `ge(v)` | Comparison with a comptime value. |
@@ -522,6 +583,14 @@ const windows = pipe(.{
     forEach(save),
 });
 ```
+
+For an iterator, `reduce` calls `next()` on a local copy until it returns
+null. The method returns `?T` or `E!?T`. Both iterator and reducer errors
+propagate. A copy still shares any storage the iterator points to.
+For example, `map(http.Request.query)` followed by
+`map(reduce(0, addPair))` sums query values with a reducer taking a
+total and a `http.Request.Pair`. To advance an existing cursor as the
+source of a stream, use `fromIterator(&cursor)` instead.
 
 ## Errors
 
@@ -743,6 +812,25 @@ queue's input. Keep the array alive through `run` and give each active
 queue exclusive use of its array. Sequential runs can reuse it. The worker
 takes one item at a time and pushes it downstream before taking the next.
 Queue storage requires no allocator dependency.
+
+For small items, send a batch through the queue in one operation.
+This pipe has room in the queue for four groups of 64 values. Each group
+owns its items. `flatten()` emits only the valid items, including those in
+a short final group.
+
+```zig
+const transfer = pipe(.{
+    batch(64),
+    queue(4),
+    flatten(),
+});
+```
+
+On one Apple Silicon Mac, `zig build benchmark` measured 15.7 ns/item for
+this pipe and 96.7 ns/item for `queue(256)` between the same map and
+filter (4,194,305 `u32` values, best of seven runs, ReleaseFast). Batching
+adds a length per group and delays the first item until the group fills
+or the input ends. Measure with your own item sizes and handlers.
 
 A boundary splits the pipe into *segments*. The source with the stages up to the
 first boundary is one segment, and each boundary starts the next. With a boundary in
@@ -1112,6 +1200,9 @@ says why. The time between two items needs nothing new:
 Readers and writers are dependencies. A *role* is the type one is keyed by:
 `*std.Io.Writer` itself, or a struct with a single `writer: *std.Io.Writer`
 field when a program has several (`reader: *std.Io.Reader` for input).
+Built-in bindings that construct a role need exactly that one field or
+the interface pointer itself. A role you supply yourself can have extra
+fields. For example, a writer role can carry the file name for logging.
 
 The core reads and writes text through a role and opens nothing. Where a
 reader or a writer comes from is a binding, and the bindings are extensions:
@@ -1213,6 +1304,15 @@ arrays for both. For `lines(Role, n)`, use a reader buffer of at least
 `n + 1` bytes to fit the longest line and its newline. On
 `error.StreamTooLong`, the reader stays at the start of the rejected line.
 You can retry with a larger limit if the reader has room.
+
+JSON decoding, patterns, splitting, tokenizing and collection ordering
+read text from a byte slice, a pointer to a byte array (including a string
+literal), or a struct such as `Line` with a public method
+`pub fn text(self: *const @This()) []const u8`. The receiver must work at
+runtime. Mutable and const bytes are accepted, including sentinel-terminated
+bytes. Volatile and `allowzero` pointers are rejected. The bytes extension
+also reads byte arrays by value. For an owned result from trimming or
+changing case, use a `Line`.
 
 `fileBytes(path, n)` emits `[]const u8`: pieces of the file in order, none
 empty and none longer than `n`. A piece is a slice into the source's own
@@ -2476,7 +2576,7 @@ const api = pipe(.{
         }),
         when(all(.{ http.path("/hello"), http.method(.GET) }), .{
             map(constant(hello)),
-            http.json(),
+            http.json(.{}),
         }),
         otherwise(.{http.status(.not_found)}),
     }),
@@ -2502,7 +2602,7 @@ to `serve` carries the requests of one connection.
 | `http.serve(sub)` | Terminal. Holds the conversation on each connection with `sub`, an operator tuple or `pipe(...)` of `http.Request` items that ends in a terminal operator. |
 | `http.reject()` | Terminal. Closes each connection it is given without reading or answering anything. |
 | `http.text("fmt")` | Terminal, in `sub`. Answers 200 with the item formatted as `text/plain`; a tuple supplies several arguments. |
-| `http.json()` | Terminal, in `sub`. Answers 200 with the item written by `std.json`. |
+| `http.json(options)` | Terminal, in `sub`. Answers 200 with one JSON document per item. Pass `.{}` for the defaults or the same `std.json.Stringify.Options` as `json.encode`. |
 | `http.status(code)` | Terminal, in `sub`. Answers the final status `code` with an empty body; a 204 or 304 carries no length. |
 | `http.path("/x")`, `http.method(.GET)` | Predicates on a request: the exact path before `?`, and the method. Combine them with `all` and `any`. |
 | `http.path(predicate)` | The path before `?`, put to a predicate of text such as a [text pattern](#text-patterns). See [Paths with parameters](#paths-with-parameters). |
@@ -2515,6 +2615,11 @@ conversation ends without an error, so its stages hold per-connection state: wit
 is added to the dependencies of `sub`. That is how the responders and `fail`
 find the request to answer, and why they are rejected outside `serve`. `sub`
 is synchronous: put `queue` and `concurrent` around `serve`, not in it.
+
+Use `http.json(.{})` in place of `http.json()`. For example,
+`http.json(.{ .emit_null_optional_fields = false })` omits null optional
+fields. A tuple is one JSON document. A HEAD response reports the length
+of the formatted GET body and sends no body.
 
 ### Requests
 
@@ -2567,11 +2672,11 @@ route(.{
     when(all(.{ http.method(.GET), http.path(item_path) }), .{
         map(compose(.{ field(.found), field(.id) })),
         map(lookup),
-        http.json(),
+        http.json(.{}),
     }),
     when(all(.{ http.method(.PUT), http.path(item_path) }), .{
         map(stored),
-        http.json(),
+        http.json(.{}),
     }),
     otherwise(.{http.status(.not_found)}),
 })
@@ -2947,19 +3052,20 @@ const descending = collections.descending;
 
 const Request = struct { service: Service, millis: u32 };
 
-fn count(total: u64, _: Request) u64 {
-    return total + 1;
-}
+const count = zrx.ext.math.count;
 
 /// The three services with the most requests, the busiest first.
 const busiest = pipe(.{
-    foldBy(64, field(.service), @as(u64, 0), count),
+    foldBy(64, field(.service), 0, count),
     top(3, descending(field(.item))),
     forEach(report),
 });
 
 program(requests, busiest).run(.{rescue(fatal)});
 ```
+
+The seed follows the same rule as `fold`. Here `count` chooses `usize`
+for each service. Use `@as(u64, 0)` to count in `u64` on every target.
 
 | Operator | Effect | Holds room for | When it is used up |
 |---|---|---|---|
@@ -2996,7 +3102,7 @@ whose key it has seen and `foldBy` still folds into a key that has a state;
 every item that brings another key fails the same way. `sorted` fails every
 later item, and pushes the `n` it kept in order when the stream ends.
 
-The room is part of the operator's stage, and nothing is allocated for it.
+The pipe owns the storage for each operator. It needs no allocator.
 It is `n` items for `sorted` and `takeLast`; `n` items for `top`, each with
 an arrival number of two, four or eight bytes beside it; and for `distinct`
 and `foldBy` `n` keys (and states) and between `2n` and `4n` places of one,
@@ -3017,33 +3123,18 @@ const ranking = pipe(.{top(1_500_000, ascending(itself))});
 const bytes = @sizeOf(@TypeOf(ranking).Stage(@Tuple(&.{}), u8));
 ```
 
-The stages of a program are on the stack of the task that calls `run`, also
-those of a segment behind a `queue`: the tasks of the other segments work
-on them there. The sub-pipes of `branch` and `route` and the workers of
-`concurrent` have room of their own each, in the same place. Only a
-sub-pipe of `each` is constructed where its item is pushed, on the stack of
-the task that runs that segment.
+The task that calls `run` holds the program's stages and buffers on its
+stack. That includes the stages behind a `queue`, the sub-pipes of
+`branch` and `route` and the worker pipes of `concurrent`. The sub-pipes
+of `each` and `using` live on the stack of the task pushing the item.
 
-All of that room has to fit on that stack, and nothing checks that it
-does. Too much is not an error: the process usually ends with a fault where
-the stack is first touched beyond its end, and even that is not promised.
-Measured on macOS (aarch64), in Debug and in ReleaseFast, with
-`sorted(n, ...)` over `u64` items, as a plain program, behind a `queue`,
-inside `each`, and inside `each` behind a `queue`: room of 15 MiB ran in
-all eight, and room of 16 MiB faulted in seven. The eighth, ReleaseFast
-inside `each` behind a `queue`, ran to its end. 16 MiB is the stack Zig
-gives the main thread of an executable there, and the one
-`std.Io.Threaded` gives its threads
-(`std.Thread.SpawnConfig.default_stack_size`). So the room of all the
-operators of a program together stays well under the stack of the thread
-that calls `run`: the size of each operator's stage, once for every copy of
-it (every sub-pipe of a `branch` or `route` and every worker of
-`concurrent` that holds it), and for `sorted` 512 items more, which `std`'s
-sort keeps on the stack for itself while it sorts. For more, give the
-executable a larger stack (`stack_size` in `build.zig`) or the threads of
-the `Io` (`stack_size` in the options of `std.Io.Threaded`). Linux and
-Windows were not measured, nor an `Io` that runs tasks on stacks of another
-size.
+The room must fit on the stack along with the rest of the program.
+Each branch, route case and worker needs room for its own pipe. While
+`sorted` runs, the standard library sort also needs space for 512 items.
+Exceeding the available stack can crash the process or corrupt memory.
+There is no run-time check. Set `stack_size` in `build.zig` for the main
+thread or in the options of `std.Io.Threaded` for its threads.
+[Stack measurements](spec-collections.md#the-stack)
 
 ### Keys
 
@@ -3137,17 +3228,22 @@ A run goes through these steps:
 4. After the tasks have joined, release acquired resources in reverse
    order, including after a failed run or a partial acquisition.
 
-The stages of an `each` sub-pipe go through steps 2 and 3 once for every
-item, within the push of that item.
+The stages of an `each` sub-pipe go through steps 2 and 3 for every
+item. [`using`](#using) also acquires and releases its local bindings
+within that item's push.
 
 ## Writing your own
 
 Most code needs only handlers. When you need more, the same contracts the
-library uses are public.
+library uses are public. The [composition design record](spec-composition.md)
+explains how the built-in operators share their implementations.
 
-**An operator** is a value whose type declares `zrx_operator`, a `name`,
-`Out(Env, In)` and `Stage(Env, In)`. This one counts items into an injected
-`*usize` and passes them on:
+**An operator** is a value with a name, `zrx_operator`, and one type
+function, `Stage(Env, In)`. Check the input and dependencies there.
+The stage declares the type it emits as `Output`. Use `In` to pass the
+item through or `zrx.End` to terminate the pipe.
+
+This operator counts items into an injected `*usize` and passes them on.
 
 ```zig
 pub fn counted() Counted {
@@ -3155,16 +3251,13 @@ pub fn counted() Counted {
 }
 
 const Counted = struct {
-    pub const zrx_operator = {};
-    pub const name = "counted";
-
-    pub fn Out(comptime Env: type, comptime In: type) type {
-        if (!zrx.di.has(Env, *usize)) @compileError("counted: needs a `*usize` dependency");
-        return In; // or zrx.End for a terminal operator
-    }
+    pub const zrx_operator = "counted";
 
     pub fn Stage(comptime Env: type, comptime In: type) type {
+        if (!zrx.di.has(Env, *usize)) @compileError("counted: needs a `*usize` dependency");
         return struct {
+            pub const Output = In;
+
             count: *usize,
 
             pub fn init(self: *@This(), _: *const Counted, env: Env) void {
@@ -3180,10 +3273,24 @@ const Counted = struct {
 };
 ```
 
-A stage implements `push` and can implement `finish` for normal input end.
-Use `init` for infallible in-place construction. If omitted, the stage is
-constructed with `.{}`. To call a handler with injection, use
-`zrx.di.Bound(name, handler, Env, &.{In})`.
+A stage implements `push`. It can also implement `finish` for normal input
+end. The pipe constructs the stage with `.{}` unless you supply an
+infallible, in-place `init`. To call a handler with injection, use
+`zrx.di.Bound(zrx_operator, handler, Env, &.{In})` once in `Stage`.
+Its `Return` tells you what to validate and its `init` binds the handler.
+
+For an indexed buffer, declare `pub const Storage = T` on the stage.
+Then give `init` a fourth parameter of type `*Storage`. Each stage instance
+gets its own uninitialized buffer. Initialize the parts you read and
+keep the pointer only for that stage's lifetime. See the
+[`Delay` example](../tests/extending.zig) and [storage layout](spec-collections.md#separate-storage).
+
+**Migrating a custom operator.** Move the old `name` string into
+`zrx_operator`. Move the checks from `Out` into `Stage` and put the
+result type in the returned struct as `pub const Output`. To query the
+output of a pipe of type `P`, use `P.Stage(Env, In).Output`. The old
+`zrx.operator.Spliced` helper is gone. Use `Storage` for a separate
+buffer or `pipe` to compose several operators.
 
 An operator that hands items to a task of its own, as `queue` does, declares
 a task boundary; one that holds sub-pipes, as `branch` does, passes their
@@ -3193,21 +3300,52 @@ tasks on. Both contracts are in [`src/pipe.zig`](../src/pipe.zig).
 `run(self, env, down) !void`, which pushes until it has no more or a push
 answers `.done`. See [`src/sources.zig`](../src/sources.zig).
 
-**A composite handler** is a struct type with `zrx_handler`,
-`requires(arity) []const type` and `call(env, args)`. See
-[`src/handlers.zig`](../src/handlers.zig). One that is a reducer may also
-declare `State(Item) type`, the type it accumulates items of type `Item`
-in. `scan`, `fold` and `reduce` ask for it when the seed is a number
-without a type, as in `fold(0, total)`; a seed that has a type is the
-state, and the declaration is not asked.
+**A composite handler** is a struct type with `pub const zrx_handler = {};`
+and a public `call(env, args)`. A pure handler receives an empty environment.
+Add `requires(arity) []const type` to request dependencies or validate the
+number of data arguments. For example, this predicate tests the next number
+using another predicate's dependencies.
+
+```zig
+fn next(comptime predicate: anytype) type {
+    return struct {
+        pub const zrx_handler = {};
+
+        pub fn requires(comptime arity: usize) []const type {
+            if (arity != 1) @compileError("next takes one number");
+            return zrx.di.signature("next", predicate, 1).needs;
+        }
+
+        pub fn call(env: anytype, args: anytype) bool {
+            return zrx.di.invoke(predicate, env, .{args[0] + 1});
+        }
+    };
+}
+```
+
+Each child receives its own requested types in first-seen order. Use
+`di.merge` to combine several children's needs. A reducer may also declare
+`State(Item) type`. With a bare numeric seed, `scan`, `fold`, `foldBy` and `reduce`
+ask it for the accumulator type. A typed seed supplies that type itself.
+
+**Migrating custom handlers.** Replace `di.requires(who, f, n)` with
+`di.signature(who, f, n).needs` and `di.Param(who, f, n, i)` with
+`di.signature(who, f, n).data[i]`. Use `di.Result(who, f, Args)` to check
+the data types and read the result. Use `di.Bound(who, f, Env, Args)` to
+check dependencies as well. The separate `di.check` and `di.Normalized`
+helpers are gone. The binding planner validates the tuples supplied to
+`provide` and `run`.
 
 **A binding** that acquires something for the run is a value whose type
 declares `zrx_resource`, the type it `Provides`, the dependency types it
-`needs`, and `bind(self, env, rest) !void`. `env` holds what it needs.
-`bind` calls `rest.call(value)` once, and the rest of the run happens inside
-that call: what `bind` does after it returns is its release, and that may
-fail. `resource(acquire, release)` is the short form for two handlers. This
-one keeps a tally for the run and reports it when the run is over:
+`needs`, and `bind(self, env, rest) !void`. After acquisition, call
+`try rest.call(value)` once. The rest of the run happens inside that call.
+Release can fail. A failed acquisition can return immediately.
+
+Debug and ReleaseSafe builds panic on a second call or a successful return
+without a call. The same checks apply at comptime. For a pair of handlers
+with an infallible release, use `resource(acquire, release)`. Here is a
+custom binding that reports a tally at the end of a run.
 
 ```zig
 const Tallied = struct {
@@ -3250,8 +3388,10 @@ case and requires equal results. The targets are fixed so the outcome does not
 depend on the machine running the build.
 
 Every synchronous operator has a fixture, and so have `rescue`,
-`process.fail` and `process.status`. Forty-five are `same`; `take`,
-`batch`, the handler combinators, `attempt`, a `recover` whose path has
+`process.fail` and `process.status`. Forty-eight are `same`, including
+the direct slice comparison in `same_slice_window`. The fixtures for
+`take` after a filter, `batch`, the handler combinators, `attempt`,
+a `recover` whose path has
 stages of its own, the text patterns, `abs` of [`ext.math`](#math), `hex`
 of [`ext.bytes`](#bytes) and four of the [collections](#what-they-cost) are
 `lean`, each with the reason next to it.
@@ -3271,14 +3411,12 @@ check how the instructions are wired together, which is why the behaviour test
 exists alongside it. It is evidence for those shapes with this compiler, not
 a proof for every pipeline. Task-boundary operators are deliberately outside it.
 
-Two things make it work, and are worth knowing when writing an operator:
-
-- Each stage of a program is its own local variable, so the optimizer keeps
-  each in registers independently. Stages inside a `branch` or `route`
-  sub-pipe are stored together with it.
-- A stage that indexes into an array it owns stays in memory as a whole. Keep
-  such a buffer in a stage of its own, away from counters and accumulators:
-  `batch` is a counter stage followed by a buffer stage for this reason.
+The cursor reaches every stage through one pointer. A synchronous program
+keeps its stage tuple and its buffers in separate locals so indexing an
+array can leave the counters in registers. This is why `batch` and the
+collection operators declare their indexed arrays as `Storage`.
+[The composition design](spec-composition.md#one-plan-for-a-pipe) shows
+how the same cursor works in sub-pipes.
 
 ## Not here yet
 

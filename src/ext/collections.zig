@@ -16,6 +16,7 @@
 //! can take it.
 const std = @import("std");
 const di = @import("../di.zig");
+const values = @import("value.zig");
 const core = @import("../pipe.zig");
 const transform = @import("../ops/transform.zig");
 const Tagged = @import("../sources.zig").Tagged;
@@ -27,65 +28,6 @@ fn expectRoom(comptime who: []const u8, comptime of: []const u8, comptime usage:
     if (count == 0) @compileError(who ++ ": has room for 0 " ++ of ++ "; write a count of at least 1, as in `" ++ usage ++ "`");
 }
 
-/// What `Room` hands on: the item, and where the operator keeps things.
-fn Given(comptime In: type, comptime Held: type) type {
-    return struct { item: In, room: *Held };
-}
-
-fn ItemOf(comptime Got: type) type {
-    return @FieldType(Got, "item");
-}
-
-fn HeldOf(comptime Got: type) type {
-    return @typeInfo(@FieldType(Got, "room")).pointer.child;
-}
-
-/// The first of the two stages every operator here is made of: room for a
-/// `Held(Env, In)` and nothing else. It hands each item on with a pointer
-/// to that room, and the stage after it does the work through the pointer.
-/// Two stages, for the reason `batch` has two: a stage with an array that
-/// is indexed is kept in memory as a whole, counters and all, so the
-/// arrays are alone in this one and the counters are in the next, where
-/// the optimizer keeps them in registers.
-fn Room(comptime who: []const u8, comptime Held: fn (comptime type, comptime type) type) type {
-    return struct {
-        const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = who;
-
-        pub fn Out(comptime Env: type, comptime In: type) type {
-            return Given(In, Held(Env, In));
-        }
-
-        pub fn Stage(comptime Env: type, comptime In: type) type {
-            const Holds = Held(Env, In);
-            return struct {
-                held: Holds,
-
-                /// Written where it stands, and only what has to be: a
-                /// table marks its places empty, and nothing else is read
-                /// before it is written.
-                pub fn init(self: *@This(), _: *const Op, _: Env) void {
-                    if (@typeInfo(Holds) == .@"struct" and @hasDecl(Holds, "clear")) self.held.clear();
-                }
-
-                pub fn push(self: *@This(), item: In, down: anytype) !Flow {
-                    return down.push(.{ .item = item, .room = &self.held });
-                }
-            };
-        }
-    };
-}
-
-/// Room for `count` items.
-fn Items(comptime count: usize) fn (comptime type, comptime type) type {
-    return struct {
-        fn Held(comptime _: type, comptime In: type) type {
-            return [count]In;
-        }
-    }.Held;
-}
-
 // ---------------------------------------------------------------------------
 // keys
 // ---------------------------------------------------------------------------
@@ -95,61 +37,10 @@ fn Items(comptime count: usize) fn (comptime type, comptime type) type {
 pub const itself = struct {
     pub const zrx_handler = {};
 
-    pub fn requires(comptime _: usize) []const type {
-        return &.{};
-    }
-
     pub fn call(_: anytype, args: anytype) @TypeOf(args[0]) {
         return args[0];
     }
 };
-
-/// A `[]const u8`, or a pointer to an array of bytes.
-fn isText(comptime T: type) bool {
-    const info = switch (@typeInfo(T)) {
-        .pointer => |pointer| pointer,
-        else => return false,
-    };
-    return switch (info.size) {
-        .slice => info.child == u8,
-        .one => switch (@typeInfo(info.child)) {
-            .array => |array| array.child == u8,
-            else => false,
-        },
-        else => false,
-    };
-}
-
-/// Whether a `T` holds a text of its own and reads it with `text()`, as a
-/// `Line` does. Told by name: it is what a caller's own type may declare.
-fn holdsText(comptime T: type) bool {
-    if (@typeInfo(T) != .@"struct" or !@hasDecl(T, "text")) return false;
-    const reads = switch (@typeInfo(@TypeOf(T.text))) {
-        .@"fn" => |reads| reads,
-        else => return false,
-    };
-    return reads.param_types.len == 1 and reads.param_types[0] == *const T and reads.return_type == []const u8;
-}
-
-/// Whether there is a pointer anywhere in a `T`: such a value borrows, and
-/// what it points at may be gone when the next item comes.
-fn holdsPointer(comptime T: type) bool {
-    @setEvalBranchQuota(di.quota);
-    return switch (@typeInfo(T)) {
-        .pointer => true,
-        .optional => |optional| holdsPointer(optional.child),
-        .array => |array| holdsPointer(array.child),
-        .vector => |vector| holdsPointer(vector.child),
-        .error_union => |fallible| holdsPointer(fallible.payload),
-        .@"struct" => |fields| for (fields.field_types) |Field| {
-            if (holdsPointer(Field)) break true;
-        } else false,
-        .@"union" => |fields| for (fields.field_types) |Field| {
-            if (holdsPointer(Field)) break true;
-        } else false,
-        else => false,
-    };
-}
 
 /// Whether two values of `T` are the same key exactly when all of their
 /// parts are equal: nothing in it is equal to itself only sometimes, as a
@@ -172,11 +63,11 @@ fn keptWhole(comptime T: type) bool {
 /// is gone and nothing is copied for it, so it is a value.
 fn Keys(comptime who: []const u8, comptime Returned: type) type {
     const K = di.Payload(Returned);
-    if (holdsPointer(K)) @compileError(
+    if (values.pointerIn(K) != null) @compileError(
         who ++ ": a key of type `" ++ @typeName(K) ++ "` points at memory that may be gone when the next item comes, and a key is kept; " ++
             "return a value that holds what it needs, for text a `Line`: `Line(64).from(text)`",
     );
-    const by_text = holdsText(K);
+    const by_text = values.bytes(K) == .holder;
     if (!by_text and !keptWhole(K)) @compileError(
         who ++ ": a key of type `" ++ @typeName(K) ++ "` cannot be kept and told from another; a key is an integer, an enum, a `bool`, " ++
             "a struct, array or optional of those, or a value that reads its text with `text()`, such as a `Line`",
@@ -255,48 +146,41 @@ fn Table(comptime who: []const u8, comptime usage: []const u8, comptime Kept: ty
 /// `error.TooManyKeys`, and so does every later item with a key not seen:
 /// those already seen are dropped as before. A key counts as seen whatever
 /// became of its item further down.
-pub fn distinct(comptime room: usize, comptime key: anytype) core.Spliced("distinct", @Tuple(&.{ Room("distinct", Seen(room, key)), Distinct(room, key) })) {
+pub fn distinct(comptime room: usize, comptime key: anytype) Distinct(room, key) {
     expectRoom("distinct", "keys", "distinct(1024, key)", room);
-    return .{ .ops = .{ .{}, .{} } };
-}
-
-fn Seen(comptime room: usize, comptime key: anytype) fn (comptime type, comptime type) type {
-    return struct {
-        fn Held(comptime Env: type, comptime In: type) type {
-            return Table("distinct", "distinct(1024, key)", Keys("distinct", di.Bound("distinct", key, Env, &.{In}).Return), room);
-        }
-    }.Held;
+    return .{};
 }
 
 fn Distinct(comptime room: usize, comptime key: anytype) type {
     return struct {
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = "distinct";
+        pub const zrx_operator = "distinct";
 
-        pub fn Out(comptime _: type, comptime Got: type) type {
-            return ItemOf(Got);
-        }
-
-        pub fn Stage(comptime Env: type, comptime Got: type) type {
-            const Call = di.Bound(name, key, Env, &.{ItemOf(Got)});
+        pub fn Stage(comptime Env: type, comptime In: type) type {
+            const Call = di.Bound(zrx_operator, key, Env, &.{In});
+            const Kept = Keys(zrx_operator, Call.Return);
             return struct {
+                pub const Output = In;
+                pub const Storage = Table(zrx_operator, "distinct(1024, key)", Kept, room);
+
                 call: Call,
                 len: usize,
+                room: *Storage,
 
-                pub fn init(self: *@This(), _: *const Op, env: Env) void {
-                    self.* = .{ .call = .init(env), .len = 0 };
+                pub fn init(self: *@This(), _: *const Op, env: Env, storage: *Storage) void {
+                    storage.clear();
+                    self.* = .{ .call = .init(env), .len = 0, .room = storage };
                 }
 
-                pub fn push(self: *@This(), given: Got, down: anytype) !Flow {
-                    const of = try lift(self.call.call(.{given.item}));
-                    const found = given.room.find(of);
+                pub fn push(self: *@This(), item: In, down: anytype) !Flow {
+                    const of = try lift(self.call.call(.{item}));
+                    const found = self.room.find(of);
                     if (found.index != null) return .more;
                     const index = self.len;
                     if (index == room) return error.TooManyKeys;
-                    given.room.keep(found, index, of);
+                    self.room.keep(found, index, of);
                     self.len = index + 1;
-                    return down.push(given.item);
+                    return down.push(item);
                 }
             };
         }
@@ -322,84 +206,56 @@ pub fn foldBy(
     comptime key: anytype,
     seed: anytype,
     comptime reducer: anytype,
-) core.Spliced("foldBy", @Tuple(&.{ Room("foldBy", Folded(room, key, State(reducer, @TypeOf(seed)))), FoldBy(room, key, State(reducer, @TypeOf(seed)), reducer) })) {
+) FoldBy(room, key, transform.Initial(transform.State("foldBy", reducer, @TypeOf(seed)) orelse seed), reducer) {
     expectRoom("foldBy", "keys", "foldBy(1024, key, seed, reducer)", room);
-    return .{ .ops = .{ .{}, .{ .seed = seed } } };
+    return .{ .seed = .init(seed) };
 }
 
-/// The state type: the reducer's declared state parameter, else the seed's
-/// type, as for `fold`.
-fn State(comptime reducer: anytype, comptime Seed: type) type {
-    if (!di.isHandler(reducer)) @compileError("foldBy: expected a reducer `fn (deps..., state, item) state`, got `" ++ @typeName(@TypeOf(reducer)) ++ "`");
-    return di.Param("foldBy", reducer, 2, 0) orelse Seed;
-}
-
-/// The keys of `foldBy` and a state for each.
-fn Folded(comptime room: usize, comptime key: anytype, comptime A: type) fn (comptime type, comptime type) type {
+fn FoldBy(comptime room: usize, comptime key: anytype, comptime Seed: type, comptime reducer: anytype) type {
     return struct {
-        fn Held(comptime Env: type, comptime In: type) type {
-            const Kept = Keys("foldBy", di.Bound("foldBy", key, Env, &.{In}).Return);
-            return struct {
-                keys: Table("foldBy", "foldBy(1024, key, seed, reducer)", Kept, room),
-                states: [room]A,
-
-                const Key = Kept.Key;
-
-                pub fn clear(held: *@This()) void {
-                    held.keys.clear();
-                }
-            };
-        }
-    }.Held;
-}
-
-fn FoldBy(comptime room: usize, comptime key: anytype, comptime A: type, comptime reducer: anytype) type {
-    return struct {
-        seed: A,
+        seed: Seed,
 
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = "foldBy";
+        pub const zrx_operator = "foldBy";
 
-        pub fn Out(comptime Env: type, comptime Got: type) type {
-            transform.expectReturn(name, "reducer", di.Bound(name, reducer, Env, &.{ A, ItemOf(Got) }).Return, A);
-            return Tagged(HeldOf(Got).Key, A);
-        }
-
-        pub fn Stage(comptime Env: type, comptime Got: type) type {
-            const In = ItemOf(Got);
-            const KeyOf = di.Bound(name, key, Env, &.{In});
-            const Reduce = di.Bound(name, reducer, Env, &.{ A, In });
+        pub fn Stage(comptime Env: type, comptime In: type) type {
+            const KeyOf = di.Bound(zrx_operator, key, Env, &.{In});
+            const Kept = Keys(zrx_operator, KeyOf.Return);
+            const Reduce = Seed.Bind(zrx_operator, reducer, Env, In);
+            const A = di.Payload(Reduce.Return);
             return struct {
+                pub const Output = Tagged(Kept.Key, A);
+                pub const Storage = struct {
+                    keys: Table(zrx_operator, "foldBy(1024, key, seed, reducer)", Kept, room),
+                    states: [room]A,
+                };
+
                 key: KeyOf,
                 reduce: Reduce,
                 seed: A,
                 len: usize,
-                /// Where the keys and states are, for the end of the
-                /// stream: told with every item, and not looked at while
-                /// no key is kept.
-                room: *HeldOf(Got),
+                room: *Storage,
 
-                pub fn init(self: *@This(), op: *const Op, env: Env) void {
-                    self.* = .{ .key = .init(env), .reduce = .init(env), .seed = op.seed, .len = 0, .room = undefined };
+                pub fn init(self: *@This(), op: *const Op, env: Env, storage: *Storage) void {
+                    storage.keys.clear();
+                    self.* = .{ .key = .init(env), .reduce = .init(env), .seed = op.seed.get(A), .len = 0, .room = storage };
                 }
 
                 /// The reducer is asked before anything is written: an item
                 /// it rejects leaves the table exactly as it was.
-                pub fn push(self: *@This(), given: Got, _: anytype) !Flow {
-                    const of = try lift(self.key.call(.{given.item}));
-                    const found = given.room.keys.find(of);
+                pub fn push(self: *@This(), item: In, _: anytype) !Flow {
+                    const of = try lift(self.key.call(.{item}));
+                    const found = self.room.keys.find(of);
                     if (found.index) |index| {
-                        given.room.states[index] = try lift(self.reduce.call(.{ given.room.states[index], given.item }));
+                        self.room.states[index] = try lift(self.reduce.call(.{ self.room.states[index], item }));
                         return .more;
                     }
                     const index = self.len;
                     if (index == room) return error.TooManyKeys;
-                    const first = try lift(self.reduce.call(.{ self.seed, given.item }));
-                    given.room.keys.keep(found, index, of);
-                    given.room.states[index] = first;
+                    const first = try lift(self.reduce.call(.{ self.seed, item }));
+                    self.room.keys.keep(found, index, of);
+                    self.room.states[index] = first;
                     self.len = index + 1;
-                    self.room = given.room;
                     return .more;
                 }
 
@@ -433,13 +289,13 @@ pub fn descending(comptime key: anytype) type {
 
 fn Ordered(comptime who: []const u8, comptime key: anytype, comptime reversed: bool) type {
     // Checks the key's shape where the order is written, not where it is used.
-    _ = di.requires(who, key, 1);
+    const needs = di.signature(who, key, 1).needs;
     return struct {
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
             expectTwo(arity);
-            return di.requires(who, key, 1);
+            return needs;
         }
 
         pub fn call(env: anytype, args: anytype) Answer(di.types(@TypeOf(args))) {
@@ -463,7 +319,7 @@ fn Ordered(comptime who: []const u8, comptime key: anytype, comptime reversed: b
             expectTwo(Args.len);
             const R = di.Result(who, key, &.{Args[0]});
             const K = di.Payload(R);
-            const ordered = isText(K) or holdsText(K) or switch (@typeInfo(K)) {
+            const ordered = values.isText(K) or switch (@typeInfo(K)) {
                 .int, .float, .@"enum" => true,
                 else => false,
             };
@@ -490,8 +346,7 @@ fn keyBefore(comptime reversed: bool, a: anytype, b: @TypeOf(a)) bool {
         if (std.math.isNan(b)) return true;
     }
     const low, const high = if (reversed) .{ b, a } else .{ a, b };
-    if (comptime isText(K)) return std.mem.lessThan(u8, low, high);
-    if (comptime holdsText(K)) return std.mem.lessThan(u8, low.text(), high.text());
+    if (comptime values.isText(K)) return std.mem.lessThan(u8, values.view(&low), values.view(&high));
     return if (@typeInfo(K) == .@"enum") @backingInt(low) < @backingInt(high) else low < high;
 }
 
@@ -521,47 +376,41 @@ fn expectOrder(comptime who: []const u8, comptime usage: []const u8, comptime R:
 /// Holds room for `room` items. The item after that fails with
 /// `error.TooManyItems`, and so does every later one; the items that were
 /// kept are still pushed in order at the end.
-pub fn sorted(comptime room: usize, comptime before: anytype) core.Spliced("sorted", @Tuple(&.{ Room("sorted", Items(room)), Sorted(room, before) })) {
+pub fn sorted(comptime room: usize, comptime before: anytype) Sorted(room, before) {
     expectRoom("sorted", "items", "sorted(1024, order)", room);
-    return .{ .ops = .{ .{}, .{} } };
+    return .{};
 }
 
 fn Sorted(comptime room: usize, comptime before: anytype) type {
     return struct {
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = "sorted";
+        pub const zrx_operator = "sorted";
 
-        pub fn Out(comptime Env: type, comptime Got: type) type {
-            const In = ItemOf(Got);
-            expectOrder(name, "sorted(n, ascending(key))", di.Bound(name, before, Env, &.{ In, In }).Return);
-            return In;
-        }
-
-        pub fn Stage(comptime Env: type, comptime Got: type) type {
-            const In = ItemOf(Got);
-            const Call = di.Bound(name, before, Env, &.{ In, In });
+        pub fn Stage(comptime Env: type, comptime In: type) type {
+            const Call = di.Bound(zrx_operator, before, Env, &.{ In, In });
+            expectOrder(zrx_operator, "sorted(n, ascending(key))", Call.Return);
             return struct {
+                pub const Output = In;
+                pub const Storage = [room]In;
+
                 call: Call,
                 len: usize,
-                /// Where the items are, for the end of the stream: told
-                /// with every item, and not looked at while none is kept.
-                room: *[room]In,
+                room: *Storage,
 
-                pub fn init(self: *@This(), _: *const Op, env: Env) void {
-                    self.* = .{ .call = .init(env), .len = 0, .room = undefined };
+                pub fn init(self: *@This(), _: *const Op, env: Env, storage: *Storage) void {
+                    self.* = .{ .call = .init(env), .len = 0, .room = storage };
                 }
 
-                pub fn push(self: *@This(), given: Got, _: anytype) !Flow {
+                pub fn push(self: *@This(), item: In, _: anytype) !Flow {
                     const index = self.len;
                     if (index == room) return error.TooManyItems;
-                    given.room[index] = given.item;
+                    self.room[index] = item;
                     self.len = index + 1;
-                    self.room = given.room;
                     return .more;
                 }
 
                 pub fn finish(self: *@This(), down: anytype) !void {
+                    if (self.len == 0) return;
                     const kept = self.room[0..self.len];
                     std.mem.sort(In, kept, self.call, comesBefore);
                     for (kept) |item| {
@@ -590,9 +439,9 @@ fn Sorted(comptime room: usize, comptime before: anytype) type {
 /// Holds room for `count` items and an arrival number with each. It is
 /// never full: an item that comes before the last one kept takes its place.
 /// When the arrival numbers have run out, the kept items are numbered again.
-pub fn top(comptime count: usize, comptime before: anytype) core.Spliced("top", @Tuple(&.{ Room("top", Arrived(count)), Top(count, before) })) {
+pub fn top(comptime count: usize, comptime before: anytype) Top(count, before) {
     expectRoom("top", "items", "top(3, order)", count);
-    return .{ .ops = .{ .{}, .{} } };
+    return .{};
 }
 
 /// An item and when it came: of two that the order does not tell apart,
@@ -609,39 +458,24 @@ fn Counter(comptime count: usize) type {
     return if (count < 1 << 8) u16 else if (count < 1 << 24) u32 else u64;
 }
 
-/// Room for `count` items, each with when it came.
-fn Arrived(comptime count: usize) fn (comptime type, comptime type) type {
-    return struct {
-        fn Held(comptime _: type, comptime In: type) type {
-            return [count]Arrival(In, count);
-        }
-    }.Held;
-}
-
 fn Top(comptime count: usize, comptime before: anytype) type {
     return struct {
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = "top";
+        pub const zrx_operator = "top";
 
-        pub fn Out(comptime Env: type, comptime Got: type) type {
-            const In = ItemOf(Got);
-            expectOrder(name, "top(n, ascending(key))", di.Bound(name, before, Env, &.{ In, In }).Return);
-            return In;
-        }
-
-        pub fn Stage(comptime Env: type, comptime Got: type) type {
-            const In = ItemOf(Got);
-            const Call = di.Bound(name, before, Env, &.{ In, In });
+        pub fn Stage(comptime Env: type, comptime In: type) type {
+            const Call = di.Bound(zrx_operator, before, Env, &.{ In, In });
+            expectOrder(zrx_operator, "top(n, ascending(key))", Call.Return);
             const Entry = Arrival(In, count);
             const Number = Counter(count);
             return struct {
+                pub const Output = In;
+                pub const Storage = [count]Entry;
+
                 call: Call,
                 len: usize,
                 arrived: Number,
-                /// Where the entries are, for the end of the stream: told
-                /// with every item, and not looked at while none is kept.
-                room: *[count]Entry,
+                room: *Storage,
 
                 /// `std`'s heap over the entries, the last of them in the
                 /// order at the root. Its `push` takes an allocator for
@@ -659,30 +493,30 @@ fn Top(comptime count: usize, comptime before: anytype) type {
                     return if (comesBefore(call, b, a)) .lt else .gt;
                 }
 
-                pub fn init(self: *@This(), _: *const Op, env: Env) void {
-                    self.* = .{ .call = .init(env), .len = 0, .arrived = 0, .room = undefined };
+                pub fn init(self: *@This(), _: *const Op, env: Env, storage: *Storage) void {
+                    self.* = .{ .call = .init(env), .len = 0, .arrived = 0, .room = storage };
                 }
 
-                pub fn push(self: *@This(), given: Got, _: anytype) !Flow {
+                pub fn push(self: *@This(), item: In, _: anytype) !Flow {
                     const held = self.len;
-                    self.room = given.room;
-                    if (self.arrived == std.math.maxInt(Number)) self.arrived = renumber(given.room[0..held], self.call);
+                    if (self.arrived == std.math.maxInt(Number)) self.arrived = renumber(self.room[0..held], self.call);
                     const at = self.arrived;
                     self.arrived = at + 1;
-                    var heap: Heap = .{ .items = given.room[0..held], .cap = count, .context = self.call };
+                    var heap: Heap = .{ .items = self.room[0..held], .cap = count, .context = self.call };
                     if (held == count) {
                         // Later than all that are kept: it takes the place of
                         // the last of them only if it comes before that one.
-                        if (!self.call.call(.{ given.item, given.room[0].item })) return .more;
+                        if (!self.call.call(.{ item, self.room[0].item })) return .more;
                         _ = heap.pop();
                     } else {
                         self.len = held + 1;
                     }
-                    heap.push(.failing, .{ .item = given.item, .at = at }) catch unreachable;
+                    heap.push(.failing, .{ .item = item, .at = at }) catch unreachable;
                     return .more;
                 }
 
                 pub fn finish(self: *@This(), down: anytype) !void {
+                    if (self.len == 0) return;
                     const kept = self.room[0..self.len];
                     inOrder(kept, self.call);
                     for (kept) |entry| {
@@ -725,41 +559,35 @@ fn Top(comptime count: usize, comptime before: anytype) type {
 ///
 /// Holds room for `count` items. It is never full: an item takes the place
 /// of the oldest one kept.
-pub fn takeLast(comptime count: usize) core.Spliced("takeLast", @Tuple(&.{ Room("takeLast", Items(count)), TakeLast(count) })) {
+pub fn takeLast(comptime count: usize) TakeLast(count) {
     expectRoom("takeLast", "items", "takeLast(3)", count);
-    return .{ .ops = .{ .{}, .{} } };
+    return .{};
 }
 
 fn TakeLast(comptime count: usize) type {
     return struct {
-        const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = "takeLast";
+        pub const zrx_operator = "takeLast";
 
-        pub fn Out(comptime _: type, comptime Got: type) type {
-            return ItemOf(Got);
-        }
-
-        pub fn Stage(comptime Env: type, comptime Got: type) type {
+        pub fn Stage(comptime Env: type, comptime In: type) type {
             return struct {
+                pub const Output = In;
+                pub const Storage = [count]In;
+
                 /// Where the next item goes: the place of the oldest, once
                 /// all places are taken.
-                next: usize,
-                len: usize,
-                /// Where the items are, for the end of the stream: told
-                /// with every item, and not looked at while none is kept.
-                room: *[count]ItemOf(Got),
+                next: usize = 0,
+                len: usize = 0,
+                room: *Storage,
 
-                pub fn init(self: *@This(), _: *const Op, _: Env) void {
-                    self.* = .{ .next = 0, .len = 0, .room = undefined };
+                pub fn init(self: *@This(), _: *const TakeLast(count), _: Env, storage: *Storage) void {
+                    self.* = .{ .room = storage };
                 }
 
-                pub fn push(self: *@This(), given: Got, _: anytype) !Flow {
+                pub fn push(self: *@This(), item: In, _: anytype) !Flow {
                     const index = self.next;
-                    given.room[index] = given.item;
+                    self.room[index] = item;
                     self.next = if (index + 1 == count) 0 else index + 1;
                     if (self.len != count) self.len += 1;
-                    self.room = given.room;
                     return .more;
                 }
 

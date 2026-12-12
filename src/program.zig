@@ -6,9 +6,7 @@ const core = @import("pipe.zig");
 const resources = @import("resources.zig");
 const tasks = @import("tasks.zig");
 const completion = @import("completion.zig");
-const Flow = core.Flow;
 const End = core.End;
-const Closed = core.Closed;
 
 pub fn isSource(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and @hasDecl(T, "zrx_source");
@@ -46,7 +44,7 @@ pub fn Program(comptime S: type, comptime P: type, comptime Bindings: type) type
         /// with the defaults they do not replace. It returns nothing: a
         /// run whose failure nobody takes does not compile.
         pub fn run(self: *const Self, deps: anytype) void {
-            return whole("program", resources.run(self.bindings, deps, Run{ .program = self }));
+            return whole("program", execute(self, self.bindings, deps, .bindings));
         }
 
         pub const zrx_own: Own = .{};
@@ -55,70 +53,55 @@ pub fn Program(comptime S: type, comptime P: type, comptime Bindings: type) type
         /// that is already resolved, so every element of it is a value,
         /// whatever its type looks like. The defaults still apply.
         fn runResolved(self: *const Self, env: anytype, comptime rescued: bool) !void {
-            return resources.run(self.bindings, resources.resolved(env, rescued), Run{ .program = self });
+            return execute(self, self.bindings, env, if (rescued) .rescued else .values);
         }
 
-        const Run = struct {
-            program: *const Self,
-
-            pub fn call(body: @This(), env: anytype, comptime _: bool) !void {
-                return body.program.runBound(env);
-            }
-        };
-
-        fn runBound(self: *const Self, env: anytype) !void {
+        fn runBound(self: *const Self, env: anytype, comptime _: bool) !void {
             const Env = @TypeOf(env);
-            const Out = P.Out(Env, S.Item);
-            if (Out != End) @compileError(
-                "program: the pipe must terminate, but it still emits `" ++ @typeName(Out) ++
+            const Pipeline = P.Stage(Env, S.Item);
+            if (Pipeline.Output != End) @compileError(
+                "program: the pipe must terminate, but it still emits `" ++ @typeName(Pipeline.Output) ++
                     "`; end it with forEach(...), drain() or another terminal operator",
             );
 
-            const wants_stop = comptime completion.sourceWantsStop(S);
-            const tracks_demand = comptime wants_stop and P.Stage(Env, S.Item).has_boundary;
-            const StageEnv = if (tracks_demand) di.Extend(Env, completion.Track) else Env;
-            const SourceEnv = if (wants_stop) di.Extend(Env, completion.Stop) else Env;
-            const Frame = P.Stage(StageEnv, S.Item);
-            const Body = struct {
-                program: *const Self,
-                env: Env,
+            if (comptime !Pipeline.has_boundary) return Pipeline.drive(&self.pipe, env, &self.source, core.Closed{});
 
-                pub fn call(body: @This(), refs: Frame.Refs) !void {
-                    const stage_env = if (tracks_demand) di.extend(body.env, completion.Track{}) else body.env;
-                    Frame.at.init(refs, &body.program.pipe.ops, stage_env);
-                    if (comptime !Frame.has_boundary) {
-                        // The whole program is one loop on this task.
-                        const source_env = if (wants_stop) di.extend(body.env, completion.Stop{}) else body.env;
-                        try body.program.source.run(source_env, Entry(Frame, S.Item){ .refs = refs });
-                        try Frame.at.finish(refs, Closed{});
-                    } else {
-                        // The pipe crosses a task boundary: the source and
-                        // every boundary's task run as members of one scope,
-                        // and this task only waits. Each segment ends the
-                        // stream for its own stages; all of them have
-                        // returned before program resources are released.
-                        // The feed runs on the `Io` of the first boundary.
-                        var signal: if (tracks_demand) completion.Signal else void = undefined;
-                        var root: if (tracks_demand) completion.Demand else void = if (tracks_demand) .{ .signal = &signal } else {};
-                        var nodes: if (tracks_demand) [di.types(Frame.Tasks(Closed)).len]completion.Demand else void = undefined;
-                        const segments = if (tracks_demand) tracked: {
-                            var slots: []completion.Demand = &nodes;
-                            break :tracked Frame.at.collectTasks(refs, Closed{}, .{ .owner = &root, .nodes = &slots });
-                        } else Frame.at.tasks(refs, Closed{});
-                        const io = segments[0].io();
-                        // The source waits on its own `std.Io`, which need
-                        // not be the first boundary's: it is set through that.
-                        if (tracks_demand) signal = .{ .io = if (comptime di.has(Env, Io)) di.get(body.env, Io) else io };
-                        const source_env = if (wants_stop) di.extend(body.env, completion.Stop{ .signal = &signal }) else body.env;
-                        const feed: Feed(S, SourceEnv, Frame) = .{ .source = &body.program.source, .env = source_env, .refs = refs, .on = io };
-                        var scope: tasks.Scope = .{};
-                        try scope.run(io, .{feed} ++ segments);
-                    }
-                }
-            };
-            return Frame.withLocals(Body{ .program = self, .env = env });
+            const tracks_demand = comptime completion.sourceWantsStop(S);
+            const stage_env = if (tracks_demand) di.extend(env, completion.Track{}) else env;
+            const Chain = P.Stage(@TypeOf(stage_env), S.Item);
+            var chain: Chain = undefined;
+            chain.init(&self.pipe, stage_env);
+            const entry = chain.entry(core.Closed{});
+            const Entry = @TypeOf(entry);
+
+            // Run the source task on the first boundary's Io.
+            // Its own dependencies determine where it waits.
+            var signal: if (tracks_demand) completion.Signal else void = undefined;
+            var root: if (tracks_demand) completion.Demand else void = if (tracks_demand) .{ .signal = &signal } else {};
+            var nodes: if (tracks_demand) [di.types(Chain.Tasks(core.Closed)).len]completion.Demand else void = undefined;
+            var slots: []completion.Demand = if (tracks_demand) &nodes else &.{};
+            const segments = chain.collect(core.Closed{}, if (tracks_demand) .{ .owner = &root, .nodes = &slots } else null);
+            const io = segments[0].io();
+            // Wake the producer through the Io it waits on.
+            if (tracks_demand) signal = .{ .io = if (comptime di.has(Env, Io)) di.get(env, Io) else io };
+            const source_env = if (tracks_demand) di.extend(env, completion.Stop{ .signal = &signal }) else env;
+            const feed: Feed(S, @TypeOf(source_env), Entry) = .{ .source = &self.source, .env = source_env, .entry = entry, .on = io };
+            var scope: tasks.Scope = .{};
+            return scope.run(io, .{feed} ++ segments);
         }
     };
+}
+
+/// Programs and systems both run inside the scope of their bindings.
+fn execute(target: anytype, defaults: anytype, given: anytype, comptime input: resources.Input) !void {
+    const Body = struct {
+        target: @TypeOf(target),
+
+        pub fn call(body: @This(), env: anytype, comptime rescued: bool) !void {
+            return body.target.runBound(env, rescued);
+        }
+    };
+    return resources.run(defaults, given, input, Body{ .target = target });
 }
 
 /// The end of a run: `result` is what it came to, and there must be nothing
@@ -154,11 +137,11 @@ fn Joined(comptime A: type, comptime B: type) type {
 /// Segment 0 of a program whose pipe has a task boundary, as a member of a
 /// `tasks.Scope`: the source and the stages up to the first boundary. Its
 /// work is the source; its end is the end of the stream for those stages.
-fn Feed(comptime S: type, comptime Env: type, comptime Frame: type) type {
+fn Feed(comptime S: type, comptime Env: type, comptime Entry: type) type {
     return struct {
         source: *const S,
         env: Env,
-        refs: Frame.Refs,
+        entry: Entry,
         on: Io,
 
         pub fn io(feed: @This()) Io {
@@ -166,22 +149,11 @@ fn Feed(comptime S: type, comptime Env: type, comptime Frame: type) type {
         }
 
         pub fn run(feed: @This()) !void {
-            return feed.source.run(feed.env, Entry(Frame, S.Item){ .refs = feed.refs });
+            return feed.entry.feed(feed.source, feed.env);
         }
 
         pub fn end(feed: @This()) !void {
-            return Frame.at.finish(feed.refs, Closed{});
-        }
-    };
-}
-
-/// The `down` a source pushes into.
-fn Entry(comptime Frame: type, comptime Item: type) type {
-    return struct {
-        refs: Frame.Refs,
-
-        pub fn push(entry: @This(), item: Item) !Flow {
-            return Frame.at.push(entry.refs, item, Closed{});
+            return feed.entry.finish();
         }
     };
 }
@@ -220,14 +192,7 @@ pub fn System(comptime Ps: type) type {
         /// once, around all the programs. Like a program's `run`, it
         /// returns nothing.
         pub fn run(self: *const @This(), deps: anytype) void {
-            const Run = struct {
-                system: *const System(Ps),
-
-                pub fn call(body: @This(), env: anytype, comptime rescued: bool) !void {
-                    return body.system.runBound(env, rescued);
-                }
-            };
-            return whole("system", resources.run(.{}, deps, Run{ .system = self }));
+            return whole("system", execute(self, .{}, deps, .bindings));
         }
 
         pub const zrx_own: Own = .{};

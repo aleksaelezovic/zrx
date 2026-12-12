@@ -42,7 +42,7 @@ const sums = pipe(.{
 
 const greets = pipe(.{
     map(constant(greeting)),
-    http.json(),
+    http.json(.{}),
 });
 
 const isBaseline = http.path("/baseline11");

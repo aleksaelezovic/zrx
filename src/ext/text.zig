@@ -30,28 +30,12 @@
 //! source.
 const std = @import("std");
 const di = @import("../di.zig");
+const values = @import("value.zig");
 const Line = @import("../io.zig").Line;
 
 /// The bytes `std.ascii` counts as whitespace, for `trim` and `tokenize`:
 /// space, tab, line feed, carriage return, vertical tab and form feed.
 pub const whitespace: []const u8 = &std.ascii.whitespace;
-
-/// A text that stays where it is: a slice of bytes, or a pointer to an
-/// array of them, as a string literal is.
-fn isText(comptime T: type) bool {
-    const info = switch (@typeInfo(T)) {
-        .pointer => |pointer| pointer,
-        else => return false,
-    };
-    return switch (info.size) {
-        .slice => info.child == u8,
-        .one => switch (@typeInfo(info.child)) {
-            .array => |array| array.child == u8,
-            else => false,
-        },
-        else => false,
-    };
-}
 
 /// Whether `T` is a `Line(n)`: the one value of text that is made here.
 fn isLine(comptime T: type) bool {
@@ -60,19 +44,6 @@ fn isLine(comptime T: type) bool {
         .array => |array| array.child == u8 and T == Line(array.len),
         else => false,
     };
-}
-
-/// Whether `T` is a struct that holds a text of its own and reads it with
-/// `pub fn text(*const T) []const u8`, as a `Line` does. Told by name, as
-/// the pattern extension tells it: it is what a caller's own struct may
-/// declare.
-fn holdsText(comptime T: type) bool {
-    if (@typeInfo(T) != .@"struct" or !@hasDecl(T, "text")) return false;
-    const reads = switch (@typeInfo(@TypeOf(T.text))) {
-        .@"fn" => |reads| reads,
-        else => return false,
-    };
-    return reads.param_types.len == 1 and reads.param_types[0] == *const T and reads.return_type == []const u8;
 }
 
 /// How a handler that is put to something else is told to get at the text.
@@ -111,12 +82,8 @@ fn Trim(comptime who: []const u8, comptime side: Side, comptime strip: []const u
     return struct {
         pub const zrx_handler = {};
 
-        pub fn requires(comptime _: usize) []const type {
-            return &.{};
-        }
-
         pub fn call(_: anytype, args: anytype) Trimmed(di.types(@TypeOf(args))) {
-            if (comptime isText(@TypeOf(args[0]))) return kept(args[0]);
+            if (comptime values.bytes(@TypeOf(args[0])) == .slice) return kept(args[0]);
             // What is kept points into the line this handler was given by
             // value, and is no longer than that line, so it fits a new one.
             // Made here and not by `from`, which would ask whether it fits:
@@ -140,7 +107,7 @@ fn Trim(comptime who: []const u8, comptime side: Side, comptime strip: []const u
         /// handler is used.
         fn Trimmed(comptime Args: []const type) type {
             if (Args.len == 1) {
-                if (isText(Args[0])) return []const u8;
+                if (values.bytes(Args[0]) == .slice) return []const u8;
                 if (isLine(Args[0])) return Args[0];
             }
             @compileError(
@@ -172,10 +139,6 @@ fn Case(comptime who: []const u8, comptime letters: Letters) type {
     return struct {
         pub const zrx_handler = {};
 
-        pub fn requires(comptime _: usize) []const type {
-            return &.{};
-        }
-
         pub fn call(_: anytype, args: anytype) Converted(di.types(@TypeOf(args))) {
             // The handler was given the line by value: it is its own to change.
             var line = args[0];
@@ -189,7 +152,7 @@ fn Case(comptime who: []const u8, comptime letters: Letters) type {
         fn Converted(comptime Args: []const type) type {
             if (Args.len == 1) {
                 if (isLine(Args[0])) return Args[0];
-                if (isText(Args[0])) @compileError(
+                if (values.bytes(Args[0]) == .slice) @compileError(
                     who ++ ": a `" ++ @typeName(Args[0]) ++ "` has no bytes of its own to write the result to; copy it into a line first, as in `compose(.{ zrx.Line(32).from, text." ++ who ++ " })`",
                 );
             }
@@ -238,10 +201,6 @@ fn Divide(comptime who: []const u8, comptime division: Division, comptime delimi
     return struct {
         pub const zrx_handler = {};
 
-        pub fn requires(comptime _: usize) []const type {
-            return &.{};
-        }
-
         /// The source keeps the item itself, not a slice of it: a handler
         /// is given a value by value, and a slice of that lives no longer
         /// than this call.
@@ -252,8 +211,8 @@ fn Divide(comptime who: []const u8, comptime division: Division, comptime delimi
         /// What the source keeps of the item.
         fn Held(comptime Args: []const type) type {
             if (Args.len == 1) {
-                if (isText(Args[0])) return []const u8;
-                if (holdsText(Args[0])) return Args[0];
+                if (values.bytes(Args[0]) == .slice) return []const u8;
+                if (values.bytes(Args[0]) == .holder) return Args[0];
             }
             @compileError(
                 who ++ ": is put to one item that is text, a `[]const u8` or a struct `T` with `pub fn text(*const T) []const u8` as a `zrx.Line(n)` is, got " ++ di.listTypes(Args) ++ before(who, "(\",\")"),
@@ -274,7 +233,7 @@ fn Pieces(comptime Whole: type, comptime division: Division, comptime delimiter:
         pub fn run(self: *const @This(), _: anytype, down: anytype) !void {
             // Read here, where the source stands still for as long as it
             // runs: the pieces point into it.
-            const whole: []const u8 = if (comptime Whole == []const u8) self.whole else self.whole.text();
+            const whole = values.view(&self.whole);
             var pieces = switch (division) {
                 .split => if (comptime delimiter.len == 1)
                     std.mem.splitScalar(u8, whole, delimiter[0])

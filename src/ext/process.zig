@@ -21,6 +21,7 @@
 const std = @import("std");
 const Io = std.Io;
 const di = @import("../di.zig");
+const text_io = @import("../io.zig");
 
 // ---------------------------------------------------------------------------
 // The standard streams
@@ -47,71 +48,47 @@ pub const Stdin = struct { reader: *Io.Reader };
 /// what it has read past where the pipe stopped is gone with it. Runs that
 /// read on where the one before stopped share a reader `main` makes, given
 /// to each as a value of the role.
-pub fn stdin(comptime Role: type, comptime buffer_size: usize) Input(Role, buffer_size) {
+pub fn stdin(comptime Role: type, comptime buffer_size: usize) Stream(.stdin, Role, buffer_size) {
     return .{};
 }
 
 /// Binds a writer to standard output as `Role` for the duration of a
 /// program. It takes the place of a `fileWriter(Role, path, n, options)`.
 /// Nothing is flushed here: `print` and `write` flush what they wrote.
-pub fn stdout(comptime Role: type, comptime buffer_size: usize) Output(.stdout, Role, buffer_size) {
+pub fn stdout(comptime Role: type, comptime buffer_size: usize) Stream(.stdout, Role, buffer_size) {
     return .{};
 }
 
 /// Binds a writer to standard error as `Role` for the duration of a
 /// program, or of a rescue: `rescue(handler).provide(.{stderr(Stderr, 256)})`.
-pub fn stderr(comptime Role: type, comptime buffer_size: usize) Output(.stderr, Role, buffer_size) {
+pub fn stderr(comptime Role: type, comptime buffer_size: usize) Stream(.stderr, Role, buffer_size) {
     return .{};
 }
 
-fn Input(comptime Role: type, comptime buffer_size: usize) type {
-    expectRole("stdin", Role, "reader", Io.Reader);
-    return struct {
-        pub const zrx_resource = {};
-        pub const Provides = Role;
-        pub const needs: []const type = &.{Io};
-
-        pub fn bind(_: @This(), env: anytype, next: anytype) !void {
-            var buffer: [buffer_size]u8 = undefined;
-            var reader = Io.File.stdin().readerStreaming(di.get(env, Io), &buffer);
-            return next.call(if (Role == *Io.Reader) &reader.interface else Role{ .reader = &reader.interface });
-        }
-    };
-}
-
-fn Output(comptime which: enum { stdout, stderr }, comptime Role: type, comptime buffer_size: usize) type {
-    expectRole(@tagName(which), Role, "writer", Io.Writer);
-    return struct {
-        pub const zrx_resource = {};
-        pub const Provides = Role;
-        pub const needs: []const type = &.{Io};
-
-        pub fn bind(_: @This(), env: anytype, next: anytype) !void {
-            var buffer: [buffer_size]u8 = undefined;
-            const file: Io.File = switch (which) {
-                .stdout => .stdout(),
-                .stderr => .stderr(),
-            };
-            var writer = file.writerStreaming(di.get(env, Io), &buffer);
-            return next.call(if (Role == *Io.Writer) &writer.interface else Role{ .writer = &writer.interface });
-        }
-    };
-}
-
-/// A role is the type a stream is keyed by: the interface itself, or a
-/// struct of the caller's with that one field.
-fn expectRole(comptime which: []const u8, comptime Role: type, comptime field: []const u8, comptime Interface: type) void {
-    if (Role == *Interface) return;
-    const fits = @typeInfo(Role) == .@"struct" and
-        @typeInfo(Role).@"struct".field_names.len == 1 and
-        @hasField(Role, field) and
-        @FieldType(Role, field) == *Interface;
-    const interface = "*std." ++ @typeName(Interface);
-    if (!fits) @compileError(
-        "process." ++ which ++ ": is given `" ++ @typeName(Role) ++ "` as the role of the stream, which is not a " ++ field ++
-            " role; pass `" ++ interface ++ "` or a struct with the single field `" ++ field ++ ": " ++ interface ++
-            "`, such as `process." ++ [_]u8{std.ascii.toUpper(which[0])} ++ which[1..] ++ "`",
+fn Stream(comptime which: enum { stdin, stdout, stderr }, comptime Role: type, comptime buffer_size: usize) type {
+    const name = @tagName(which);
+    const Side = if (which == .stdin) text_io.ReaderRole else text_io.WriterRole;
+    if (!Side.canMake(Role)) @compileError(
+        "process." ++ name ++ ": is given `" ++ @typeName(Role) ++ "` as the role of the stream, which is not a " ++ Side.field ++
+            " role; pass `" ++ Side.pointer ++ "` or a struct with the single field `" ++ Side.member ++
+            "`, such as `process." ++ [_]u8{std.ascii.toUpper(name[0])} ++ name[1..] ++ "`",
     );
+    return struct {
+        pub const zrx_resource = {};
+        pub const Provides = Role;
+        pub const needs: []const type = &.{Io};
+
+        pub fn bind(_: @This(), env: anytype, next: anytype) !void {
+            var buffer: [buffer_size]u8 = undefined;
+            const io = di.get(env, Io);
+            var stream = switch (which) {
+                .stdin => Io.File.stdin().readerStreaming(io, &buffer),
+                .stdout => Io.File.stdout().writerStreaming(io, &buffer),
+                .stderr => Io.File.stderr().writerStreaming(io, &buffer),
+            };
+            return next.call(Side.make(Role, &stream.interface));
+        }
+    };
 }
 
 // ---------------------------------------------------------------------------

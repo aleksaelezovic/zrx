@@ -191,7 +191,7 @@ export fn zrx_cross_http(io: *const std.Io, port: u16) bool {
         zrx.route(.{
             zrx.when(http.path("/method"), .{ zrx.map(requestMethod), http.text("{t}") }),
             zrx.when(http.path(item_path), .{ zrx.map(itemId), http.text("{d}") }),
-            zrx.when(zrx.all(.{ http.path("/json"), http.method(.GET) }), .{ zrx.map(zrx.constant(@as(u32, 1))), http.json() }),
+            zrx.when(zrx.all(.{ http.path("/json"), http.method(.GET) }), .{ zrx.map(zrx.constant(@as(u32, 1))), http.json(.{}) }),
             zrx.otherwise(.{http.status(.not_found)}),
         }),
     });

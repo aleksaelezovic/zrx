@@ -108,6 +108,17 @@ test "a decompressing binding is a default like any other, which a plain reader 
     try std.testing.expectEqualStrings("one,", log.buffered());
 }
 
+test "a binding can read a role that already carries other data" {
+    const Upload = struct { reader: *std.Io.Reader, id: u32 };
+    var gz: std.Io.Reader = .fixed(words_gz);
+    var buffer: [64]u8 = undefined;
+    const printed = try listing(&buffer, .{
+        Upload{ .reader = &gz, .id = 7 },
+        compress.gzipReader(Input, Upload, 9),
+    });
+    try std.testing.expectEqualStrings("alpha,beta,gamma,", printed);
+}
+
 test "the roles may be bare readers on one side" {
     var buffer: [64]u8 = undefined;
     var log: std.Io.Writer = .fixed(&buffer);

@@ -44,6 +44,12 @@ handles.
 
 ## Writing an answer
 
+`http.text` and `http.json` share `Formatted`. It uses the same format
+arguments to count the body and to write it. HEAD stops after sending the
+headers. Text expands a tuple into arguments. JSON wraps the entire item
+in `std.json.fmt` with the same options as `json.encode`, so even a tuple
+produces one document.
+
 Responders write unflushed. `serve` flushes before a read that may wait for
 the peer: a head or body that is not whole in the buffer. There is no flush
 per response.

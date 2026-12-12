@@ -22,16 +22,13 @@ pub fn counted() Counted {
 }
 
 const Counted = struct {
-    pub const zrx_operator = {};
-    pub const name = "counted";
-
-    pub fn Out(comptime Env: type, comptime In: type) type {
-        if (!zrx.di.has(Env, *usize)) @compileError("counted: needs a `*usize` dependency");
-        return In;
-    }
+    pub const zrx_operator = "counted";
 
     pub fn Stage(comptime Env: type, comptime In: type) type {
+        if (!zrx.di.has(Env, *usize)) @compileError("counted: needs a `*usize` dependency");
         return struct {
+            pub const Output = In;
+
             count: *usize,
 
             pub fn init(self: *@This(), _: *const Counted, env: Env) void {
@@ -54,6 +51,94 @@ test "a custom operator composes with the built-in ones" {
     try std.testing.expectEqual(@as(usize, 3), count);
 }
 
+test "a wide pipe can query boundaries and storage without a caller quota" {
+    const Ops = @Tuple(&@as([1024]type, @splat(@TypeOf(zrx.skip(1)))));
+    const Pipe = @TypeOf(pipe(@as(Ops, undefined)));
+    const Chain = Pipe.Stage(@Tuple(&.{}), u32);
+    try std.testing.expect(!Chain.has_boundary);
+    try std.testing.expect(@sizeOf(Chain) > 0);
+}
+
+test "a long synchronous pipe passes a single state pointer to its source" {
+    const Source = struct {
+        pub const zrx_source = {};
+        pub const Item = u32;
+
+        pub fn run(_: @This(), _: anytype, down: anytype) !void {
+            try std.testing.expectEqual(@sizeOf(usize), @sizeOf(@TypeOf(down)));
+            _ = try down.push(42);
+        }
+    };
+    const pair = .{ counted(), counted() };
+    const eight = pipe(pair ++ pair ++ pair ++ pair);
+    const many = .{ eight, eight, eight, eight, eight, eight, eight, eight };
+    var calls: usize = 0;
+    var seen: Numbers = .{};
+    try support.run(program(Source{}, many ++ .{forEach(record)}), .{ &calls, &seen });
+    try std.testing.expectEqual(@as(usize, 64), calls);
+    try seen.expect(&.{42});
+}
+
+test "asking what a pipe emits does not construct or run its stages" {
+    const Probe = struct {
+        pub const zrx_operator = "probe";
+
+        pub fn Stage(comptime _: type, comptime In: type) type {
+            return struct {
+                pub const Output = ?In;
+                pub const Storage = @compileError("an output query should not need the buffer type");
+
+                pub fn init(_: *@This(), _: anytype, _: anytype, _: anytype) void {}
+
+                state: @compileError("an output query should not need the storage layout"),
+            };
+        }
+    };
+    const P = @TypeOf(pipe(.{ Probe{}, pipe(.{Probe{}}) }));
+    try std.testing.expect(P.Stage(@Tuple(&.{}), u32).Output == ??u32);
+}
+
+// A stage can keep its counter separate from its indexed storage.
+const Delay = struct {
+    initial: u32,
+    pub const zrx_operator = "delay";
+
+    pub fn Stage(comptime Env: type, comptime In: type) type {
+        if (In != u32) @compileError("delay: items must be u32");
+        return struct {
+            pub const Output = In;
+            pub const Storage = [2]In;
+
+            buffer: *Storage,
+            index: usize = 0,
+
+            pub fn init(self: *@This(), op: *const Delay, _: Env, buffer: *Storage) void {
+                buffer.* = @splat(op.initial);
+                self.* = .{ .buffer = buffer };
+            }
+
+            pub fn push(self: *@This(), item: In, down: anytype) !zrx.Flow {
+                const previous = self.buffer[self.index];
+                self.buffer[self.index] = item;
+                self.index = 1 - self.index;
+                return down.push(previous);
+            }
+        };
+    }
+};
+
+test "each occurrence owns its storage in both a program and a stored sub-pipe" {
+    const delayed = pipe(.{ Delay{ .initial = 7 }, Delay{ .initial = 8 }, forEach(record) });
+    inline for (.{ delayed, pipe(.{zrx.branch(.{delayed})}) }) |path| {
+        const app = program(range(u32, 0, 6), path);
+        for (0..2) |_| {
+            var seen: Numbers = .{};
+            app.run(.{&seen});
+            try seen.expect(&.{ 8, 8, 7, 7, 0, 1 });
+        }
+    }
+}
+
 // --- an operator with an end-of-stream hook --------------------------------------
 
 const Journal = support.Recorder(u8);
@@ -66,16 +151,13 @@ fn echoed(tail: u32) Echoed {
 const Echoed = struct {
     tail: u32,
 
-    pub const zrx_operator = {};
-    pub const name = "echoed";
-
-    pub fn Out(comptime _: type, comptime In: type) type {
-        if (In != u32) @compileError("echoed: items must be u32");
-        return u32;
-    }
+    pub const zrx_operator = "echoed";
 
     pub fn Stage(comptime Env: type, comptime In: type) type {
+        if (In != u32) @compileError("echoed: items must be u32");
         return struct {
+            pub const Output = u32;
+
             journal: *Journal,
             tail: u32,
 
@@ -169,7 +251,8 @@ fn next(comptime predicate: anytype) type {
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
-            return zrx.di.requires("next", predicate, arity);
+            if (arity != 1) @compileError("next takes one number");
+            return zrx.di.signature("next", predicate, 1).needs;
         }
 
         pub fn call(env: anytype, args: anytype) bool {
@@ -199,10 +282,6 @@ const total = struct {
         return Item;
     }
 
-    pub fn requires(comptime _: usize) []const type {
-        return &.{};
-    }
-
     pub fn call(_: anytype, args: anytype) @TypeOf(args[0]) {
         return args[0] + args[1];
     }
@@ -214,10 +293,6 @@ const howMany = struct {
 
     pub fn State(comptime _: type) type {
         return usize;
-    }
-
-    pub fn requires(comptime _: usize) []const type {
-        return &.{};
     }
 
     pub fn call(_: anytype, args: anytype) @TypeOf(args[0]) {
@@ -340,15 +415,12 @@ fn sumUp(sum: u32, value: u32) u32 {
 const BoundaryIo = struct { io: std.Io };
 
 const Assisted = struct {
-    pub const zrx_operator = {};
-    pub const name = "assisted";
-
-    pub fn Out(comptime _: type, comptime In: type) type {
-        return In;
-    }
+    pub const zrx_operator = "assisted";
 
     pub fn Stage(comptime Env: type, comptime In: type) type {
         return struct {
+            pub const Output = In;
+
             io: std.Io,
             incoming: std.Io.Queue(In),
             outgoing: std.Io.Queue(In),
@@ -443,4 +515,64 @@ test "concurrent workers use their own Io after a boundary with another Io" {
     var sum: u32 = 0;
     for (seen.slice()) |item| sum += item;
     try std.testing.expectEqual(@as(u32, 6), sum);
+}
+
+test "a stored pipe finishes through an auxiliary task and another boundary" {
+    var seen: Numbers = .{};
+    var journal: Journal = .{};
+    const path = pipe(.{ Assisted{}, echoed(9), zrx.queue(1), zrx.fold(0, sumUp), forEach(record) });
+    try support.run(program(range(u32, 0, 2), .{zrx.branch(.{path})}), .{ std.testing.io, &seen, &journal });
+    try seen.expect(&.{15});
+    try journal.expect("ippf");
+}
+
+// A custom stage can register a task without knowing how zrx signals
+// upstream demand. Finishing its sibling cannot speak for that task.
+const Independent = struct {
+    pub const zrx_operator = "independent";
+
+    pub fn Stage(comptime _: type, comptime In: type) type {
+        return struct {
+            pub const Output = In;
+
+            pub const has_boundary = true;
+
+            pub fn push(_: *@This(), item: In, down: anytype) !zrx.Flow {
+                return down.push(item);
+            }
+
+            pub fn Tasks(comptime _: type) type {
+                return struct { Worker };
+            }
+
+            pub fn tasks(_: *@This(), down: anytype) Tasks(@TypeOf(down)) {
+                return .{.{}};
+            }
+
+            const Worker = struct {
+                pub fn io(_: @This()) std.Io {
+                    return std.testing.io;
+                }
+
+                pub fn run(_: @This()) !void {}
+            };
+        };
+    }
+
+    fn produce(stop: zrx.Stop, io: std.Io, finished: *std.Io.Event, out: anytype) !void {
+        _ = try out.push(1);
+        try finished.wait(io);
+        try std.testing.expect(!stop.requested());
+    }
+
+    fn signal(io: std.Io, finished: *std.Io.Event, _: u32) void {
+        finished.set(io);
+    }
+};
+
+test "a task outside demand tracking keeps its input live" {
+    var finished: std.Io.Event = .unset;
+    const source = zrx.fromProducer(u32, Independent.produce);
+    const work = .{ Independent{}, zrx.queue(1), take(1), zrx.fold(0, sumUp), forEach(Independent.signal) };
+    try support.run(program(source, work), .{ std.testing.io, &finished });
 }

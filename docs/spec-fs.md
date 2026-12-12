@@ -39,10 +39,10 @@ onto the extensions, with the standard streams, which went to
   considered: a program writes these names without the prefix, after an
   alias at its top, and there `fileLines(path, n)` says what `lines` of a
   path would not, beside the core's `lines(Role, n)`.
-- `fileLines` is the core's `lines` over the reader it opens: it runs
-  `lines(*std.Io.Reader, n)` with that reader as its environment. So the
-  rule for what a line is stays in one place, and the extension uses
-  nothing of the core that a caller could not.
+- `FileSource` opens the file, owns the buffer and closes the file for both
+  `fileLines` and `fileBytes`. The former runs `lines(*std.Io.Reader, n)`
+  over that reader, giving it one extra byte for the newline. The latter
+  pushes whatever bytes are available.
 - What the system reported for a failed read is still what `fileLines`
   and `fileBytes` fail with, since they own their reader; `fileReader`
   does not translate, for the reason given in the source.
@@ -157,6 +157,10 @@ a `filter` on the kind would drop everything. The source asks with one
 `stat` that does not follow a link.
 
 ## The walk
+
+`Directory` shares the listing loop, path buffer and cleanup between
+`entries` and `walk`. A flat listing skips descent after emitting a
+directory. A walk with depth 1 can still fail with `error.TooDeep` there.
 
 **Its own levels, not `std`'s `Walker`.** `std.Io.Dir.Walker.deinit` and
 `SelectiveWalker.deinit` in 0.17.0 free memory and leave the directories

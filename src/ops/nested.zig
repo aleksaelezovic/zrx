@@ -1,16 +1,12 @@
-//! Sub-pipes that run inside one push: `each` runs a fresh one over a source
-//! made from every item, and two send a failure down an error path, a
-//! sub-pipe of `Failed` items: `attempt` to turn the failure of a sub-pipe
-//! into a value, `recover` to take a failed item out of the pipe.
-//!
-//! None is a task boundary and none may contain one: what the sub-pipe
-//! does for an item is over when the push of that item returns.
+//! `each` and `using` construct a fresh pipe per item. `attempt` and
+//! `recover` keep their error paths for the stream. All four run their
+//! sub-pipes synchronously.
 const std = @import("std");
 const di = @import("../di.zig");
 const core = @import("../pipe.zig");
 const program = @import("../program.zig");
+const resources = @import("../resources.zig");
 const sources = @import("../sources.zig");
-const completion = @import("../completion.zig");
 const failure = @import("../failure.zig");
 const Failed = failure.Failed;
 const Flow = core.Flow;
@@ -19,7 +15,7 @@ const Closed = core.Closed;
 const lift = core.lift;
 
 // ---------------------------------------------------------------------------
-// each
+// each and using
 // ---------------------------------------------------------------------------
 
 /// A nested program per item. `source_of(deps..., item)` returns a source; a
@@ -30,15 +26,24 @@ const lift = core.lift;
 /// What `sub` emits goes on as `Tagged(Item, Emitted)`: `.item` is the value
 /// and `.source` the item it came from, of the type `source_of` declares for
 /// it (the item's own type when that parameter is `anytype`).
-pub fn each(comptime source_of: anytype, sub: anytype) Each(source_of, core.NormalizedPipe("each", @TypeOf(sub))) {
+pub fn each(comptime source_of: anytype, sub: anytype) PerItem(.each, source_of, core.NormalizedPipe("each", @TypeOf(sub))) {
     return .{ .pipe = core.normalizePipe("each", sub) };
 }
 
-fn Each(comptime source_of: anytype, comptime Sub: type) type {
+/// Bind values and resources for one push. The handler makes a tuple of
+/// bindings from the item. Only the fresh sub-pipe sees them.
+pub fn using(comptime bindings_of: anytype, sub: anytype) PerItem(.using, bindings_of, core.NormalizedPipe("using", @TypeOf(sub))) {
+    return .{ .pipe = core.normalizePipe("using", sub) };
+}
+
+/// A fresh pipe per item. `each` changes its source, `using` changes its
+/// environment. In either case only a stop from outside ends the stream.
+fn PerItem(comptime kind: enum { each, using }, comptime make: anytype, comptime Sub: type) type {
     return struct {
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
 
-        fn paths(g: anytype, start: usize, _: bool) usize {
+        fn paths(g: anytype, start: usize, continues: bool) usize {
+            if (kind == .using) return g.pipe(Sub, start, continues);
             const source = g.add(.{ .kind = .source, .name = "source per item", .parents = &.{start} });
             const end = g.pipe(Sub, source, true);
             return g.add(.{ .kind = .path, .name = "tag with outer item", .parents = &.{end} });
@@ -47,97 +52,71 @@ fn Each(comptime source_of: anytype, comptime Sub: type) type {
         pipe: Sub,
 
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = "each";
-
-        /// The source made from one item.
-        fn Source(comptime Env: type, comptime In: type) type {
-            const R = di.Bound(name, source_of, Env, &.{In}).Return;
-            const S = di.Payload(R);
-            if (!program.isSource(S)) @compileError("each: `source_of` must return a source such as fileBytes(...), got `" ++ @typeName(R) ++ "`");
-            return S;
-        }
-
-        /// What `sub` emits for the items of that source.
-        fn Emitted(comptime Env: type, comptime In: type) type {
-            const Item = Source(Env, In).Item;
-            const T = Sub.Out(Env, Item);
-            if (T == End) @compileError("each: the sub-pipe ends with a terminal operator, so it emits nothing to pair with the item; remove it and end the pipe after each(...)");
-            if (Sub.Stage(Env, Item).has_boundary)
-                @compileError("each: the sub-pipe contains a task boundary, but it lives for one item; keep it synchronous and put task boundaries outside each(...)");
-            return T;
-        }
-
-        pub fn Out(comptime Env: type, comptime In: type) type {
-            @setEvalBranchQuota(di.quota);
-            const T = Emitted(Env, In);
-            // The item as `source_of` takes it: a pipe written for
-            // `[]const u8` then emits the same type whichever kind of
-            // slice it is fed.
-            return sources.Tagged(di.Param("each", source_of, 1, 0) orelse In, T);
-        }
+        pub const zrx_operator = @tagName(kind);
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
             @setEvalBranchQuota(di.quota);
-            const S = Source(Env, In);
-            const T = Emitted(Env, In);
-            const Pair = Out(Env, In);
-            const Chain = Sub.Stage(Env, S.Item);
-            // As for a program without a task boundary: a producer that asks
-            // for `Stop` learns about completion through its pushes.
-            const wants_stop = completion.sourceWantsStop(S);
+            const R = di.Bound(zrx_operator, make, Env, &.{In}).Return;
+            const Made = di.Payload(R);
+            if (kind == .each and !program.isSource(Made))
+                @compileError("each: `source_of` must return a source such as fileBytes(...), got `" ++ @typeName(R) ++ "`");
+            const Local = if (kind == .using) resources.Inner(Env, Made) else Env;
+            const Item = if (kind == .each) Made.Item else In;
+            const Chain = Sub.Stage(Local, Item);
+            const T = Chain.Output;
+            if (kind == .each and T == End)
+                @compileError("each: the sub-pipe ends with a terminal operator, so it emits nothing to pair with the item; remove it and end the pipe after each(...)");
+            if (Chain.has_boundary)
+                @compileError(zrx_operator ++ ": the sub-pipe contains a task boundary, but it lives for one item; keep it synchronous and put task boundaries outside " ++ zrx_operator ++ "(...)");
+
             return struct {
+                pub const Output = if (kind == .each) sources.Tagged(di.signature(zrx_operator, make, 1).data[0] orelse In, T) else T;
+
                 op: *const Op,
-                /// Kept to construct the sub-pipe's stages for every item.
                 env: Env,
 
-                const Self = @This();
+                pub fn init(self: *@This(), op: *const Op, env: Env) void {
+                    self.* = .{ .op = op, .env = env };
+                }
 
-                /// The `down` of the sub-pipe: pairs what it emits with the
-                /// item and notes when the pipe after `each` is done. Only
-                /// that ends `each`; a sub-pipe that is done ends its item.
-                fn Paired(comptime Down: type) type {
+                pub fn push(self: *@This(), item: In, down: anytype) !Flow {
+                    const made = try lift(di.invoke(make, self.env, .{item}));
+                    var done = false;
+                    const body: Body(@TypeOf(down)) = .{ .pipe = &self.op.pipe, .item = item, .down = down, .done = &done };
+                    if (kind == .using) {
+                        try resources.run(made, self.env, .rescued, body);
+                    } else {
+                        try body.run(self.env, made);
+                    }
+                    return if (done) .done else .more;
+                }
+
+                fn Body(comptime Down: type) type {
                     return struct {
+                        pipe: *const Sub,
+                        item: In,
                         down: Down,
-                        of: @FieldType(Pair, "source"),
                         done: *bool,
 
-                        pub fn push(tail: @This(), value: T) !Flow {
-                            if (try tail.down.push(Pair{ .source = tail.of, .item = value }) == .done) {
-                                tail.done.* = true;
+                        const Self = @This();
+
+                        pub fn call(self: Self, env: Local, comptime _: bool) !void {
+                            return self.run(env, sources.fromValue(self.item));
+                        }
+
+                        fn run(self: Self, env: Local, source: anytype) !void {
+                            return Chain.drive(self.pipe, env, &source, if (T == End) Closed{} else self);
+                        }
+
+                        pub fn push(self: Self, value: T) !Flow {
+                            const output: Output = if (kind == .each) .{ .source = self.item, .item = value } else value;
+                            if (try self.down.push(output) == .done) {
+                                self.done.* = true;
                                 return .done;
                             }
                             return .more;
                         }
                     };
-                }
-
-                /// The `down` the item's source pushes into.
-                fn Feed(comptime Tail: type) type {
-                    return struct {
-                        chain: *Chain,
-                        tail: Tail,
-
-                        pub fn push(feed: @This(), item: S.Item) !Flow {
-                            return feed.chain.push(item, feed.tail);
-                        }
-                    };
-                }
-
-                pub fn init(self: *Self, op: *const Op, env: Env) void {
-                    self.* = .{ .op = op, .env = env };
-                }
-
-                pub fn push(self: *Self, item: In, down: anytype) !Flow {
-                    const source: S = try lift(di.invoke(source_of, self.env, .{item}));
-                    var done = false;
-                    const tail: Paired(@TypeOf(down)) = .{ .down = down, .of = item, .done = &done };
-                    var chain: Chain = undefined;
-                    chain.init(&self.op.pipe, self.env);
-                    const source_env = if (wants_stop) di.extend(self.env, completion.Stop{}) else self.env;
-                    try source.run(source_env, Feed(@TypeOf(tail)){ .chain = &chain, .tail = tail });
-                    try chain.finish(tail);
-                    return if (done) .done else .more;
                 }
             };
         }
@@ -184,20 +163,19 @@ fn Seal(comptime Down: type, comptime T: type) type {
         /// What a push into `Down` can fail with.
         const Outside = @typeInfo(@TypeOf(@as(Down, undefined).push(@as(T, undefined)))).error_union.error_set;
 
-        const Tail = struct {
-            seal: *Sealed,
+        pub fn push(self: *Sealed, value: T) error{}!Flow {
+            if (self.failed != null) return .done;
+            return self.down.push(value) catch |err| {
+                self.failed = err;
+                return .done;
+            };
+        }
 
-            pub fn push(end: Tail, value: T) error{}!Flow {
-                if (end.seal.failed != null) return .done;
-                return end.seal.down.push(value) catch |err| {
-                    end.seal.failed = err;
-                    return .done;
-                };
-            }
-        };
-
-        fn tail(seal: *Sealed) Tail {
-            return .{ .seal = seal };
+        /// A downstream failure takes priority even if the sub-pipe
+        /// failed after receiving .done. Only the latter can be handled.
+        fn check(self: *Sealed, result: anytype) !di.Payload(@TypeOf(result)) {
+            if (self.failed) |err| return err;
+            return result;
         }
     };
 }
@@ -251,8 +229,7 @@ fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
         path: Path,
 
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = "attempt";
+        pub const zrx_operator = "attempt";
 
         /// A `down` that takes what `sub` emits and cannot fail.
         fn Taking(comptime T: type) type {
@@ -263,19 +240,10 @@ fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
             };
         }
 
-        fn Emitted(comptime Env: type, comptime In: type) type {
-            const T = Sub.Out(Env, In);
-            if (T == End) @compileError("attempt: the sub-pipe ends with a terminal operator, so it emits nothing an error path could take the place of; remove it and end the pipe after attempt(...)");
-            if (Sub.Stage(Env, In).has_boundary)
-                @compileError("attempt: the sub-pipe contains a task boundary, and a failure beyond it is not the item's; put the boundary outside attempt(...)");
-            return T;
-        }
-
         /// The errors `sub` itself can fail an item with: those of a push
         /// into it when the pipe after it cannot fail.
-        fn Failure(comptime Env: type, comptime In: type) type {
-            const Chain = Sub.Stage(Env, In);
-            const Pushed = @TypeOf(@as(*Chain, undefined).push(@as(In, undefined), Taking(Emitted(Env, In)){}));
+        fn checkFailure(comptime Chain: type, comptime In: type) void {
+            const Pushed = @TypeOf(@as(*Chain, undefined).push(@as(In, undefined), Taking(Chain.Output){}));
             const Own = @typeInfo(Pushed).error_union.error_set;
             if (@typeInfo(Own).error_set.error_names) |names| {
                 if (names.len == 0) @compileError("attempt: the sub-pipe cannot fail; there is nothing to fall back from");
@@ -283,7 +251,6 @@ fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
                     "attempt: the sub-pipe cannot fail with an error in `" ++ @typeName(E) ++ "`, so the error path would never be taken; it can fail with `" ++ errorNames(Own) ++ "`",
                 );
             }
-            return Own;
         }
 
         /// `Own` as one would write it: an inferred error set has no such name.
@@ -294,11 +261,16 @@ fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
             return text ++ "}";
         }
 
-        pub fn Out(comptime Env: type, comptime In: type) type {
+        pub fn Stage(comptime Env: type, comptime In: type) type {
             @setEvalBranchQuota(di.quota);
-            const T = Emitted(Env, In);
-            _ = Failure(Env, In);
-            const R = Path.Out(Env, Failed(E, In));
+            const Chain = Sub.Stage(Env, In);
+            const T = Chain.Output;
+            if (T == End) @compileError("attempt: the sub-pipe ends with a terminal operator, so it emits nothing an error path could take the place of; remove it and end the pipe after attempt(...)");
+            if (Chain.has_boundary)
+                @compileError("attempt: the sub-pipe contains a task boundary, and a failure beyond it is not the item's; put the boundary outside attempt(...)");
+            checkFailure(Chain, In);
+            const Fallback = Path.Stage(Env, Failed(E, In));
+            const R = Fallback.Output;
             if (R == End) @compileError(
                 "attempt: the error path ends with a terminal operator, but the item is kept: the path must emit `" ++ @typeName(T) ++
                     "` like the sub-pipe; to take a failed item out of the pipe, use recover(...)",
@@ -306,17 +278,11 @@ fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
             if (R != T) @compileError(
                 "attempt: the error path must emit `" ++ @typeName(T) ++ "` like the sub-pipe, got `" ++ @typeName(R) ++ "`",
             );
-            if (Path.Stage(Env, Failed(E, In)).has_boundary)
+            if (Fallback.has_boundary)
                 @compileError("attempt: the error path contains a task boundary, and a failure taken beyond it is no longer the item's; keep the path synchronous");
-            return T;
-        }
-
-        pub fn Stage(comptime Env: type, comptime In: type) type {
-            @setEvalBranchQuota(di.quota);
-            const T = Out(Env, In);
-            const Chain = Sub.Stage(Env, In);
-            const Fallback = Path.Stage(Env, Failed(E, In));
             return struct {
+                pub const Output = T;
+
                 chain: Chain,
                 fallback: Fallback,
 
@@ -329,45 +295,18 @@ fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
 
                 pub fn push(self: *Self, item: In, down: anytype) !Flow {
                     var seal: Seal(@TypeOf(down), T) = .{ .down = down };
-                    const done = if (self.chain.push(item, seal.tail())) |flow| flow == .done else |err| failed: {
-                        // The run has failed already, whatever the sub-pipe
-                        // made of being told to stop.
-                        if (seal.failed != null) break :failed true;
-                        switch (failure.take(E, .passes, err)) {
-                            .left => |rest| return rest,
-                            .taken => |taken| return self.fallBack(.{ .err = taken, .item = item }, down),
-                        }
-                    };
+                    const result = self.chain.push(item, &seal);
                     if (seal.failed) |err| return err;
-                    return if (done) .done else .more;
+                    return result catch |err| switch (failure.take(E, .passes, err)) {
+                        .left => |rest| return rest,
+                        .taken => |taken| seal.check(self.fallback.push(.{ .err = taken, .item = item }, &seal)),
+                    };
                 }
 
-                /// The failure goes down the error path, which is sealed
-                /// from the pipe after the attempt as the sub-pipe is.
-                fn fallBack(self: *Self, failed: Failed(E, In), down: anytype) !Flow {
-                    var seal: Seal(@TypeOf(down), T) = .{ .down = down };
-                    const done = if (self.fallback.push(failed, seal.tail())) |flow| flow == .done else |err| own: {
-                        if (seal.failed != null) break :own true;
-                        return err;
-                    };
-                    if (seal.failed) |err| return err;
-                    return if (done) .done else .more;
-                }
-
-                /// The end of the stream is not an item: no failure is taken
-                /// here. What the two sub-pipes still emit is sealed too.
                 pub fn finish(self: *Self, down: anytype) !void {
-                    try ended(&self.chain, down);
-                    return ended(&self.fallback, down);
-                }
-
-                fn ended(chain: anytype, down: anytype) !void {
                     var seal: Seal(@TypeOf(down), T) = .{ .down = down };
-                    chain.finish(seal.tail()) catch |err| {
-                        if (seal.failed) |outside| return outside;
-                        return err;
-                    };
-                    if (seal.failed) |outside| return outside;
+                    try seal.check(self.chain.finish(&seal));
+                    return seal.check(self.fallback.finish(&seal));
                 }
             };
         }
@@ -409,26 +348,21 @@ fn Recover(comptime E: type, comptime P: type) type {
         path: P,
 
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = "recover";
+        pub const zrx_operator = "recover";
 
-        pub fn Out(comptime Env: type, comptime In: type) type {
+        pub fn Stage(comptime Env: type, comptime In: type) type {
             @setEvalBranchQuota(di.quota);
-            const T = P.Out(Env, Failed(E, In));
+            const Chain = P.Stage(Env, Failed(E, In));
+            const T = Chain.Output;
             if (T != End) @compileError(
                 "recover: the error path still emits `" ++ @typeName(T) ++
                     "`, but a failed item has left the pipe; end the path with forEach(...), drain() or another terminal operator",
             );
-            if (P.Stage(Env, Failed(E, In)).has_boundary)
+            if (Chain.has_boundary)
                 @compileError("recover: the error path contains a task boundary, and a failure taken beyond it is no longer the item's; keep the path synchronous");
-            return In;
-        }
-
-        pub fn Stage(comptime Env: type, comptime In: type) type {
-            @setEvalBranchQuota(di.quota);
-            _ = Out(Env, In);
-            const Chain = P.Stage(Env, Failed(E, In));
             return struct {
+                pub const Output = In;
+
                 chain: Chain,
 
                 const Self = @This();

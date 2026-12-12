@@ -114,10 +114,10 @@ comptime size in the binding's `bind`, alive for as long as the run. The
 binding does not flush: `print` and `write` flush what they wrote, as with
 the core's `stdout`.
 
-**A role is the interface or a struct with that one field.** The check is
-the one `fileReader` and `fileWriter` make, written again here because
-theirs is private to `src/io.zig`. A reader role given to `stdout` is the
-mistake it is there for.
+**A role is the interface pointer or a struct with that one field.**
+`Stream` selects [`ReaderRole` or `WriterRole`](../src/io.zig) for the
+standard stream. Files and compression use the same checks and constructors.
+Giving a reader role to `stdout` fails where the binding is written.
 
 ## The exit status
 

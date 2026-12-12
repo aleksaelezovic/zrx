@@ -218,16 +218,13 @@ pub fn handoff(comptime capacity: usize) Handoff(capacity) {
 fn Handoff(comptime capacity: usize) type {
     return struct {
         const Op = @This();
-        pub const zrx_operator = {};
-        pub const name = "handoff";
-
-        pub fn Out(comptime _: type, comptime In: type) type {
-            return In;
-        }
+        pub const zrx_operator = "handoff";
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
             const gated = zrx.di.has(Env, *RetireGate);
             return struct {
+                pub const Output = In;
+
                 io: std.Io,
                 buffer: [capacity]In,
                 channel: std.Io.Queue(In),

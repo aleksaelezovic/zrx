@@ -13,12 +13,8 @@ fn id(comptime graph: anytype, comptime name: []const u8, comptime occurrence: u
 
 test "an analyzer counts incoming paths before bindings or stage specialization" {
     const Unbound = struct {
-        pub const name = "custom";
-        pub const zrx_operator = {};
+        pub const zrx_operator = "custom";
         pub const zrx_inspection = 42;
-        pub fn Out(_: type, _: type) type {
-            @compileError("inspect called Out");
-        }
         pub fn Stage(_: type, _: type) type {
             @compileError("inspect called Stage");
         }
@@ -48,6 +44,21 @@ test "a merged source and a worker body appear once" {
     const graph = z.inspect(app);
     try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, graph.nodes[comptime id(graph, "merge", 0)].parents);
     try std.testing.expectEqualSlices(usize, &.{comptime id(graph, "worker", 0)}, graph.nodes[comptime id(graph, "take", 0)].parents);
+}
+
+test "using keeps the input while each creates a source and tags its output" {
+    const app = z.program(z.fromValue(@as(u32, 2)), .{
+        z.using(z.constant(.{}), .{z.take(1)}),
+        z.each(z.fromValue, .{z.skip(0)}),
+        z.drain(),
+    });
+    const graph = z.inspect(app);
+    const names = .{ "using", "take", "each", "source per item", "skip", "tag with outer item", "drain" };
+    try std.testing.expectEqual(names.len + 1, graph.nodes.len);
+    inline for (names, 0..) |name, i| {
+        try std.testing.expectEqualStrings(name, graph.nodes[i + 1].name);
+        try std.testing.expectEqualSlices(usize, &.{i}, graph.nodes[i + 1].parents);
+    }
 }
 
 test "a request gets its own nested pipe without a listener or an Io" {
@@ -86,19 +97,16 @@ test "an attempt joins both paths while a recover ends its error path" {
 const math = z.ext.math;
 
 const DeductFee = struct {
-    pub const name = "deductFee";
-    pub const zrx_operator = {};
+    pub const zrx_operator = "deductFee";
     pub const zrx_meta = .{
         .zrx = .{ .handler = math.sub(250) },
         .billing = .{ .unit = "cents" },
     };
 
-    pub fn Out(_: type, In: type) type {
-        return In;
-    }
-
     pub fn Stage(_: type, In: type) type {
         return struct {
+            pub const Output = In;
+
             pub fn push(_: *@This(), item: In, down: anytype) !z.Flow {
                 return down.push(zrx_meta.zrx.handler.call(.{}, .{item}));
             }

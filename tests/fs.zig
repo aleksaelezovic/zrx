@@ -1027,3 +1027,33 @@ test "the guide's example lists the files under a directory" {
     }
     try std.testing.expectEqual(5, lines);
 }
+
+test "using opens a different reader per path and reads each file before release" {
+    const File = struct {
+        const Reader = *Io.Reader;
+        const Binding = @TypeOf(fs.fileReader(Reader, "", 256));
+
+        fn input(path: []const u8) struct { Binding } {
+            return .{fs.fileReader(Reader, path, 256)};
+        }
+
+        fn firstByte(reader: Reader, _: []const u8) !u8 {
+            return reader.takeByte();
+        }
+    };
+
+    var tree = Tree.init();
+    defer tree.deinit();
+    try tree.tmp.dir.writeFile(io, .{ .sub_path = "a", .data = "apple" });
+    try tree.tmp.dir.writeFile(io, .{ .sub_path = "b", .data = "berry" });
+    const a = tree.with(sep ++ "a");
+    const b = tree.with(sep ++ "b");
+    const paths = [_][]const u8{ &a, &b, &a };
+    var seen: support.Recorder(u8) = .{};
+    const work = program(fromSlice(&paths), .{
+        zrx.using(File.input, .{map(File.firstByte)}),
+        forEach(support.record(u8)),
+    });
+    try support.run(work, .{ io, &seen });
+    try seen.expect("aba");
+}
