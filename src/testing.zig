@@ -2,6 +2,8 @@
 //! `root.zig` refers to this file lazily, so the core compiles without one.
 const std = @import("std");
 const Io = std.Io;
+pub const every = @import("testing_inputs.zig").every;
+pub const fuzz = @import("testing_inputs.zig").fuzz;
 
 /// A `std.Io` whose `.awake` clock stands still until the test moves it.
 /// `batchWithin` and `debounce` take time from the program's `Io`, so a

@@ -2,6 +2,10 @@
 //! what to do instead. Each entry names a file in `compile_fail/` and the
 //! compile error it must produce (the build matches it as the end of a line).
 pub const cases = .{
+    .{ "every_type", "testing.every cannot enumerate []const u8, use integers, bool, exhaustive enums, tagged unions, arrays or records" },
+    .{ "every_empty", "testing.every needs a nonempty domain" },
+    .{ "every_large", "testing.every domain exceeds usize, use a smaller type or testing.fuzz" },
+    .{ "fuzz_unbound", "asks for dependency `*testing.Smith`, which is not provided here; provided: (nothing). Pass it to `run(.{ ... })` or bind it with `program(...).provide(.{ ... })`." },
     .{ "resource_skips", "encountered @panic at comptime: zrx: a resource succeeded without calling rest.call" },
     .{ "resource_twice", "encountered @panic at comptime: zrx: a resource called rest.call more than once" },
     .{ "handler_bit_offset", "expected type '*align(1:3:2) const u3', found '*align(1:2:2) u3'" },

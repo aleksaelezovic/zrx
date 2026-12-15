@@ -5,6 +5,7 @@
 - [Programs and systems](#programs-and-systems)
 - [Inspecting a program](#inspecting-a-program)
 - [Layout and flow counts](#layout-and-flow-counts)
+- [Exhaustive testing and fuzzing](#exhaustive-testing-and-fuzzing)
 - [Sources](#sources)
 - [Operators](#operators)
 - [Handler combinators](#handler-combinators)
@@ -346,6 +347,57 @@ for (Report.indices("map")) |i| {
 
 See the [design record](spec-perf.md) for the metadata contracts,
 the JSON fields and measurement limits.
+
+## Exhaustive testing and fuzzing
+
+Use `zrx.testing.every(T)` and `zrx.testing.fuzz(T)` as sources for
+the same ordinary test pipe. The [property tests](../tests/properties.zig)
+use a single inventory law for both. With the usual aliases and a
+`fn checkTransition(input: Input) !void` handler, the tests look like this.
+
+```zig
+const every = zrx.testing.every;
+const fuzz = zrx.testing.fuzz;
+
+test "every transition" {
+    try support.run(program(every(Input), .{forEach(checkTransition)}), .{});
+}
+
+test "generated transitions" {
+    try std.testing.fuzz({}, struct {
+        fn check(_: void, smith: *std.testing.Smith) !void {
+            try support.run(program(fuzz(Input), .{forEach(checkTransition)}), .{smith});
+        }
+    }.check, .{});
+}
+```
+
+Here [`support.run`](../tests/support.zig) is the repository test helper
+that returns failures to the test. Application code can use its ordinary
+`run` and `rescue` bindings. A composite handler can publish a reusable
+law under a domain namespace such as `Inventory.zrx_meta.inventory.law`.
+Select the law explicitly. It grants no graph rule.
+
+`every(T)` enumerates one value at a time. It accepts integers, booleans,
+exhaustive enums, tagged unions, fixed arrays and records of supported
+types. The number of cases must be positive and fit in `usize`. Counts
+grow quickly. Exhaustive coverage requires the consumer to process the
+entire stream without errors or early stop. All items share a run. Use
+`each`, `using` or a fresh program inside the test handler when state must
+start over for each case.
+
+`fuzz(T)` reads one `smith.value(T)` from the supplied
+`*std.testing.Smith`. Use a type supported by Zig's generator. Run a
+fresh program inside each `std.testing.fuzz` callback. For variable-length
+input, draw into a fixed buffer with `smith.slice` and pass the populated
+slice to a reference check.
+
+Run `zig build test-properties` for ordinary checks and
+`zig build test-properties --fuzz=10000` for a bounded fuzz run.
+The tests check all 512 inventory transitions and every binary input
+through length five with every `u3` limit for `batch(3)`, `flatten()`
+and `take(n)`. The fuzz runs sample additional inputs. Neither result
+implies correctness for longer streams.
 
 ## Sources
 
