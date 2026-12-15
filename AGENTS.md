@@ -713,6 +713,27 @@ to this file; edit `AGENTS.md`, not copies.
   [performance in the backlog](docs/BACKLOG.md#performance) for what is
   left out.
 
+- **Compile-time proofs** live in `src/ext/proof.zig` and
+  `src/ext/proof/ranges.zig`. Read [the design record](docs/spec-proof.md)
+  before changing this contract. The core knows only the inspection walk
+  and its optional validator. Keep integer rules and diagnostics in the
+  extension. Run validation at the public execution boundary, even if a
+  resource never calls its continuation. Use the same binding plan and
+  pipeline specialization as execution.
+  - `inspect` and `proof.report` must work before stage specialization.
+    `proof.reportWith` checks against the types of the supplied bindings.
+    An unknown explicit claim must fail compilation at `run`.
+  - An emission rule covers every output from `push` and `finish`. Only
+    owner-checked library metadata establishes one. Publish the ordinary
+    handler through `zrx_meta` and keep annotations in the private record.
+  - Use the existing `subpipes.get` and stage `chains` for nested pipes.
+    Register the same children in `paths`, in the same order. Built-ins
+    construct registered children with `metadata.stage` and expose
+    `metadata.Standalone` for direct stage access. Extend the path
+    coverage test in `tests/proof.zig` for each new owner.
+  - Pin behavior and diagnostics in `tests/proof.zig` and the compile-error
+    suite. Compare generated code with the existing `same_proof` fixture.
+
 ## Zero overhead
 
 - Claim only what is checked. `zig build zero-overhead` compares optimized LLVM

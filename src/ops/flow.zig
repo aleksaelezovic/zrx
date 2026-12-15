@@ -1,4 +1,5 @@
 //! Flow operators: where a pipe crosses a task boundary or splits.
+const metadata = @import("../inspection/metadata.zig");
 const std = @import("std");
 const Io = std.Io;
 const di = @import("../di.zig");
@@ -57,6 +58,7 @@ fn Queue(comptime capacity: usize, comptime Buffer: type) type {
             },
         } };
 
+        pub const zrx_inspection = metadata.forwarding(@This());
         slots: Buffer,
 
         const Op = @This();
@@ -249,7 +251,7 @@ fn Dispatch(comptime kind: enum { branch, route }, comptime Cs: type) type {
             return result;
         }
 
-        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = inspectPaths });
+        pub const zrx_inspection = metadata.declare(@This(), .{ .emission = .dispatch, .stage = inspectedStage, .paths = inspectPaths });
 
         fn inspectPaths(g: anytype, start: usize, continues: bool) usize {
             var ends: [n]usize = undefined;
@@ -277,14 +279,16 @@ fn Dispatch(comptime kind: enum { branch, route }, comptime Cs: type) type {
             return if (T == End) "terminates" else "emits `" ++ @typeName(T) ++ "`";
         }
 
-        pub fn Stage(comptime Env: type, comptime In: type) type {
+        pub const Stage = metadata.Standalone(@This()).Stage;
+
+        fn inspectedStage(comptime Env: type, comptime In: type) type {
             @setEvalBranchQuota(di.quota);
             var paths: [n]type = undefined;
             var predicates: [n]type = undefined;
             for (cases, 0..) |C, i| {
                 predicates[i] = if (C.is_otherwise) void else di.Bound("when", C.predicate, Env, &.{In});
                 const found = if (C.is_otherwise) null else transform.Finds("when", predicates[i].Return);
-                paths[i] = C.Sub.Stage(Env, if (found) |T| Found(T, In) else In);
+                paths[i] = metadata.stage(C.Sub, Env, if (found) |T| Found(T, In) else In);
                 const T = paths[i].Output;
                 if (kind == .branch and T != End) @compileError(std.fmt.comptimePrint(
                     "branch: sub-pipe {d} still emits `{s}`; every branch must end with a terminal operator such as forEach(...) or drain()",

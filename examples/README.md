@@ -11,6 +11,7 @@ Run all examples in this section from the repository root with
 [Dependencies](dependencies/main.zig) ·
 [Errors](errors/main.zig) ·
 [Routing](routing/main.zig) ·
+[Compile-time proofs](proof/main.zig) ·
 [Backpressure](backpressure/main.zig) ·
 [System](system/main.zig) ·
 [Copy lines](copy_lines/main.zig)

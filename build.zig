@@ -9,7 +9,7 @@ comptime {
 }
 
 /// Behavior suites in `tests/`, each importing only the public `zrx` module.
-const suites = .{ "perf", "inspection", "di", "failure", "operators", "handlers", "nested", "flow", "timing", "programs", "io", "json", "pattern", "extending", "http", "compress", "process", "math", "text", "time", "collections", "bytes", "fs" };
+const suites = .{ "perf", "inspection", "proof", "properties", "di", "failure", "operators", "handlers", "nested", "flow", "timing", "programs", "io", "json", "pattern", "extending", "http", "compress", "process", "math", "text", "time", "collections", "bytes", "fs" };
 
 /// Runnable examples and the exact output they must produce.
 const examples = .{
@@ -30,6 +30,7 @@ const examples = .{
         ,
         .stderr = "",
     },
+    .{ .name = "proof", .stdout = "10 cents\n99 cents\n80 cents\n100 cents\n", .stderr = "" },
     .{ .name = "routing", .stdout = "order 1: 4000\norder 2: 25000\norder 3: 4000\nrevenue: 24750\n", .stderr = "" },
     .{ .name = "errors", .stdout = "42\n8\n", .stderr = "rejected \"\": Empty\nrejected \"four\": NotANumber\n" },
     .{ .name = "backpressure", .stdout = "archived sum: 465\n", .stderr = "batch sum: 55\nbatch sum: 155\nbatch sum: 255\n" },

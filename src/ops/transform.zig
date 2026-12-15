@@ -1,4 +1,5 @@
 //! Per-item operators: each one is a small state plus a `push`.
+const metadata = @import("../inspection/metadata.zig");
 const std = @import("std");
 const di = @import("../di.zig");
 const sources = @import("../sources.zig");
@@ -33,10 +34,24 @@ pub fn Apply(comptime kind: enum { map, tap, filter, takeWhile, forEach, drain }
     return struct {
         const Op = @This();
         pub const zrx_operator = @tagName(kind);
-        pub const zrx_meta = if (kind == .drain) .{} else .{ .zrx = .{ .handler = handler } };
+        pub const zrx_inspection = metadata.declare(Op, .{
+            .emission = switch (kind) {
+                .filter, .takeWhile => .filtered,
+                .map => .mapped,
+                .tap => .unchanged,
+                .drain, .forEach => .terminal,
+            },
+            .stage = inspectedStage,
+            .declared_handler = handler,
+            .validator = @as(?type, if (kind == .map) metadata.annotation(handler) else null),
+        });
+        pub const zrx_meta = if (kind == .drain) .{} else .{ .zrx = .{ .handler = if (kind == .map) metadata.lowered(handler) else handler } };
 
-        pub fn Stage(comptime Env: type, comptime In: type) type {
-            const Call = di.Bound(zrx_operator, handler, Env, &.{In});
+        pub const Stage = metadata.Standalone(@This()).Stage;
+
+        fn inspectedStage(comptime Env: type, comptime In: type) type {
+            const run = if (kind == .map) metadata.lowered(handler) else handler;
+            const Call = di.Bound(zrx_operator, run, Env, &.{In});
             const R = Call.Return;
             switch (kind) {
                 .map => if (di.Payload(R) == void) @compileError("map: handler returns no value; use tap(...) for an effect that keeps the item, or forEach(...) to end the pipe"),
@@ -153,6 +168,7 @@ fn keeps(comptime A: type, comptime seed: comptime_float) bool {
 pub fn Initial(comptime spec: anytype) type {
     const typed = @TypeOf(spec) == type;
     return struct {
+        const Declared: ?type = if (typed) spec else null;
         value: if (typed) spec else void,
 
         pub fn init(seed: anytype) @This() {
@@ -176,6 +192,7 @@ pub fn Initial(comptime spec: anytype) type {
 fn Accumulate(comptime kind: enum { scan, fold }, comptime Seed: type, comptime reducer: anytype) type {
     return struct {
         pub const zrx_meta = .{ .zrx = .{ .handler = reducer } };
+        pub const zrx_inspection = metadata.declare(@This(), .{ .result = Seed.Declared });
 
         seed: Seed,
 
@@ -221,6 +238,7 @@ pub fn skip(count: usize) Prefix(.skip) {
 fn Prefix(comptime kind: enum { take, skip }) type {
     return struct {
         count: usize,
+        pub const zrx_inspection = metadata.forwarding(@This());
 
         const Op = @This();
         pub const zrx_operator = @tagName(kind);
@@ -265,6 +283,7 @@ pub fn flatten() Flatten {
 
 const Flatten = struct {
     pub const zrx_operator = "flatten";
+    pub const zrx_inspection = metadata.declare(@This(), .{ .emission = .elements });
 
     pub fn Stage(comptime _: type, comptime In: type) type {
         return struct {
@@ -326,6 +345,7 @@ pub fn batch(comptime size: usize) Batching(size) {
 fn Batching(comptime size: usize) type {
     return struct {
         pub const zrx_operator = "batch";
+        pub const zrx_inspection = metadata.declare(@This(), .{ .emission = .grouped });
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
             return struct {

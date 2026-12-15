@@ -5,6 +5,8 @@
 - [Programs and systems](#programs-and-systems)
 - [Inspecting a program](#inspecting-a-program)
 - [Layout and flow counts](#layout-and-flow-counts)
+- [Compile-time proofs](#compile-time-proofs)
+- [Exhaustive testing and fuzzing](#exhaustive-testing-and-fuzzing)
 - [Sources](#sources)
 - [Operators](#operators)
 - [Handler combinators](#handler-combinators)
@@ -208,6 +210,13 @@ the program can implement them by narrowing the input slice.
 The graph describes declared possibilities. Predicates, error handling and
 runtime inputs determine which paths an item actually takes.
 
+A source node exposes its output type in `item` when known. An operator
+node's `emission` describes the relationship of every emitted value to
+its input, including values pushed by `finish`. The same classification
+is available as `zrx.meta.emission(Op)`. Only a declaration owned by
+the operator can establish it. Neither order nor count follows from
+this field. Sub-pipes describe their own emissions through graph paths.
+
 ### Publishing operator metadata
 
 A custom operator can expose the handler it calls in a public `zrx_meta`
@@ -248,6 +257,9 @@ Other optional fields used by built-ins are `boundary` (a task boundary),
 `concurrent.workers`, `queue.capacity`, `queue.storage`,
 `format` (a text sink's format), `steps` (a composition's handlers),
 `field` (a projected field), and `comparison` with its `operand`.
+Logical combinators expose `junction` and `predicates`. A `require` publishes
+`predicate` and `failure`. The math namespace includes `clamp.lo`,
+`clamp.hi` and `power` with its operand and checked flag.
 Extension-owned fields are ordinary Zig fields, accessible directly, for
 example `DeductFee.zrx_meta.billing.unit`. These declarations describe
 compile-time facts and can be read before supplying run bindings.
@@ -336,6 +348,202 @@ for (Report.indices("map")) |i| {
 
 See the [design record](spec-perf.md) for the metadata contracts,
 the JSON fields and measurement limits.
+
+## Compile-time proofs
+
+Use `zrx.ext.proof` to require a property at the exact point where it
+matters. The [pricing example](../examples/proof/main.zig) drops prices
+below 10 cents and gives a 20-cent discount on prices of 100 cents or more.
+
+```zig
+const proof = zrx.ext.proof;
+const sub = zrx.ext.math.sub;
+
+const app = program(fromSlice(&prices), .{
+    route(.{
+        when(ge(100), .{map(proof.fits(sub(20)))}),
+        otherwise(.{filter(ge(10))}),
+    }),
+    proof.assert(ge(10)),
+    print(Stdout, "{d} cents\n"),
+});
+```
+
+For `u32` prices, subtracting 20 in the first arm gives 80 through
+4,294,967,275. The other arm gives 10 through 99. The interval after
+the join therefore starts at 10. This reasoning covers the declared
+type independently of the sample prices and stream length.
+
+Compiling `app.run(deps)` or a containing `system.run(deps)` enforces
+every explicit claim, including claims inside sub-pipes. No extra call
+or binding is needed. An unknown result fails the build too. An assertion
+never starts calling a predicate at runtime. Lower the second threshold to 5
+and the diagnostic includes
+
+```text
+assert #7 expects >= 10 at filter #5 in otherwise 1, known range 5..4294967275
+```
+
+Choose the behavior you need at each position.
+
+| Form | What happens |
+|---|---|
+| `filter(ge(10))` | Drops smaller items at runtime. |
+| `map(require(ge(10), error.Invalid))` | Returns an item error for a smaller value. |
+| `proof.assert(ge(10))` | Requires compile-time evidence for every arriving item. |
+| `map(proof.fits(sub(20)))` | Requires that the integer subtraction fits here, then runs the ordinary handler. |
+| `map(math.checked.sub(20))` | Reports overflow at runtime through its usual error union. |
+
+An existing runtime guard can be the evidence. For example, this
+[pipe](../tests/proof.zig) checks external data once and uses the
+resulting bound twice.
+
+```zig
+const discount = pipe(.{
+    map(require(ge(30), error.InvalidPrice)),
+    map(proof.fits(sub(20))),
+    proof.assert(ge(10)),
+});
+```
+
+An assertion establishes no new fact by itself. A derived bound says
+nothing about how many items arrive, termination, effects, or the absence
+of other errors. Use `proof.fits` on each intermediate operation you want to
+check, including steps of a composed map. For example,
+`map(compose(.{ field(.cents), proof.fits(sub(250)) }))` needs evidence on
+`.cents`. A bound on `.id` cannot satisfy it.
+
+### Restoring a bound
+
+A custom operator can emit different values, even during `finish`. If
+its output is `u32`, the checker can start again at `0..4294967295`.
+A new guard then establishes the evidence that the next step needs.
+
+```zig
+const guarded = pipe(.{
+    custom,
+    filter(ge(10)),
+    proof.assert(ge(10)),
+    map(proof.fits(sub(10))),
+});
+```
+
+The same pattern works after `scan` and `fold`. Use
+`map(require(ge(10), error.Low))` when a small value should fail
+instead of being dropped. These guards change runtime behavior.
+Choose one only if it expresses the intended handling of invalid data.
+
+### Inspecting findings
+
+Both reports accept a program or system, including one with unmet claims.
+
+- `proof.report(app)` gives a preview before supplying bindings. It reads
+  declarations only. A custom operator's output type may still be unknown.
+- `proof.reportWith(app, deps)` uses the binding types and specialized
+  stages that `app.run(deps)` would use. Supply valid bindings, including
+  dependencies of sinks. No resources are acquired and no items are sent.
+  Ordinary type or binding errors can still prevent specialization.
+
+```zig
+const findings = proof.reportWith(app, deps);
+for (findings) |f| {
+    std.debug.print("{s} {s}\n", .{ @tagName(f.status), f.message });
+}
+```
+
+`program` is the path of member indices in a system, such as `&.{ 1, 0 }`
+for the first program of the second member. Its diagnostics start with
+`program[1][0]`. It is empty for a standalone
+program. Reports cover zrx programs. Other runnable implementations are
+opaque. Each finding names a local graph `node`, an optional composition
+`step` and the relevant `arm`. Indices start at zero. `cause` and
+`cause_step` locate the evidence. `kind` is `.assertion`, `.arithmetic`
+or `.unsupported`.
+
+| Status | Evidence |
+|---|---|
+| `.proven` | The available facts establish the claim. |
+| `.unproven` | A known range is too wide. It may include unreachable values, so the result alone supplies no counterexample. |
+| `.unknown` | The checker lacks a type, a rule or evidence about an opaque operation. |
+
+At `run`, only a `required` finding with status `.unproven` or `.unknown`
+blocks compilation. Plain and checked arithmetic without `proof.fits`
+is advisory. The [design record](spec-proof.md) explains the trust
+boundary and how the planner supplies evidence.
+
+### What the checker follows
+
+- Integer comparisons `eq`, `ne`, `lt`, `le`, `gt`, `ge`, their logical
+  combinations with `not`, `all`, `any`, and direct field projections.
+  A route's first matching arm receives the facts of its guard and
+  earlier misses. A join keeps an interval covering every emitting arm.
+- `filter`, `takeWhile` and boolean `require` can narrow the range.
+  A finding predicate can change the item type. A `tap`, `queue`,
+  `skip`, `take`, `takeLast`, `distinct`, `sorted`, `top`, `time.throttle`, `debounce`
+  or the normal path of `recover` preserves the value. `batch` and
+  `batchWithin` group element facts. `flatten` restores them.
+- `math.add`, `sub`, `mul`, `div`, `mod`, `neg`, `abs`, `pow` and `clamp`
+  over integers with integer operands, including available checked forms.
+  `proof.fits` accepts plain transforms inside `map`, directly or in `compose`.
+- A handwritten map loses the input relationship. An explicit integer
+  return type still gives its full range. A later comparison can restore
+  a bound. Keep claims in the declared graph. A custom operator calling
+  a stage directly cannot hide an annotated pipe inside that stage.
+
+Prefer composing known helpers. [Publish metadata](#publishing-operator-metadata)
+on custom logic for inspection. Publishing a handler alone gives no rule
+for what a custom operator emits, including during `finish`.
+
+## Exhaustive testing and fuzzing
+
+Use `zrx.testing.every(T)` and `zrx.testing.fuzz(T)` as sources for
+the same ordinary test pipe. The [property tests](../tests/properties.zig)
+use a single inventory law for both. With the usual aliases and a
+`fn checkTransition(input: Input) !void` handler, the tests look like this.
+
+```zig
+const every = zrx.testing.every;
+const fuzz = zrx.testing.fuzz;
+
+test "every transition" {
+    try support.run(program(every(Input), .{forEach(checkTransition)}), .{});
+}
+
+test "generated transitions" {
+    try std.testing.fuzz({}, struct {
+        fn check(_: void, smith: *std.testing.Smith) !void {
+            try support.run(program(fuzz(Input), .{forEach(checkTransition)}), .{smith});
+        }
+    }.check, .{});
+}
+```
+
+Here [`support.run`](../tests/support.zig) is the repository test helper
+that returns failures to the test. Application code can use its ordinary
+`run` and `rescue` bindings. A composite handler can publish a reusable
+law under a domain namespace such as `Inventory.zrx_meta.inventory.law`.
+Select the law explicitly. It grants no graph rule.
+
+`every(T)` enumerates one value at a time. It accepts integers, booleans,
+exhaustive enums, tagged unions, fixed arrays and records of supported
+types. The number of cases must be positive and fit in `usize`. Counts
+grow quickly. Exhaustive coverage requires the consumer to process the
+entire stream without errors or early stop. All items share a run. Use
+`each`, `using` or a fresh program inside the test handler when state must
+start over for each case.
+
+`fuzz(T)` reads one `smith.value(T)` from the supplied
+`*std.testing.Smith`. Use a type supported by Zig's generator. Run a
+fresh program inside each `std.testing.fuzz` callback. For variable-length
+input, draw into a fixed buffer with `smith.slice` and pass the populated
+slice to a reference check.
+
+Run `zig build test-properties` for ordinary checks and
+`zig build test-properties --fuzz=10000` for a bounded fuzz run.
+The tests check all 512 inventory transitions and every binary input
+through length five with every `u3` limit for `batch(3)`, `flatten()`
+and `take(n)`. The fuzz runs sample additional inputs. Neither result
+implies correctness for longer streams.
 
 ## Sources
 

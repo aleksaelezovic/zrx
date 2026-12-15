@@ -11,6 +11,26 @@ fn id(comptime graph: anytype, comptime name: []const u8, comptime occurrence: u
     @compileError("missing node " ++ name);
 }
 
+test "trusted item flow, public predicate and clamp descriptions" {
+    const pred = z.all(.{ z.not(z.lt(10)), z.any(.{ z.eq(10), z.gt(10) }) });
+    const data = z.meta.facts(pred);
+    try std.testing.expect(data.junction == .all);
+    try std.testing.expect(z.meta.facts(data.predicates[0]).junction == .not);
+    try std.testing.expect(z.meta.facts(data.predicates[1]).junction == .any);
+    const required = z.require(pred, error.Invalid);
+    try std.testing.expect(z.meta.facts(required).predicate == pred);
+    const clamp = z.ext.math.clamp(10, 20);
+    try std.testing.expect(clamp.zrx_meta.math.clamp.lo == 10);
+    const graph = z.inspect(z.program(z.fromValue(@as(u8, 11)), .{
+        z.filter(pred), z.map(clamp), z.queue(2), z.batch(2), z.flatten(), z.drain(),
+    }));
+    const expected = [_]z.meta.Emission{ .filtered, .mapped, .unchanged, .grouped, .elements, .terminal };
+    inline for (expected, 1..) |emission, i| {
+        try std.testing.expect(graph.nodes[i].emission == emission);
+        try std.testing.expect(z.meta.emission(graph.nodes[i].declaration.?) == emission);
+    }
+}
+
 test "an analyzer counts incoming paths before bindings or stage specialization" {
     const Unbound = struct {
         pub const zrx_operator = "custom";

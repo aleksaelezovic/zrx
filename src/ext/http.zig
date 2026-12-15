@@ -23,6 +23,7 @@
 //!
 //! Nothing here is known to the core: `serve` holds a sub-pipe the way
 //! `concurrent` does and runs it by direct call on the task it is pushed on.
+const metadata = @import("../inspection/metadata.zig");
 const std = @import("std");
 const Io = std.Io;
 const di = @import("../di.zig");
@@ -566,10 +567,10 @@ fn Serve(comptime P: type) type {
             return .{ .pipe = parts[0] };
         }
 
-        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
+        pub const zrx_inspection = metadata.declare(@This(), .{ .emission = .nested, .stage = inspectedStage, .paths = paths });
 
         fn paths(g: anytype, start: usize, _: bool) usize {
-            const requests = g.add(.{ .kind = .source, .name = "requests per connection", .declaration = Request, .parents = &.{start} });
+            const requests = g.add(.{ .kind = .source, .name = "requests per connection", .declaration = Request, .item = Request, .parents = &.{start} });
             return g.pipe(P, requests, false);
         }
 
@@ -582,13 +583,15 @@ fn Serve(comptime P: type) type {
             return di.Extend(Env, Response);
         }
 
-        pub fn Stage(comptime Env: type, comptime In: type) type {
+        pub const Stage = metadata.Standalone(@This()).Stage;
+
+        fn inspectedStage(comptime Env: type, comptime In: type) type {
             @setEvalBranchQuota(di.quota);
             if (In != Connection and In != Transport) @compileError(
                 "http.serve: items must be `http.Connection` (from `http.connections()`) or `http.Transport`, got `" ++ @typeName(In) ++ "`",
             );
             if (In == Connection) expectProvided(Env, Io, "http.serve: needs `std.Io` to read and write a connection; pass `io` to `run(.{ io, ... })`");
-            const Chain = P.Stage(SubEnv(Env), Request);
+            const Chain = metadata.stage(P, SubEnv(Env), Request);
             const Left = Chain.Output;
             if (Left != End) @compileError(
                 "http.serve: the pipe must answer every request, but it still emits `" ++ @typeName(Left) ++
