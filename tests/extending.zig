@@ -51,6 +51,31 @@ test "a custom operator composes with the built-in ones" {
     try std.testing.expectEqual(@as(usize, 3), count);
 }
 
+test "only a zrx pipe is spliced into another pipe" {
+    const nested = pipe(.{take(0)});
+    const Wrapped = struct {
+        ops: @TypeOf(nested.ops),
+        pub const zrx_operator = "pipe";
+        pub const zrx_pipe = {};
+
+        pub fn Stage(comptime _: type, comptime In: type) type {
+            return struct {
+                pub const Output = In;
+
+                pub fn push(_: *@This(), item: In, down: anytype) !zrx.Flow {
+                    return down.push(item + 1);
+                }
+            };
+        }
+    };
+    try std.testing.expect(comptime zrx.operator.isPipe(@TypeOf(nested)));
+    try std.testing.expect(comptime !zrx.operator.isPipe(Wrapped));
+    var seen: Numbers = .{};
+    const op: Wrapped = .{ .ops = nested.ops };
+    program(range(u32, 0, 2), .{ op, forEach(record) }).run(.{&seen});
+    try seen.expect(&.{ 1, 2 });
+}
+
 test "a wide pipe can query boundaries and storage without a caller quota" {
     const Ops = @Tuple(&@as([1024]type, @splat(@TypeOf(zrx.skip(1)))));
     const Pipe = @TypeOf(pipe(@as(Ops, undefined)));

@@ -30,6 +30,20 @@ test "an analyzer counts incoming paths before bindings or stage specialization"
     inline for (graph.nodes, 0..) |n, i| for (n.parents) |parent| try std.testing.expect(parent < i);
 }
 
+test "copying inspection metadata cannot add paths to a custom operator" {
+    const Custom = struct {
+        pub const zrx_operator = "custom";
+        pub const zrx_inspection = @TypeOf(z.concurrent(2, .{z.take(1)})).zrx_inspection;
+
+        pub fn Stage(_: type, _: type) type {
+            @compileError("inspect called Stage");
+        }
+    };
+    const graph = z.inspect(z.program(z.range(u32, 0, 3), .{ Custom{}, z.drain() }));
+    try std.testing.expectEqual(3, graph.nodes.len);
+    try std.testing.expectEqualStrings("custom", graph.nodes[1].name);
+}
+
 test "terminal route arms and unmatched items have no common continuation" {
     const app = z.program(z.range(u32, 0, 3), .{z.route(.{z.when(z.ge(1), .{z.branch(.{ .{z.drain()}, .{z.drain()} })})})});
     const graph = z.inspect(app);

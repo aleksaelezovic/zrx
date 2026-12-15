@@ -355,7 +355,7 @@ const Custom = struct {
 /// The same, with declarations that happen to be named like the ones this
 /// library uses for its own programs. A system must not take it for one.
 const Lookalike = struct {
-    pub const zrx_program = {};
+    pub const zrx_program = @TypeOf(program(fromValue(@as(u32, 0)), .{zrx.drain()})).zrx_program;
     pub const zrx_own = {};
 
     pub fn run(_: *const Lookalike, deps: anytype) !void {

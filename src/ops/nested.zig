@@ -40,7 +40,7 @@ pub fn using(comptime bindings_of: anytype, sub: anytype) PerItem(.using, bindin
 /// environment. In either case only a stop from outside ends the stream.
 fn PerItem(comptime kind: enum { each, using }, comptime make: anytype, comptime Sub: type) type {
     return struct {
-        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
+        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
         fn paths(g: anytype, start: usize, continues: bool) usize {
             if (kind == .using) return g.pipe(Sub, start, continues);
@@ -216,7 +216,7 @@ fn ErrorPath(comptime Given: type) type {
 
 fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
     return struct {
-        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
+        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
         fn paths(g: anytype, start: usize, _: bool) usize {
             const ok = g.pipe(Sub, start, true);
@@ -337,7 +337,7 @@ pub fn recover(comptime handled: anytype, path: anytype) Recover(
 
 fn Recover(comptime E: type, comptime P: type) type {
     return struct {
-        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
+        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
         fn paths(g: anytype, start: usize, _: bool) usize {
             const failed = g.add(.{ .kind = .handled_error, .name = "handled downstream push error", .declaration = E, .parents = &.{start} });

@@ -556,7 +556,7 @@ pub fn serve(sub: anytype) Serve(core.NormalizedPipe("http.serve", @TypeOf(sub))
 
 fn Serve(comptime P: type) type {
     return struct {
-        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = paths });
+        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
         fn paths(g: anytype, start: usize, _: bool) usize {
             const requests = g.add(.{ .kind = .source, .name = "requests per connection", .declaration = Request, .parents = &.{start} });
