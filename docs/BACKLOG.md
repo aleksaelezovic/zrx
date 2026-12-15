@@ -47,11 +47,6 @@ item starts when the owner picks it up.
 
 ## Core
 
-- **proposed** Stopping a source from outside, so that a signal or a
-  timeout ends a run gracefully: the source is asked to end, and the run
-  ends as it does when the source returns. `timeout` and ending a run on
-  Ctrl-C wait for it.
-  [Segments: stopping from outside](spec-segments.md#stopping-from-outside)
 - **gap** A worker count for `concurrent` known only when the program
   starts. It is a compile-time count, so `http-bench` takes it as a build
   option. [HTTP benchmark](../examples/http-bench/README.md#what-this-app-needed-from-zrx)
@@ -114,11 +109,11 @@ item starts when the owner picks it up.
 
 ## Time
 
-All of these need a task or stopping from outside, and the stage contract
-does not grow for them. [Time: not there](spec-time.md)
+All of these need a task, and the stage contract does not grow for them.
+[Time: not there](spec-time.md)
 
-- **out** `timeout`: it ends a run whose source is waiting, which is
-  stopping from outside.
+- **out** A `timeout` that requests [shutdown](spec-segments.md#stopping-from-outside)
+  on a deadline.
 - **out** `delay`: it holds items until their time, so it is a task
   boundary of its own.
 - **out** `sample`, and a throttle that emits the last item of a window:
@@ -263,7 +258,7 @@ A handler of your own over `std.math` is a few lines.
   [Log analyzer](../examples/multi-file-log-analyzer/README.md#what-this-app-needed-from-zrx)
 - **out** Environment variables, child processes, and a status that is an
   enum.
-- **out** Signals: ending a run on Ctrl-C waits for stopping from outside.
+- **out** Signals, including requesting shutdown on Ctrl-C.
 
 ## Collections
 

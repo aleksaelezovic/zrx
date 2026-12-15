@@ -22,6 +22,7 @@ pub const fromValue = sources.fromValue;
 pub const range = sources.range;
 pub const fromIterator = sources.fromIterator;
 pub const fromProducer = sources.fromProducer;
+pub const stoppable = sources.stoppable;
 pub const merge = sources.merge;
 pub const mergeTagged = sources.mergeTagged;
 pub const Tagged = sources.Tagged;

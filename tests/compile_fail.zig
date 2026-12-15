@@ -14,6 +14,7 @@ pub const cases = .{
     .{ "operator_output", "missing: declare `pub const Output` in the stage with the emitted type, or `zrx.End` for a terminal" },
     .{ "operator_storage", "missing: a stage with `Storage` needs `pub fn init(self: *Stage, op: *const Op, env: Env, storage: *Storage) void`" },
     .{ "inspect_custom_runnable", "inspect expects one program made by zrx.program" },
+    .{ "stoppable_without_stop", "stoppable: expected a source that asks for zrx.Stop, such as fromProducer with a zrx.Stop parameter" },
     .{ "concurrent_zero", "concurrent: worker count must be positive and fit in usize; pass a positive comptime count such as `concurrent(4, .{ ... })`" },
     .{ "concurrent_negative", "concurrent: worker count must be positive and fit in usize; pass a positive comptime count such as `concurrent(4, .{ ... })`" },
     .{ "concurrent_count_type", "concurrent: worker count must be an integer; pass a positive comptime count such as `concurrent(4, .{ ... })`" },

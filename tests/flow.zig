@@ -664,6 +664,198 @@ test "caller cancellation still interrupts a producer responding to Stop" {
     try std.testing.expectError(error.Canceled, running.cancel(io));
 }
 
+// --- graceful shutdown ----------------------------------------------------
+
+const Pair = struct {
+    left_ready: std.Io.Event = .unset,
+    right_ready: std.Io.Event = .unset,
+    left_ended: std.Io.Event = .unset,
+    resume_right: std.Io.Event = .unset,
+    right_pushed: std.Io.Event = .unset,
+
+    fn left(p: *Pair, stop: zrx.Stop, clock: std.Io, out: anytype) !void {
+        if (try out.push(1) == .done) return error.UnexpectedDone;
+        p.left_ready.set(clock);
+        try stop.wait(clock);
+        p.left_ended.set(clock);
+    }
+
+    fn right(p: *Pair, stop: zrx.Stop, clock: std.Io, out: anytype) !void {
+        p.right_ready.set(clock);
+        try p.resume_right.wait(clock);
+        if (!stop.requested()) {
+            if (try out.push(2) == .done) return error.UnexpectedDone;
+        }
+        p.right_pushed.set(clock);
+        try stop.wait(clock);
+    }
+};
+
+test "shutting down one merged source leaves its sibling producing" {
+    var a = zrx.stoppable(fromProducer(u32, Pair.left), io);
+    var b = zrx.stoppable(fromProducer(u32, Pair.right), io);
+    const merged = zrx.merge(.{ a.ref(), b.ref() });
+    const tagged = zrx.mergeTagged(Watch, .{ .value = a.ref(), .idle = b.ref() });
+    const shapes = .{
+        program(merged, .{forEach(record)}),
+        program(merged, .{ queue(1), forEach(record) }),
+        program(tagged, .{ queue(1), map(taggedItem), forEach(record) }),
+    };
+    inline for (shapes) |app| {
+        var p: Pair = .{};
+        var seen: Numbers = .{};
+        var run = try support.startRun(app, .{ io, &p, &seen });
+        defer run.cancel(io) catch {};
+        try p.left_ready.wait(io);
+        try p.right_ready.wait(io);
+        a.shutdown();
+        try p.left_ended.wait(io);
+        p.resume_right.set(io);
+        try p.right_pushed.wait(io);
+        b.shutdown();
+        try run.await(io);
+        try seen.expect(&.{ 1, 2 });
+    }
+}
+
+test "a downstream limit wakes a wrapped source without shutting down its next run" {
+    var input = zrx.stoppable(fromProducer(u32, StoppableSource.produce), io);
+    const app = program(input.ref(), .{ queue(1), map(StoppableSource.waitForSource), take(1), forEach(record) });
+    for (0..2) |_| {
+        var s: StoppableSource = .{};
+        var seen: Numbers = .{};
+        try support.run(app, .{ io, &s, &seen });
+        try std.testing.expect(s.stopped);
+        try seen.expect(&.{1});
+    }
+    input.shutdown();
+}
+
+test "idle shutdown is ignored and the same program can run after shutdown" {
+    var input = zrx.stoppable(fromProducer(u32, StoppableSource.produce), io);
+    const app = program(input.ref(), .{ fold(5, add), forEach(record) });
+    var seen: Numbers = .{};
+    for (0..2) |_| {
+        input.shutdown();
+        var s: StoppableSource = .{};
+        var run = try support.startRun(app, .{ io, &s, &seen });
+        defer run.cancel(io) catch {};
+        try s.waiting.wait(io);
+        input.shutdown();
+        input.shutdown();
+        try run.await(io);
+        try std.testing.expect(s.stopped);
+    }
+    try seen.expect(&.{ 6, 6 });
+}
+
+test "a run starting while a stopped producer exits needs its own shutdown" {
+    const Input = struct {
+        started: std.Io.Event = .unset,
+        stopping: std.Io.Event = .unset,
+        finish: std.Io.Event = .unset,
+        fail: bool = false,
+
+        fn produce(s: *@This(), stop: zrx.Stop, clock: std.Io, _: anytype) !void {
+            const inherited = stop.requested();
+            s.started.set(clock);
+            try stop.wait(clock);
+            s.stopping.set(clock);
+            try s.finish.wait(clock);
+            try std.testing.expect(!inherited);
+            if (s.fail) return error.InputFailed;
+        }
+    };
+
+    var input = zrx.stoppable(fromProducer(u32, Input.produce), io);
+    const app = program(input.ref(), .{drain()});
+    var first: Input = .{ .fail = true };
+    var second: Input = .{};
+    var a = try support.startRun(app, .{ io, &first });
+    defer a.cancel(io) catch {};
+    try first.started.wait(io);
+    input.shutdown();
+    try first.stopping.wait(io);
+
+    var b = try support.startRun(app, .{ io, &second });
+    defer b.cancel(io) catch {};
+    try second.started.wait(io);
+    first.finish.set(io);
+    try std.testing.expectError(error.InputFailed, a.await(io));
+    input.shutdown();
+    try second.stopping.wait(io);
+    second.finish.set(io);
+    try b.await(io);
+}
+
+const Drain = struct {
+    queued: std.Io.Event = .unset,
+    holding: std.Io.Event = .unset,
+    ending: std.Io.Event = .unset,
+    resume_consumer: std.Io.Event = .unset,
+    batches: Numbers = .{},
+    released_at: ?usize = null,
+    fail_tail: bool = false,
+
+    fn produce(s: *Drain, stop: zrx.Stop, clock: std.Io, out: anytype) !void {
+        for (1..6) |i| if (try out.push(@intCast(i)) == .done) return error.UnexpectedDone;
+        s.queued.set(clock);
+        try stop.wait(clock);
+        s.ending.set(clock);
+    }
+
+    fn hold(s: *Drain, clock: std.Io, item: u32) !u32 {
+        if (item == 1) {
+            s.holding.set(clock);
+            try s.resume_consumer.wait(clock);
+        }
+        return item;
+    }
+
+    const Lease = struct { owner: *Drain };
+    fn acquire(s: *Drain) Lease {
+        return .{ .owner = s };
+    }
+    fn release(lease: Lease) void {
+        lease.owner.released_at = lease.owner.batches.len;
+    }
+    fn save(lease: Lease, batch: zrx.Batch(u32, 3)) !void {
+        if (batch.len < 3 and lease.owner.fail_tail) return error.FinalBatch;
+        var value: u32 = 0;
+        for (batch.slice()) |digit| value = 10 * value + digit;
+        lease.owner.batches.add(value);
+    }
+};
+
+test "shutdown drains a full queue and reports the final batch before release" {
+    const End = enum { success, failure, cancel };
+    var input = zrx.stoppable(fromProducer(u32, Drain.produce), io);
+    const app = program(input.ref(), .{ queue(4), map(Drain.hold), zrx.batch(3), forEach(Drain.save) });
+    for ([_]End{ .success, .failure, .cancel, .success }) |end| {
+        var s: Drain = .{ .fail_tail = end == .failure };
+        var run = try support.startRun(app, .{ io, &s, resource(Drain.acquire, Drain.release) });
+        defer run.cancel(io) catch {};
+        try s.holding.wait(io);
+        try s.queued.wait(io);
+        input.shutdown();
+        try s.ending.wait(io);
+        if (end == .cancel) {
+            try std.testing.expectError(error.Canceled, run.cancel(io));
+            try s.batches.expect(&.{});
+        } else {
+            s.resume_consumer.set(io);
+            if (end == .failure) {
+                try std.testing.expectError(error.FinalBatch, run.await(io));
+                try s.batches.expect(&.{123});
+            } else {
+                try run.await(io);
+                try s.batches.expect(&.{ 123, 45 });
+            }
+        }
+        try std.testing.expect(s.released_at == s.batches.len);
+    }
+}
+
 // --- branch ---------------------------------------------------------------
 
 const Left = struct { seen: *Numbers };

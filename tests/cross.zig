@@ -136,7 +136,9 @@ fn stopAware(stop: zrx.Stop, io: std.Io, out: anytype) !void {
 export fn zrx_cross_completion(io: *const std.Io) bool {
     const left = pipe(.{ zrx.queue(1), zrx.take(1), zrx.drain() });
     const right = pipe(.{ zrx.take(1), zrx.drain() });
-    const work = program(zrx.fromProducer(u32, stopAware), pipe(.{zrx.branch(.{ left, right })}));
+    var input = zrx.stoppable(zrx.fromProducer(u32, stopAware), io.*);
+    const work = program(input.ref(), pipe(.{zrx.branch(.{ left, right })}));
+    defer input.shutdown();
     if (!ran(work, .{io.*})) return false;
     return true;
 }

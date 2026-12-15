@@ -199,3 +199,12 @@ test "the visualizer labels an external operator through its published handler" 
     for ([_][]const u8{ "<B>map</B><BR/>item - 250", "<B>deductFee</B><BR/>item - 250" }) |label|
         try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), label) != null);
 }
+
+test "stoppable preserves the inspected sources of a merge" {
+    const ticks = z.ext.time.ticks(.fromSeconds(1));
+    const merged = z.merge(.{ ticks, ticks });
+    var source = z.stoppable(merged, std.testing.io);
+    const graph = z.inspect(z.program(source.ref(), .{z.drain()}));
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, graph.nodes[comptime id(graph, "merge", 0)].parents);
+    try std.testing.expect(graph.nodes[0].declaration == @TypeOf(ticks));
+}

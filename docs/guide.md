@@ -275,6 +275,7 @@ The DOT export needs only Zig.
 | `range(T, first, end)` | Integers in `[first, end)`. |
 | `fromIterator(&iterator)` | `iterator.next()` until null; `next` may return `?T` or `E!?T`. |
 | `fromProducer(T, producer)` | Whatever `producer(deps..., out)` pushes with `out.push(item)`. |
+| [`stoppable(source, io)`](#stopping-a-source-from-outside) | Wrap a source that asks for `zrx.Stop`. Pass `.ref()` as the source and call `.shutdown()` on the wrapper. |
 | `merge(.{ a, b })` | The items of several sources as they arrive. With more than one, each source runs as a task (needs `std.Io` with concurrency) and they take turns pushing. Once a push is answered `.done`, the other sources are cancelled where they wait. |
 | `mergeTagged(T, .{ .a = x, .b = y })` | `merge`, with every item marked by the source it came from; see [below](#knowing-where-an-item-came-from). |
 | `lines(Role, n)` | The text lines of a reader; see [Input and output](#input-and-output). |
@@ -776,14 +777,51 @@ the stream (`fold`, `batch`) is still pushed and is refused by the stage that
 is done; a handler between the two may run for it. (A `route` whose cases
 rejoin drops such a value itself once the pipe after it is done.)
 
-To stop a run from outside, cancel the task that called `run`. With a task boundary,
+For a hard stop, cancel the task that called `run`. With a task boundary,
 the run fails with `error.Canceled` under the rules in
 [what a run guarantees](#what-a-run-guarantees), and its rescue is given that. Without a boundary or a
 multi-source `merge`, cancellation is handled by the source and handlers
 through their own `Io` calls. To stop
-*gracefully*, end the source. Queues drain, timed operators emit their pending
+*gracefully*, [end the source](#stopping-a-source-from-outside). Queues drain, timed operators emit their pending
 values, and the stream finishes as described in the spec's
 [graceful-end guarantee](spec-segments.md#guarantees).
+
+### Stopping a source from outside
+
+Wrap a source that asks for [`zrx.Stop`](#stopping-a-producer-when-its-consumers-finish).
+Here the faster of two periodic inputs has its own shutdown control.
+
+```zig
+var fast = zrx.stoppable(time.ticks(.fromSeconds(1)), io);
+const slow = time.ticks(.fromSeconds(60));
+const app = program(merge(.{ fast.ref(), slow }), .{
+    queue(16),
+    forEach(report),
+});
+```
+
+While the fast source is running, call `fast.shutdown()` from another
+task. The slow input keeps running. Wrap each input separately for
+independent control, or wrap the whole merge to stop both together.
+
+`fast.ref()` borrows the wrapper. Keep `fast` at a stable address and
+its `io` alive while any reference is in use. Pass `&fast` to a task
+that will call `shutdown()`. Copying the wrapper would give the task
+a different object.
+
+A request reaches all active calls through that wrapper. Each call
+unregisters automatically when its source returns, including on error
+or cancellation. The next run starts fresh. Calling `shutdown()` while
+idle does nothing, so a request made immediately after launching a task
+can arrive too early. If startup order matters, have the producer signal
+when it starts.
+
+Call `shutdown()` from an ordinary task. It asks for an end to input.
+Wait for `run` to return to know that teardown is over. A push may already
+be in progress. Every waiting input of a merge must cooperate, even though
+just one asking for `Stop` makes the merge accept a wrapper. A blocked
+read that ignores `Stop` can still hold the run open. For a deadline,
+request shutdown first and cancel the task running the program if needed.
 
 ## Concurrency and backpressure
 
@@ -932,7 +970,9 @@ and a wait on another may not be woken.
 Once it signals, return normally so the program can finish. Continue to
 stop when `out.push` answers `.done`, and propagate cancellation and input
 errors. The signal applies to downstream completion across task boundaries.
-In a synchronous pipe the producer learns about completion through `push`.
+In a synchronous pipe the producer learns about downstream completion through
+`push`. A [shutdown request](#stopping-a-source-from-outside) reaches
+`Stop` even in a synchronous pipe.
 
 A custom source can declare `pub const zrx_stop_source = true` and get
 `zrx.Stop` from its source environment. If sources are merged, each source
