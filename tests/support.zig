@@ -42,6 +42,16 @@ pub fn run(runnable: anytype, deps: anytype) anyerror!void {
     if (failure.err) |err| return err;
 }
 
+/// Run a program on another task, with the same rescue as `run`.
+pub fn startRun(app: anytype, deps: anytype) !std.Io.Future(anyerror!void) {
+    const Runner = struct {
+        fn invoke(p: @TypeOf(app), env: @TypeOf(deps)) anyerror!void {
+            return run(p, env);
+        }
+    };
+    return std.testing.io.concurrent(Runner.invoke, .{ app, deps });
+}
+
 /// What the rescue of `run` was given.
 pub const Failure = struct {
     err: ?anyerror = null,

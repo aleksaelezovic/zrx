@@ -2,7 +2,8 @@
 const std = @import("std");
 const Io = std.Io;
 
-/// A producer dependency that reports when downstream needs no more input.
+/// A producer dependency that reports downstream completion or a shutdown
+/// request for the producer's source.
 /// Its lifetime is the producer's call. Caller cancellation is still an error.
 /// It waits on the `io` it is given, which is the producer's `std.Io`: so a
 /// deadline the producer read is on the clock it waits on.
@@ -33,6 +34,49 @@ pub const Stop = struct {
 pub const Signal = struct {
     io: Io,
     event: Io.Event = .unset,
+    active: Active = .{},
+
+    fn request(signal: *Signal) void {
+        if (signal.event.isSet()) return;
+        signal.event.set(signal.io);
+        signal.active.wakeAll(signal.io);
+    }
+};
+
+/// The wrapper owns a list of active calls, never a stop flag. A run's
+/// signal uses the same list for any wrappers nested under it.
+pub const Active = struct {
+    mutex: Io.Mutex = .init,
+    children: std.DoublyLinkedList = .{},
+
+    pub const Link = struct {
+        node: std.DoublyLinkedList.Node = .{},
+        child: *Signal,
+    };
+
+    pub fn attach(self: *Active, io: Io, link: *Link) void {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        self.children.append(&link.node);
+    }
+
+    pub fn detach(self: *Active, io: Io, link: *Link) void {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        self.children.remove(&link.node);
+    }
+
+    /// Hold the list through the last wake so detach cannot let a child
+    /// go out of scope under us. Locks nest only toward fresh child signals.
+    pub fn wakeAll(self: *Active, io: Io) void {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        var it = self.children.first;
+        while (it) |node| : (it = node.next) {
+            const link: *Link = @fieldParentPtr("node", node);
+            link.child.request();
+        }
+    }
 };
 
 /// Internal environment marker. Only a pipe feeding this signal tracks demand.
@@ -57,7 +101,7 @@ pub const Demand = struct {
     pub fn complete(demand: *Demand) void {
         var node = demand;
         while (!node.completed.swap(true, .monotonic)) {
-            if (node.signal) |signal| signal.event.set(signal.io);
+            if (node.signal) |signal| signal.request();
             const parent = node.parent orelse return;
             if (parent.consumers.fetchSub(1, .monotonic) != 1) return;
             node = parent;

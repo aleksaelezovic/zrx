@@ -221,6 +221,66 @@ test "ticks merged with a source that ends does not hold a run whose pipe is don
     }
 }
 
+test "shutdown wakes ticks on the producer clock and flushes a pending timed batch" {
+    var input = zrx.stoppable(every_ten, io);
+    inline for (.{
+        zrx.program(input.ref(), .{zrx.forEach(Seen.collect)}),
+        zrx.program(input.ref(), .{ zrx.batchWithin(3, .fromSeconds(60)), zrx.flatten(), zrx.forEach(Seen.collect) }),
+    }, 0..) |app, i| {
+        var clock: Clock = .init(io);
+        var seen: Seen = .{};
+        seen.init();
+        var run = try support.startRun(app, .{ clock.io(), &seen });
+        defer run.cancel(io) catch {};
+        try clock.waitingAt(.fromSeconds(10));
+        clock.advanceTo(.fromSeconds(10));
+        try clock.waitingAt(.fromSeconds(20));
+        if (i == 1) try clock.waitingAt(.fromSeconds(70));
+        input.shutdown();
+        try run.await(io);
+        try seen.expectOnly(0);
+    }
+}
+
+test "shutting down a merge wakes independently wrapped ticks inside it" {
+    var a = zrx.stoppable(every_ten, io);
+    var b = zrx.stoppable(hourly, io);
+    var both = zrx.stoppable(zrx.merge(.{ a.ref(), b.ref() }), io);
+    const app = zrx.program(both.ref(), .{ zrx.queue(1), zrx.forEach(Seen.collect) });
+    var clock: Clock = .init(io);
+    var seen: Seen = .{};
+    seen.init();
+    var run = try support.startRun(app, .{ clock.io(), &seen });
+    defer run.cancel(io) catch {};
+    try clock.waitingAt(.fromSeconds(10));
+    try clock.waitingAt(.fromSeconds(3600));
+    both.shutdown();
+    try run.await(io);
+    try seen.expectNone();
+}
+
+test "one shutdown reaches active copies on different clocks after another copy was cancelled" {
+    var input = zrx.stoppable(every_ten, io);
+    const app = zrx.program(input.ref(), .{zrx.forEach(Seen.collect)});
+    var clocks: [3]Clock = undefined;
+    var outputs: [3]Seen = @splat(.{});
+    var runs: [3]Io.Future(anyerror!void) = undefined;
+    var started: usize = 0;
+    defer for (runs[0..started]) |*run| run.cancel(io) catch {};
+    for (&clocks, &outputs, &runs) |*clock, *seen, *run| {
+        clock.* = .init(io);
+        seen.init();
+        run.* = try support.startRun(app, .{ clock.io(), seen });
+        started += 1;
+        try clock.waitingAt(.fromSeconds(10));
+    }
+    try std.testing.expectError(error.Canceled, runs[1].cancel(io));
+    input.shutdown();
+    try runs[0].await(io);
+    try runs[2].await(io);
+    for (&outputs) |*seen| try seen.expectNone();
+}
+
 fn leftOf(timed: Io) support.Left {
     return support.runLeft(zrx.program(every_ten, .{zrx.drain()}), .{timed});
 }

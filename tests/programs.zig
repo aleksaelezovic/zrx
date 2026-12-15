@@ -646,3 +646,23 @@ test "cancelling the caller cancels every member" {
     try std.testing.expectEqual(@as(?anyerror, error.Canceled), caller.cancel(io));
     try std.testing.expect(!idle.woke_by_itself.load(.seq_cst));
 }
+
+test "a polling source needs no task or Io dependency for shutdown" {
+    const Poll = struct {
+        fn produce(stop: zrx.Stop, out: anytype) !void {
+            for (1..4) |i| {
+                if (stop.requested()) return;
+                if (try out.push(@intCast(i)) == .done) return;
+            }
+        }
+    };
+    var input = zrx.stoppable(zrx.fromProducer(u32, Poll.produce), std.Io.failing);
+    var seen: Numbers = .{};
+    const Consumer = struct {
+        fn end(source: *@TypeOf(input), _: u32) void {
+            source.shutdown();
+        }
+    };
+    program(input.ref(), .{ zrx.tap(Consumer.end), forEach(record) }).run(.{ &input, &seen });
+    try seen.expect(&.{1});
+}

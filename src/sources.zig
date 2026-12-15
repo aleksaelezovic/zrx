@@ -181,6 +181,67 @@ fn Emitter(comptime T: type, comptime Down: type) type {
     };
 }
 
+/// Keep this wrapper in place while its references are in use. Pass
+/// source.ref() to a program or merge and call source.shutdown() from
+/// another task to ask the active invocations to return normally.
+pub fn stoppable(source: anytype, io: Io) Stoppable(@TypeOf(source)) {
+    return .{ .source = source, .io = io };
+}
+
+fn Stoppable(comptime S: type) type {
+    if (!program.isSource(S) or !completion.sourceWantsStop(S))
+        @compileError("stoppable: expected a source that asks for zrx.Stop, such as fromProducer with a zrx.Stop parameter");
+    return struct {
+        source: S,
+        io: Io,
+        active: completion.Active = .{},
+
+        const Self = @This();
+
+        pub fn ref(self: *Self) Ref {
+            return .{ .owner = self };
+        }
+
+        /// An idle wrapper ignores the request. No reset is needed.
+        pub fn shutdown(self: *Self) void {
+            self.active.wakeAll(self.io);
+        }
+
+        const Ref = struct {
+            owner: *Self,
+
+            pub const zrx_source = {};
+            pub const zrx_stop_source = true;
+            pub const Item = S.Item;
+            pub const zrx_inspection = @import("inspection/metadata.zig").declare(@This(), .{ .sources = input });
+
+            fn input(g: anytype) usize {
+                return g.source(S);
+            }
+
+            pub fn run(self: *const Ref, env: anytype, down: anytype) !void {
+                const owner = self.owner;
+                const Env = @TypeOf(env);
+                const outer: completion.Stop = if (comptime di.has(Env, completion.Stop)) di.get(env, completion.Stop) else .{};
+                // A merge shares the outer Stop. Each invocation gets its
+                // own signal, woken through the Io its producer waits on.
+                var local: completion.Signal = .{ .io = if (comptime di.has(Env, Io)) di.get(env, Io) else owner.io };
+                var external: completion.Active.Link = .{ .child = &local };
+                owner.active.attach(owner.io, &external);
+                defer owner.active.detach(owner.io, &external);
+
+                var demand: completion.Active.Link = .{ .child = &local };
+                if (outer.signal) |parent| parent.active.attach(parent.io, &demand);
+                defer if (outer.signal) |parent| parent.active.detach(parent.io, &demand);
+                // Register before checking so a concurrent parent request
+                // either finds our link or has already set its event.
+                if (outer.requested()) return;
+                try owner.source.run(di.extend(env, completion.Stop{ .signal = &local }), down);
+            }
+        };
+    };
+}
+
 /// The items of several sources, interleaved as they arrive; each source keeps
 /// its own order. Sources run together, each as a task (see `tasks.Scope`),
 /// and take turns pushing, so the pipe still sees one item at a time. Once a
