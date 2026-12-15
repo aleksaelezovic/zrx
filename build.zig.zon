@@ -1,6 +1,6 @@
 .{
     .name = .zrx,
-    .version = "0.3.0",
+    .version = "0.4.0",
     .fingerprint = 0xe5f0d6eec402ea20,
     .minimum_zig_version = "0.17.0",
     // What a dependent fetches: the library and what its build script
