@@ -296,8 +296,6 @@ A handler of your own over `std.math` is a few lines.
 
 - **proposed** A bounded model of one queue between two segments (TLA+ or
   the like), its counterexamples turned into tests in `tests/flow.zig`.
-- **gap** No test holds the safeguard in `zrx.testing.Clock.waitingAt` for
-  a waiter that was woken and has not left the list.
 
 ## Apps and examples
 
