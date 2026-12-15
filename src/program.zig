@@ -30,7 +30,7 @@ pub fn Program(comptime S: type, comptime P: type, comptime Bindings: type) type
         pipe: P,
         bindings: Bindings,
 
-        pub const zrx_program = {};
+        pub const zrx_program: Own(@This()) = .{};
 
         const Self = @This();
 
@@ -46,8 +46,6 @@ pub fn Program(comptime S: type, comptime P: type, comptime Bindings: type) type
         pub fn run(self: *const Self, deps: anytype) void {
             return whole("program", execute(self, self.bindings, deps, .bindings));
         }
-
-        pub const zrx_own: Own = .{};
 
         /// What a `system` calls for its members: `env` is an environment
         /// that is already resolved, so every element of it is a value,
@@ -116,17 +114,16 @@ fn whole(comptime who: []const u8, result: anytype) void {
         // In alphabetical order: the order of an inferred set is the
         // compiler's, and differs from one build mode to the next.
         var sorted = names[0..].*;
-        for (1..sorted.len) |i| {
-            var at = i;
-            while (at > 0 and std.mem.lessThan(u8, sorted[at], sorted[at - 1])) : (at -= 1) {
-                std.mem.swap([:0]const u8, &sorted[at], &sorted[at - 1]);
-            }
-        }
+        std.mem.sort([:0]const u8, &sorted, {}, errorBefore);
         var text: []const u8 = who ++ ": this run can still fail with ";
         for (sorted, 0..) |error_name, i| text = text ++ (if (i == 0) "" else ", ") ++ "`error." ++ error_name ++ "`";
         break :left text ++ ", and `run` returns nothing; take it in the pipe (`recover`, `attempt`, `orElse`) or bind a `rescue(handler)` whose handler takes it";
     });
     result catch |err| switch (err) {};
+}
+
+fn errorBefore(_: void, a: [:0]const u8, b: [:0]const u8) bool {
+    return std.mem.lessThan(u8, a, b);
 }
 
 fn Joined(comptime A: type, comptime B: type) type {
@@ -164,9 +161,7 @@ fn Feed(comptime S: type, comptime Env: type, comptime Entry: type) type {
 /// be among the dependencies and able to run tasks concurrently
 /// (`error.ConcurrencyUnavailable` otherwise).
 pub fn system(programs: anytype) System(Programs(@TypeOf(programs))) {
-    var out: Programs(@TypeOf(programs)) = undefined;
-    inline for (0..programs.len) |i| out[i] = programs[i];
-    return .{ .programs = out };
+    return .{ .programs = programs };
 }
 
 fn Programs(comptime Given: type) type {
@@ -186,7 +181,7 @@ pub fn System(comptime Ps: type) type {
     return struct {
         programs: Ps,
 
-        pub const zrx_program = {};
+        pub const zrx_program: Own(@This()) = .{};
 
         /// Runs with the given bindings. A resource among them is acquired
         /// once, around all the programs. Like a program's `run`, it
@@ -194,8 +189,6 @@ pub fn System(comptime Ps: type) type {
         pub fn run(self: *const @This(), deps: anytype) void {
             return whole("system", execute(self, .{}, deps, .bindings));
         }
-
-        pub const zrx_own: Own = .{};
 
         /// A system inside a system: nothing is left to resolve.
         fn runResolved(self: *const @This(), env: anytype, comptime rescued: bool) !void {
@@ -233,14 +226,16 @@ fn Member(comptime P: type, comptime Env: type, comptime rescued: bool) type {
     };
 }
 
-/// Marks the programs and systems of this file, as the type of their
-/// `zrx_own`. The type is private to this file, so no runnable of a
-/// caller's own carries the mark, whatever it names its declarations: a
-/// `runResolved` of theirs is theirs, and so is a `zrx_own`.
-const Own = struct {};
+// The declaration opts into the runnable contract. Only a mark bound
+// to this exact type selects our internal resolved-environment path.
+fn Own(T: type) type {
+    return struct {
+        const Owner = T;
+    };
+}
 
 pub fn isOwn(comptime M: type) bool {
-    return @typeInfo(M) == .@"struct" and @hasDecl(M, "zrx_own") and @TypeOf(M.zrx_own) == Own;
+    return isProgram(M) and @TypeOf(M.zrx_program) == Own(M);
 }
 
 /// Hands a member the environment its system resolved. A program or system

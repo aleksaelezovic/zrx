@@ -1,7 +1,7 @@
 const zrx = @import("zrx");
 
 const Custom = struct {
-    pub const zrx_program = {};
+    pub const zrx_program = @TypeOf(zrx.program(zrx.fromValue(@as(u8, 1)), .{zrx.drain()})).zrx_program;
     pub const zrx_own = {};
 
     source: @TypeOf(zrx.fromValue(@as(u8, 1))),

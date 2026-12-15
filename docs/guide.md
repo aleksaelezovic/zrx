@@ -3238,6 +3238,14 @@ Most code needs only handlers. When you need more, the same contracts the
 library uses are public. The [composition design record](spec-composition.md)
 explains how the built-in operators share their implementations.
 
+Build pipes with `pipe` and route cases with `when` or `otherwise`. Zig
+aliases of those types work as usual. A custom operator with an `ops`
+field still runs its own stage. Only a pipe built by zrx gets flattened.
+
+A custom runnable declares `pub const zrx_program = {};` and provides
+`run`. A system passes it a tuple of resolved values. Use `program` or
+`system` to get zrx's own binding and rescue behavior.
+
 **An operator** is a value with a name, `zrx_operator`, and one type
 function, `Stage(Env, In)`. Check the input and dependencies there.
 The stage declares the type it emits as `Output`. Use `In` to pass the

@@ -83,7 +83,7 @@ fn Rescue(comptime handler: anytype, comptime Own: type) type {
     return struct {
         bindings: Own,
 
-        pub const zrx_rescue: Mark = .{};
+        pub const zrx_rescue: Mark(@This()) = .{};
 
         const Self = @This();
 
@@ -171,24 +171,29 @@ fn OwnBindings(comptime A: type, comptime B: type) type {
 
 /// Only this library makes a rescue. A caller may have a dependency
 /// with a declaration of the same name.
-const Mark = struct {};
+fn Mark(T: type) type {
+    return struct {
+        const Owner = T;
+    };
+}
 
 fn isRescue(comptime B: type) bool {
-    return @typeInfo(B) == .@"struct" and @hasDecl(B, "zrx_rescue") and @TypeOf(B.zrx_rescue) == Mark;
+    return @typeInfo(B) == .@"struct" and @hasDecl(B, "zrx_rescue") and @TypeOf(B.zrx_rescue) == Mark(B);
 }
 
 fn isResource(comptime B: type) bool {
     return @typeInfo(B) == .@"struct" and @hasDecl(B, "zrx_resource");
 }
 
-/// The type a binding puts into the environment.
-fn Provided(comptime B: type) type {
+/// The key used for both duplicate detection and replacement.
+/// A rescue stands outside the environment and has no key.
+fn bindingKey(comptime B: type) ?type {
+    if (isRescue(B)) return null;
     return if (isResource(B)) B.Provides else B;
 }
 
 fn contains(comptime list: []const type, comptime T: type) bool {
-    for (list) |Have| if (Have == T) return true;
-    return false;
+    return std.mem.indexOfScalar(type, list, T) != null;
 }
 
 /// A tuple of bindings in which every type has one provider.
@@ -204,16 +209,17 @@ pub fn Bindings(comptime Given: type) type {
             ),
             else => {},
         }
+        const key = bindingKey(B);
         for (list[0..i]) |Earlier| {
             if (Earlier == B) @compileError(
                 "zrx: dependency type `" ++ @typeName(B) ++ "` is provided twice; wrap one in a distinct struct type to tell them apart",
             );
-            if (isRescue(Earlier) and isRescue(B)) @compileError(
+            if (bindingKey(Earlier) != key) continue;
+            const T = key orelse @compileError(
                 "zrx: two `rescue` bindings are given together, but the failure of a run goes to one place; keep one. Given to `run`, a rescue replaces the one a program provides",
             );
-            if (isRescue(Earlier) or isRescue(B)) continue;
-            if (Provided(Earlier) == Provided(B)) @compileError(
-                "zrx: dependency type `" ++ @typeName(Provided(B)) ++ "` is provided twice, by " ++ describe(Earlier) ++ " and by " ++ describe(B) ++
+            @compileError(
+                "zrx: dependency type `" ++ @typeName(T) ++ "` is provided twice, by " ++ describe(Earlier) ++ " and by " ++ describe(B) ++
                     "; keep one of them, or have one provide a distinct struct type",
             );
         }
@@ -259,22 +265,25 @@ fn plan(comptime Defaults: type, comptime Given: type, comptime input: Input) Pl
     const given_values = input != .bindings;
     const given = if (given_values) di.types(Given) else di.types(Bindings(Given));
     const all = di.types(Defaults) ++ given;
-    const overridable = di.types(Defaults).len;
+    const defaults = di.types(Defaults).len;
+    // Replacements are keyed by the provided type. Already-resolved
+    // values are their own keys, even if they look like bindings.
+    var keys: [given.len]?type = undefined;
+    for (given, &keys) |G, *key| key.* = if (given_values) G else bindingKey(G);
 
     var values: []const usize = &.{};
     var pending: []const usize = &.{};
     var available: []const type = &.{};
     var guard: ?usize = null;
-    next: for (all, 0..) |B, i| {
+    for (all, 0..) |B, i| {
         // In a resolved environment every element is a value.
-        const bound = i < overridable or !given_values;
-        if (bound and isRescue(B)) {
+        const bound = i < defaults or !given_values;
+        const key = if (i < defaults) bindingKey(B) else keys[i - defaults];
+        if (i < defaults and std.mem.indexOfScalar(?type, &keys, key) != null) continue;
+        if (key == null) {
             if (input != .rescued) guard = i;
-            continue :next;
+            continue;
         }
-        if (i < overridable) for (given) |Over| {
-            if ((if (given_values) Over else Provided(Over)) == Provided(B)) continue :next;
-        };
         if (bound and isResource(B)) {
             pending = pending ++ [_]usize{i};
         } else {
@@ -285,11 +294,8 @@ fn plan(comptime Defaults: type, comptime Given: type, comptime input: Input) Pl
 
     var resources: []const usize = &.{};
     placing: while (pending.len != 0) {
-        for (pending, 0..) |i, at| {
-            const ready = for (all[i].needs) |Need| {
-                if (!contains(available, Need)) break false;
-            } else true;
-            if (!ready) continue;
+        candidate: for (pending, 0..) |i, at| {
+            for (all[i].needs) |Need| if (!contains(available, Need)) continue :candidate;
             resources = resources ++ [_]usize{i};
             available = available ++ [_]type{all[i].Provides};
             pending = pending[0..at] ++ pending[at + 1 ..];
@@ -341,8 +347,8 @@ pub fn Inner(comptime Outer: type, comptime Local: type) type {
     if (!di.isTuple(Local)) @compileError("using: the handler must return a tuple of bindings, got `" ++ @typeName(Local) ++ "`; return `.{ binding }` for one binding");
     const Checked = Bindings(Local);
     for (di.types(Checked)) |B| {
-        if (isRescue(B)) @compileError("using: a rescue belongs to the run; bind it with `run` or `provide`");
-        if (di.has(Outer, Provided(B))) @compileError("using: `" ++ @typeName(Provided(B)) ++ "` is already provided outside the sub-pipe; use a distinct type for the local binding");
+        const T = bindingKey(B) orelse @compileError("using: a rescue belongs to the run; bind it with `run` or `provide`");
+        if (di.has(Outer, T)) @compileError("using: `" ++ @typeName(T) ++ "` is already provided outside the sub-pipe; use a distinct type for the local binding");
     }
     return @Tuple(plan(Checked, Outer, .rescued).types);
 }
