@@ -23,3 +23,24 @@ fn Handler(Op: type) type {
 pub fn handler(Op: type) ?Handler(Op) {
     return if (Handler(Op) == void) null else facts(Op).handler;
 }
+
+/// What every emission represents, including emissions from finish.
+/// This says nothing about order, count, side effects or completion.
+pub const Emission = enum {
+    unknown,
+    unchanged,
+    filtered,
+    mapped,
+    grouped,
+    elements,
+    terminal,
+    // These operators delegate emission to graph paths.
+    dispatch,
+    nested,
+};
+
+/// Only records belonging to the declaring operator can establish a rule.
+pub fn emission(Op: type) Emission {
+    const data = @import("inspection/metadata.zig").get(Op);
+    return if (@hasField(@TypeOf(data), "emission")) data.emission else .unknown;
+}

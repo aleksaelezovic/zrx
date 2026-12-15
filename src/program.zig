@@ -1,4 +1,5 @@
 //! Programs: a source bound to a terminated pipe, run with its dependencies.
+const metadata = @import("inspection/metadata.zig");
 const std = @import("std");
 const Io = std.Io;
 const di = @import("di.zig");
@@ -55,7 +56,7 @@ pub fn Program(comptime S: type, comptime P: type, comptime Bindings: type) type
         }
 
         fn execution(Env: type) type {
-            const Pipeline = P.Stage(Env, S.Item);
+            const Pipeline = metadata.stage(P, Env, S.Item);
             if (Pipeline.Output != End) @compileError(
                 "program: the pipe must terminate, but it still emits `" ++ @typeName(Pipeline.Output) ++
                     "`; end it with forEach(...), drain() or another terminal operator",
@@ -64,7 +65,7 @@ pub fn Program(comptime S: type, comptime P: type, comptime Bindings: type) type
             return struct {
                 pub const segmented = Pipeline.has_boundary;
                 pub const tracked = segmented and completion.sourceWantsStop(S);
-                pub const Chain = if (tracked) P.Stage(di.Extend(Env, completion.Track), S.Item) else Pipeline;
+                pub const Chain = if (tracked) metadata.stage(P, di.Extend(Env, completion.Track), S.Item) else Pipeline;
             };
         }
 
@@ -101,25 +102,62 @@ pub fn Program(comptime S: type, comptime P: type, comptime Bindings: type) type
 
 /// The uninstrumented chains in declaration order. No bindings are acquired.
 pub fn specialize(App: type, Bindings: type) []const type {
-    @setEvalBranchQuota(di.quota);
-    return chains(App, Bindings, .bindings);
+    var result: Chains = .{};
+    visit(App, Bindings, .bindings, &.{}, &result);
+    return result.items;
 }
 
-fn chains(App: type, Given: type, input: resources.Input) []const type {
-    if (!isOwn(App)) @compileError("meta.specialize: use a zrx program or a system of zrx programs");
-    if (@hasField(App, "pipe")) {
-        const R = resources.Resolved(@FieldType(App, "bindings"), Given, input);
-        return &.{App.execution(R.Env).Chain};
+const Chains = struct {
+    items: []const type = &.{},
+
+    fn accept(c: *Chains, _: type, Chain: ?type, _: []const usize) void {
+        c.items = c.items ++ .{Chain.?};
     }
-    const R = resources.Resolved(@Tuple(&.{}), Given, input);
-    const members = App.checkedMembers(R.Env);
-    var result: []const type = &.{};
-    for (members) |M| result = result ++ chains(M, R.Env, if (R.rescued) .rescued else .values);
-    return result;
+};
+
+/// One specialization walk for layout, diagnostics and run validation.
+/// With no binding types a visitor sees only declarations.
+pub fn visit(App: type, Given: ?type, input: resources.Input, path: []const usize, visitor: anytype) void {
+    @setEvalBranchQuota(di.quota);
+    if (!isOwn(App)) {
+        if (@TypeOf(visitor) == *Chains) @compileError("meta.specialize: use a zrx program or a system of zrx programs");
+        if (path.len == 0) @compileError("expected a zrx program or system");
+        return;
+    }
+    if (@hasField(App, "pipe")) {
+        if (@TypeOf(visitor) == *Validation and metadata.validator(@FieldType(App, "pipe")) == null) return;
+        const Chain = if (Given) |G| App.execution(resources.Resolved(@FieldType(App, "bindings"), G, input).Env).Chain else null;
+        return visitor.accept(App, Chain, path);
+    }
+    if (Given) |G| {
+        const R = resources.Resolved(@Tuple(&.{}), G, input);
+        for (App.checkedMembers(R.Env), 0..) |M, i|
+            visit(M, R.Env, if (R.rescued) .rescued else .values, path ++ .{i}, visitor);
+    } else {
+        for (di.types(@FieldType(App, "programs")), 0..) |M, i|
+            visit(M, null, input, path ++ .{i}, visitor);
+    }
 }
+
+const Validation = struct {
+    errors: []const u8 = "",
+
+    fn accept(v: *Validation, App: type, Chain: ?type, path: []const usize) void {
+        const V = metadata.validator(@FieldType(App, "pipe")).?;
+        const errors = V.errors(App, Chain.?, path);
+        if (errors.len != 0) v.errors = if (v.errors.len == 0) errors else v.errors ++ "\n" ++ errors;
+    }
+
+    fn check(App: type, Given: type) void {
+        var v: Validation = .{};
+        visit(App, Given, .bindings, &.{}, &v);
+        if (v.errors.len != 0) @compileError(v.errors);
+    }
+};
 
 /// Programs and systems both run inside the scope of their bindings.
 fn execute(target: anytype, defaults: anytype, given: anytype, comptime input: resources.Input) !void {
+    if (comptime input == .bindings) comptime Validation.check(@TypeOf(target.*), @TypeOf(given));
     const Body = struct {
         target: @TypeOf(target),
 

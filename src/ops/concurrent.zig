@@ -1,4 +1,5 @@
 //! Bounded work sharing with worker-local synchronous pipes.
+const metadata = @import("../inspection/metadata.zig");
 const std = @import("std");
 const Io = std.Io;
 const di = @import("../di.zig");
@@ -32,7 +33,7 @@ fn Concurrent(comptime count: usize, comptime P: type) type {
             return .{ .pipe = parts[0] };
         }
 
-        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
+        pub const zrx_inspection = metadata.declare(@This(), .{ .emission = .nested, .stage = inspectedStage, .paths = paths });
 
         pub const zrx_meta = .{ .zrx = .{
             .subpipes = .{ .get = children, .replace = replace },
@@ -41,9 +42,9 @@ fn Concurrent(comptime count: usize, comptime P: type) type {
         } };
 
         fn paths(g: anytype, start: usize, continues: bool) usize {
-            const worker = g.add(.{ .kind = .path, .name = "worker", .parents = &.{start} });
+            const worker = g.add(.{ .kind = .path, .emission = .unchanged, .name = "worker", .parents = &.{start} });
             const end = g.pipe(P, worker, continues);
-            return if (continues) g.add(.{ .kind = .path, .name = "serialized output", .parents = &.{end} }) else end;
+            return if (continues) g.add(.{ .kind = .path, .emission = .unchanged, .name = "serialized output", .parents = &.{end} }) else end;
         }
 
         pipe: P,
@@ -51,11 +52,13 @@ fn Concurrent(comptime count: usize, comptime P: type) type {
         const Op = @This();
         pub const zrx_operator = "concurrent";
 
-        pub fn Stage(comptime Env: type, comptime In: type) type {
+        pub const Stage = metadata.Standalone(@This()).Stage;
+
+        fn inspectedStage(comptime Env: type, comptime In: type) type {
             @setEvalBranchQuota(di.quota);
             if (!di.has(Env, Io)) @compileError("concurrent: needs `std.Io` to run its workers; pass `io` to `run(.{ io, ... })`");
             if (@sizeOf(In) == 0) @compileError("concurrent: items of type `" ++ @typeName(In) ++ "` carry no data to buffer");
-            const Chain = P.Stage(Env, In);
+            const Chain = metadata.stage(P, Env, In);
             if (Chain.has_boundary)
                 @compileError("concurrent: worker pipe contains a task boundary; keep it synchronous and put task boundaries outside concurrent(...)");
             return struct {

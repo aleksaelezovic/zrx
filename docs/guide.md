@@ -208,6 +208,13 @@ the program can implement them by narrowing the input slice.
 The graph describes declared possibilities. Predicates, error handling and
 runtime inputs determine which paths an item actually takes.
 
+A source node exposes its output type in `item` when known. An operator
+node's `emission` describes the relationship of every emitted value to
+its input, including values pushed by `finish`. The same classification
+is available as `zrx.meta.emission(Op)`. Only a declaration owned by
+the operator can establish it. Neither order nor count follows from
+this field. Sub-pipes describe their own emissions through graph paths.
+
 ### Publishing operator metadata
 
 A custom operator can expose the handler it calls in a public `zrx_meta`
@@ -248,6 +255,9 @@ Other optional fields used by built-ins are `boundary` (a task boundary),
 `concurrent.workers`, `queue.capacity`, `queue.storage`,
 `format` (a text sink's format), `steps` (a composition's handlers),
 `field` (a projected field), and `comparison` with its `operand`.
+Logical combinators expose `junction` and `predicates`. A `require` publishes
+`predicate` and `failure`. The math namespace includes `clamp.lo`,
+`clamp.hi` and `power` with its operand and checked flag.
 Extension-owned fields are ordinary Zig fields, accessible directly, for
 example `DeductFee.zrx_meta.billing.unit`. These declarations describe
 compile-time facts and can be read before supplying run bindings.

@@ -1,5 +1,6 @@
 //! Insert a normal synchronous operator before each declared stage. The
 //! original stages receive ordinary cursors, including across boundaries.
+const metadata = @import("../../inspection/metadata.zig");
 const std = @import("std");
 const z = @import("../../root.zig");
 const tree = @import("tree.zig");
@@ -18,11 +19,12 @@ fn add(field: *usize, n: usize) void {
 fn Count(R: type, id: usize, Next: type) type {
     return struct {
         pub const zrx_operator = "perf.count";
+        pub const zrx_inspection = metadata.forwarding(@This());
         const Op = @This();
 
         pub fn Stage(Env: type, In: type) type {
             if (!z.di.has(Env, *R)) @compileError("perf.measured: pass a pointer to perf.Report(@TypeOf(app)) in run bindings");
-            const S = Next.Stage(Env, In);
+            const S = metadata.stage(Next, Env, In);
             return struct {
                 pub const Output = In;
                 pub const zrx_narrow = if (@hasDecl(S, "zrx_narrow")) S.zrx_narrow else void;

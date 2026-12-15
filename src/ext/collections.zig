@@ -155,6 +155,7 @@ fn Distinct(comptime room: usize, comptime key: anytype) type {
     return struct {
         const Op = @This();
         pub const zrx_operator = "distinct";
+        pub const zrx_inspection = @import("../inspection/metadata.zig").forwarding(@This());
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
             const Call = di.Bound(zrx_operator, key, Env, &.{In});
@@ -385,6 +386,7 @@ fn Sorted(comptime room: usize, comptime before: anytype) type {
     return struct {
         const Op = @This();
         pub const zrx_operator = "sorted";
+        pub const zrx_inspection = @import("../inspection/metadata.zig").forwarding(@This());
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
             const Call = di.Bound(zrx_operator, before, Env, &.{ In, In });
@@ -462,6 +464,7 @@ fn Top(comptime count: usize, comptime before: anytype) type {
     return struct {
         const Op = @This();
         pub const zrx_operator = "top";
+        pub const zrx_inspection = @import("../inspection/metadata.zig").forwarding(@This());
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
             const Call = di.Bound(zrx_operator, before, Env, &.{ In, In });
@@ -567,6 +570,7 @@ pub fn takeLast(comptime count: usize) TakeLast(count) {
 fn TakeLast(comptime count: usize) type {
     return struct {
         pub const zrx_operator = "takeLast";
+        pub const zrx_inspection = @import("../inspection/metadata.zig").forwarding(@This());
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
             return struct {
