@@ -66,6 +66,8 @@ pub fn assert(comptime predicate: anytype) Assertion(predicate) {
 fn Assertion(comptime predicate: anytype) type {
     if (!z.di.isHandler(predicate))
         @compileError("proof.assert expects a predicate such as ge(10)");
+    // Validate every child even before the item type is known.
+    _ = z.di.signature("proof.assert", predicate, 1);
     return struct {
         pub const zrx_operator = "assert";
         pub const zrx_inspection = metadata.declare(@This(), .{

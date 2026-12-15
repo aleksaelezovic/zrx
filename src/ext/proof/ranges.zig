@@ -481,6 +481,12 @@ const Analysis = struct {
     }
 
     fn check(a: *Analysis, in: Fact, comptime h: anytype, at: At) void {
+        // A junction may short-circuit the proof only after checking every answer.
+        const input: ?type = a.graph.nodes[at.id].input orelse if (in.groups == 0) in.item else null;
+        if (input) |T| {
+            const R = z.di.Result("proof.assert", h, &.{T});
+            @import("../../ops/transform.zig").expectHolds("proof.assert", R, "return `bool` here");
+        }
         const issue = claim(in, h, at, true);
         const wanted = describe(h);
         a.add(at, .assertion, if (issue) |i| (if (i.known) .unproven else .unknown) else .proven, true, wanted, issue);

@@ -223,6 +223,19 @@ test "predicates, clamp, and runtime require establish facts" {
     try expect(proof.report(weak)[0].status == .unproven);
 }
 
+test "a valid opaque predicate supplies no evidence but another disjunct can suffice" {
+    const src = z.fromValue(@as(u32, 5));
+    const unknown = z.program(src, .{ assert(z.any(.{ even, z.ge(10) })), z.drain() });
+    try expect(proof.report(unknown)[0].status == .unknown);
+    try expect(proof.reportWith(unknown, .{})[0].status == .unknown);
+
+    inline for (.{ z.any(.{ even, z.ge(0) }), z.any(.{ z.ge(0), even }) }) |predicate| {
+        const app = z.program(src, .{ assert(predicate), z.drain() });
+        try expect(proof.reportWith(app, .{})[0].status == .proven);
+        app.run(.{});
+    }
+}
+
 test "opaque predicate is reported where it could have narrowed the range" {
     const app = z.program(z.fromValue(@as(u32, 5)), .{ z.filter(even), minimum, z.drain() });
     const f = proof.report(app);
@@ -288,7 +301,7 @@ test "proof follows nested graph paths with and without a task boundary" {
     });
     try support.run(app, .{std.testing.io});
     const http = z.ext.http;
-    const server = z.program(http.connections(), .{http.serve(.{ minimum, http.status(.ok) })});
+    const server = z.program(http.connections(), .{http.serve(.{ assert(http.method(.GET)), http.status(.ok) })});
     const f = proof.report(server);
     try expect(f[0].required and f[0].status == .unknown);
 }
@@ -536,7 +549,7 @@ test "every operator owning a sub-pipe exposes all claims to both inspections" {
             z.map(z.require(z.ge(10), error.Invalid)),
             z.drain(),
         }),
-        z.program(http.connections(), .{http.serve(.{ minimum, http.status(.ok) })}),
+        z.program(http.connections(), .{http.serve(.{ assert(http.method(.GET)), http.status(.ok) })}),
     };
     inline for (programs, .{ 2, 2, 1, 1, 1, 2, 1, 1 }) |app, expected| {
         inline for (.{ proof.report(app), proof.reportWith(app, .{std.testing.io}) }) |findings| {
