@@ -24,9 +24,17 @@ fn workerCount(comptime count: anytype) usize {
 
 fn Concurrent(comptime count: usize, comptime P: type) type {
     return struct {
+        fn children(op: Op) struct { P } {
+            return .{op.pipe};
+        }
+
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
-        pub const zrx_meta = .{ .zrx = .{ .boundary = true } };
+        pub const zrx_meta = .{ .zrx = .{
+            .subpipes = .{ .get = children },
+            .boundary = true,
+            .concurrent = .{ .workers = count },
+        } };
 
         fn paths(g: anytype, start: usize, continues: bool) usize {
             const worker = g.add(.{ .kind = .path, .name = "worker", .parents = &.{start} });

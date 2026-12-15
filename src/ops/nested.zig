@@ -40,6 +40,12 @@ pub fn using(comptime bindings_of: anytype, sub: anytype) PerItem(.using, bindin
 /// environment. In either case only a stop from outside ends the stream.
 fn PerItem(comptime kind: enum { each, using }, comptime make: anytype, comptime Sub: type) type {
     return struct {
+        pub const zrx_meta = .{ .zrx = .{ .subpipes = .{ .get = children } } };
+
+        fn children(op: Op) struct { Sub } {
+            return .{op.pipe};
+        }
+
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
         fn paths(g: anytype, start: usize, continues: bool) usize {
@@ -216,6 +222,12 @@ fn ErrorPath(comptime Given: type) type {
 
 fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
     return struct {
+        pub const zrx_meta = .{ .zrx = .{ .subpipes = .{ .get = children } } };
+
+        fn children(op: Op) struct { Sub, Path } {
+            return .{ op.pipe, op.path };
+        }
+
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
         fn paths(g: anytype, start: usize, _: bool) usize {
@@ -337,6 +349,12 @@ pub fn recover(comptime handled: anytype, path: anytype) Recover(
 
 fn Recover(comptime E: type, comptime P: type) type {
     return struct {
+        pub const zrx_meta = .{ .zrx = .{ .subpipes = .{ .get = children } } };
+
+        fn children(op: Op) struct { P } {
+            return .{op.path};
+        }
+
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
         fn paths(g: anytype, start: usize, _: bool) usize {
