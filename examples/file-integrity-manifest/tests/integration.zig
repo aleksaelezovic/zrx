@@ -192,3 +192,63 @@ fn tryRun(runnable: anytype, deps: anytype) anyerror!void {
     runnable.run(deps ++ .{ &failure, zrx.rescue(noteFailure) });
     if (failure.err) |err| return err;
 }
+
+fn report(dir: std.Io.Dir, args: []const []const u8, code: u8) !std.json.Parsed(std.json.Value) {
+    const result = try std.process.run(allocator, io, .{
+        .argv = args,
+        .cwd = .{ .dir = dir },
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } },
+        .stdout_limit = .limited(128 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+    });
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = code }, result.term);
+    try std.testing.expectEqualStrings("", result.stderr);
+    return std.json.parseFromSlice(std.json.Value, allocator, result.stdout, .{ .allocate = .alloc_always });
+}
+
+test "bench checks each manifest including empty and duplicate inputs" {
+    var temp = std.testing.tmpDir(.{});
+    defer temp.cleanup();
+    const exe = try std.Io.Dir.cwd().realPathFileAlloc(io, options.bench, allocator);
+    defer allocator.free(exe);
+    try temp.dir.writeFile(io, .{ .sub_path = "abc", .data = "abc" });
+    try temp.dir.writeFile(io, .{ .sub_path = "empty", .data = "" });
+    const doc = try report(temp.dir, &.{ exe, "abc", "empty", "abc" }, 0);
+    defer doc.deinit();
+    const root = doc.value.object;
+    const trials = root.get("trials").?.array.items;
+    const rounds = root.get("rounds").?.integer;
+    try std.testing.expectEqual(3, root.get("version").?.integer);
+    try std.testing.expectEqual(48, rounds);
+    try std.testing.expectEqual(46, root.get("p95_rank").?.integer);
+    const reason = root.get("decision").?.string;
+    const candidates = root.get("candidates").?.array.items;
+    if (std.mem.eql(u8, reason, "inconclusive") or std.mem.eql(u8, reason, "no_feasible_trial") or
+        std.mem.eql(u8, reason, "no_allowed_variants"))
+    {
+        try std.testing.expect(root.get("selected").? == .null);
+        try std.testing.expectEqual(0, candidates.len);
+    } else {
+        const selected = root.get("selected").?.object;
+        const workers = selected.get("workers").?.integer;
+        const slots = selected.get("slots").?.integer;
+        var found = false;
+        for (candidates) |candidate| {
+            const w = candidate.object.get("workers").?.integer;
+            const q = candidate.object.get("slots").?.integer;
+            try std.testing.expect(w > workers or (w == workers and q >= slots));
+            if (w == workers and q == slots) found = true;
+        }
+        try std.testing.expect(found);
+    }
+    try std.testing.expectEqual(3, root.get("files").?.integer);
+    try std.testing.expectEqual(@as(i64, @intCast(trials.len)) * (1 + rounds), root.get("validated_runs").?.integer);
+    for (trials) |trial| {
+        try std.testing.expectEqual(2, trial.object.get("half_medians_ns").?.array.items.len);
+        try std.testing.expect(trial.object.contains("mad_ns"));
+        try std.testing.expectEqual(@as(usize, @intCast(rounds)), trial.object.get("elapsed_ns").?.array.items.len);
+        try std.testing.expectEqual(trial.object.get("slots").?.integer * @sizeOf(app.Entry), trial.object.get("queue_bytes").?.integer);
+    }
+}

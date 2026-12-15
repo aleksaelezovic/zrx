@@ -53,7 +53,7 @@ pub const status = struct {
     pub const failed = 2;
 };
 
-const workers = 4;
+pub const workers = 4;
 /// What one worker reads at a time.
 pub const read_bytes = 32 * 1024;
 
@@ -117,13 +117,16 @@ const exit_status = pipe(.{
     forEach(process.status(status.incomplete)),
 });
 
-/// Needs `std.Io`, `Manifest` and the `*process.Exit` the outcome is stored in.
+/// Needs `std.Io`, `Manifest` and a `*process.Exit`.
 pub const manifest = pipe(.{
-    concurrent(workers, .{attempt(hashed, anyerror, .{map(failed)})}),
-    branch(.{
-        rows,
-        exit_status,
-    }),
+    concurrent(workers, worker),
+    output,
+});
+
+pub const worker = pipe(.{attempt(hashed, anyerror, .{map(failed)})});
+pub const output = branch(.{
+    rows,
+    exit_status,
 });
 
 /// Whatever ends the run, or keeps it from starting: one best-effort line

@@ -21,6 +21,14 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "file-integrity-manifest", .root_module = app });
     b.installArtifact(exe);
 
+    const limits = b.addOptions();
+    limits.addOption(usize, "max_workers", b.option(usize, "max-workers", "Maximum benchmark worker count") orelse 8);
+    limits.addOption(?usize, "queue_bytes", b.option(usize, "queue-bytes", "Budget for output queue slots"));
+    limits.addOption(?u64, "target", b.option(u64, "target-files-per-s", "Minimum median files per second"));
+    limits.addOption(?u64, "p95", b.option(u64, "max-p95-ns", "Maximum p95 whole run time"));
+    const bench = tool(b, app, zrx, "bench", "Benchmark and verify ordinary manifest variants on FILE...");
+    bench.root_module.addOptions("limits", limits);
+
     const integration_module = b.createModule(.{
         .root_source_file = b.path("tests/integration.zig"),
         .target = target,
@@ -32,11 +40,14 @@ pub fn build(b: *std.Build) void {
     });
     const options = b.addOptions();
     options.addOptionPath("executable", exe.getEmittedBin());
+    options.addOptionPath("bench", bench.getEmittedBin());
     integration_module.addOptions("options", options);
     const integration = b.addTest(.{ .root_module = integration_module });
 
     const tests = b.step("test", "Run the pipe with injected output, and the executable");
     tests.dependOn(&b.addRunArtifact(integration).step);
+    const analysis = b.addTest(.{ .root_module = bench.root_module });
+    tests.dependOn(&b.addRunArtifact(analysis).step);
     const check = b.step("check", "Check formatting and run every test");
     check.dependOn(tests);
     check.dependOn(&exe.step);
@@ -44,4 +55,18 @@ pub fn build(b: *std.Build) void {
         .paths = &.{ b.path("build.zig"), b.path("build.zig.zon"), b.path("src"), b.path("tests") },
         .check = true,
     }).step);
+}
+
+fn tool(b: *std.Build, app: *std.Build.Module, zrx: *std.Build.Module, comptime name: []const u8, help: []const u8) *std.Build.Step.Compile {
+    const exe = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
+        .root_source_file = b.path("src/" ++ name ++ ".zig"),
+        .target = app.resolved_target,
+        .optimize = app.optimize,
+        .imports = &.{ .{ .name = "app", .module = app }, .{ .name = "zrx", .module = zrx } },
+    }) });
+    const run = b.addRunArtifact(exe);
+    run.addPassthruArgs();
+    run.has_side_effects = true;
+    b.step(name, help).dependOn(&run.step);
+    return exe;
 }
