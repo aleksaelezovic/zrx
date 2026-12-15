@@ -80,10 +80,10 @@ item starts when the owner picks it up.
 - **proposed** `pairwise`, and `concat` of sources.
 - **proposed** `.publish` finding an existing destination before the run
   does its work, not only when it publishes.
-- **proposed** A compile-time check over the [program graph](guide.md#inspecting-a-program)
-  could carry facts between stages. A `filter(ge(10))` establishes that every
-  emitted integer is at least 10. If a later handler needs that bound after
-  a route rejoins, every emitting case must establish or preserve it.
+- **proposed** Extend [compile-time proofs](guide.md#compile-time-proofs) to
+  custom operators with independently verified rules for both `push` and
+  `finish`. Keep using the existing [metadata](guide.md#publishing-operator-metadata)
+  for descriptions. A published handler alone establishes no emission rule.
 - **proposed** An optimizer could apply ordered rewrite rules across the graph.
   [Narrowing a source](spec-composition.md#narrowing-a-source) already
   handles leading `skip` and `take` on a slice. Rewriting two consecutive

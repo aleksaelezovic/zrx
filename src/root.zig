@@ -101,6 +101,7 @@ pub const lines = io.lines;
 pub const ext = struct {
     pub const perf = @import("ext/perf.zig");
     pub const graphviz = @import("ext/graphviz.zig");
+    pub const proof = @import("ext/proof.zig");
     pub const json = @import("ext/json.zig");
     pub const http = @import("ext/http.zig");
     pub const pattern = @import("ext/pattern.zig");

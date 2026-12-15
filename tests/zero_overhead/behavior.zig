@@ -677,3 +677,13 @@ test "counted" {
         try std.testing.expectEqual(without, with);
     }
 }
+
+test "proof assertions and arithmetic annotations" {
+    for (inputs ++ [_][]const u32{&.{ 29, 30, 31, std.math.maxInt(u32) }}) |items| {
+        var with: u64 = 99;
+        var without: u64 = 98;
+        cases.claims(true, items, &with);
+        cases.claims(false, items, &without);
+        try std.testing.expectEqual(without, with);
+    }
+}

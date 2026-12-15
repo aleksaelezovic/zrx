@@ -133,6 +133,29 @@ export fn same_using(ptr: [*]const u32, len: usize, out: *u64) void {
     scoped(exported_with_zrx, ptr[0..len], out);
 }
 
+pub fn claims(comptime with_zrx: bool, items: []const u32, out: *u64) void {
+    if (with_zrx) {
+        const proof = zrx.ext.proof;
+        run(program(fromSlice(items), .{
+            filter(zrx.ge(30)),
+            map(proof.fits(zrx.ext.math.sub(20))),
+            proof.assert(zrx.ge(10)),
+            fold(@as(u64, 0), add),
+            forEach(store),
+        }), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        for (items) |n| {
+            if (n >= 30) sum +%= n - 20;
+        }
+        out.* = sum;
+    }
+}
+
+export fn same_proof(ptr: [*]const u32, len: usize, out: *u64) void {
+    claims(exported_with_zrx, ptr[0..len], out);
+}
+
 // --- injected map, filter, fold ---------------------------------------------
 
 pub fn sumScaled(comptime with_zrx: bool, items: []const u32, by: u32, out: *u64) void {
