@@ -81,6 +81,34 @@ fn ran(runnable: anytype, deps: anytype) bool {
     return !failed;
 }
 
+// The hand loop publishes the same counters as the measured program.
+// Only local integers change while the items flow.
+const perf = zrx.ext.perf;
+fn countedApp(items: []const u32) @TypeOf(program(fromSlice(items), .{ filter(isEven), drain() })) {
+    return program(fromSlice(items), .{ filter(isEven), drain() });
+}
+const Counts = perf.Report(@TypeOf(countedApp(&.{})));
+
+pub fn countedFlow(comptime with_zrx: bool, items: []const u32, out: *[2]usize) void {
+    var report: Counts = .{};
+    if (with_zrx) {
+        perf.measured(countedApp(items)).run(.{&report});
+    } else {
+        inline for (&report.samples) |*s| _ = @atomicRmw(usize, &s.started, .Add, 1, .monotonic);
+        var kept: usize = 0;
+        for (items) |v| kept +%= @intFromBool(isEven(v));
+        inline for (&report.samples, .{ items.len, kept }) |*s, n| {
+            _ = @atomicRmw(usize, &s.pushes, .Add, n, .monotonic);
+            _ = @atomicRmw(usize, &s.finished, .Add, 1, .monotonic);
+        }
+    }
+    out.* = .{ report.samples[0].pushes, report.samples[1].pushes };
+}
+
+export fn same_counted(ptr: [*]const u32, len: usize, out: *[2]usize) void {
+    countedFlow(exported_with_zrx, ptr[0..len], out);
+}
+
 // --- per-item bindings -----------------------------------------------------
 
 fn scaleOf(value: u32) struct { Scale } {

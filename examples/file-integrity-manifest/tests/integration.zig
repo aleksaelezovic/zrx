@@ -208,6 +208,31 @@ fn report(dir: std.Io.Dir, args: []const []const u8, code: u8) !std.json.Parsed(
     return std.json.parseFromSlice(std.json.Value, allocator, result.stdout, .{ .allocate = .alloc_always });
 }
 
+test "the measured program preserves rows, status and graph positions" {
+    var temp = std.testing.tmpDir(.{});
+    defer temp.cleanup();
+    const exe = try std.Io.Dir.cwd().realPathFileAlloc(io, options.profile, allocator);
+    defer allocator.free(exe);
+    const layout = try report(temp.dir, &.{exe}, 0);
+    defer layout.deinit();
+    try temp.dir.writeFile(io, .{ .sub_path = "abc", .data = "abc" });
+    const flow = try report(temp.dir, &.{ exe, "manifest", "abc", "missing" }, app.status.incomplete);
+    defer flow.deinit();
+    try expectManifest(temp.dir, &.{ abc_row, missing_row });
+    const stages = layout.value.object.get("stages").?.array.items;
+    const counts = flow.value.object.get("stages").?.array.items;
+    try std.testing.expectEqual(12, stages.len);
+    try std.testing.expectEqual(4, stages[0].object.get("workers").?.integer);
+    try std.testing.expect(!flow.value.object.get("partial").?.bool);
+    for (stages, counts) |s, c| {
+        try std.testing.expectEqualStrings(s.object.get("path").?.string, c.object.get("path").?.string);
+        try std.testing.expectEqual(s.object.get("node").?.integer, c.object.get("node").?.integer);
+    }
+    try std.testing.expectEqual(1, counts[4].object.get("sample").?.object.get("pushes").?.integer);
+    try std.testing.expectEqual(1, counts[6].object.get("sample").?.object.get("pushes").?.integer);
+    try std.testing.expectEqual(2, counts[9].object.get("sample").?.object.get("pushes").?.integer);
+}
+
 test "bench checks each manifest including empty and duplicate inputs" {
     var temp = std.testing.tmpDir(.{});
     defer temp.cleanup();

@@ -28,6 +28,7 @@ pub fn build(b: *std.Build) void {
     limits.addOption(?u64, "p95", b.option(u64, "max-p95-ns", "Maximum p95 whole run time"));
     const bench = tool(b, app, zrx, "bench", "Benchmark and verify ordinary manifest variants on FILE...");
     bench.root_module.addOptions("limits", limits);
+    const profile = tool(b, app, zrx, "profile", "Print layout or count flows for OUTPUT FILE...");
 
     const integration_module = b.createModule(.{
         .root_source_file = b.path("tests/integration.zig"),
@@ -41,6 +42,7 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOptionPath("executable", exe.getEmittedBin());
     options.addOptionPath("bench", bench.getEmittedBin());
+    options.addOptionPath("profile", profile.getEmittedBin());
     integration_module.addOptions("options", options);
     const integration = b.addTest(.{ .root_module = integration_module });
 
