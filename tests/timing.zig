@@ -151,6 +151,31 @@ test "zrx.testing.Clock leaves a wait asleep until its own deadline" {
     try waiting.await(io);
 }
 
+test "waitingAt ignores a woken waiter still on the clock's list" {
+    const Probe = struct {
+        const deadline: Io.Duration = .fromSeconds(5);
+        var active: ?*Clock = null;
+
+        fn wait(_: ?*anyopaque, _: *const u32, _: u32, _: Io.Timeout) Io.Cancelable!void {
+            // The first wait is on the registered waiter's ready event.
+            // Wake it here, before returning would unlink it. If waitingAt
+            // looks for another registration, cancel that second wait.
+            const clock = active orelse return error.Canceled;
+            active = null;
+            clock.advanceTo(deadline);
+            try clock.waitingAt(deadline);
+        }
+    };
+    var table = io.vtable.*;
+    table.futexWait = Probe.wait;
+    var clock: Clock = .init(.{ .userdata = io.userdata, .vtable = &table });
+    Probe.active = &clock;
+    defer Probe.active = null;
+    var word: u32 = 0;
+    const timeout: Io.Timeout = .{ .duration = .{ .raw = Probe.deadline, .clock = .awake } };
+    try std.testing.expectError(error.Canceled, clock.io().futexWaitTimeout(u32, &word, 0, timeout));
+}
+
 test "zrx.testing.Clock returns at once from a wait that is already over" {
     var clock: zrx.testing.Clock = .init(io);
     const timed = clock.io();
