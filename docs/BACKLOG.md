@@ -273,6 +273,20 @@ A handler of your own over `std.math` is a few lines.
 - **out** Room that grows, room on the heap, sorting on disk; a text key
   that is not a value.
 
+## Performance
+
+- **out** Exact queue occupancy and blocked time from flow counts. They
+  need observations inside the queue. See [flow](spec-perf.md#flow) and
+  [queue wait measurements in an app](#apps-and-examples).
+- **out** Per-stage timing, automatic tuning and hardware-derived defaults.
+  See [measurement choices](spec-perf.md#measurement-choices).
+- **out** Deferring all child counter publication until parent finish.
+  A skipped finish can hide completed work. See the
+  [aggregation experiment](spec-perf.md#per-item-publication).
+- **proposed** Consider publishing counts on return from an outer push
+  for deeply nested synchronous work inside a pool. Check the overhead
+  on single-item pipes and the [failure case](spec-perf.md#per-item-publication).
+
 ## Other extensions
 
 - **proposed** An HTTP client, a source of the lines of a TCP connection,

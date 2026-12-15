@@ -254,6 +254,15 @@ const Plan = struct {
     }
 };
 
+/// Resolve just the environment for a type query. Keep the planner private.
+pub fn Resolved(Defaults: type, Given: type, input: Input) type {
+    const order = plan(Defaults, Given, input);
+    return struct {
+        pub const Env = @Tuple(order.types);
+        pub const rescued = input == .rescued or order.rescue != null;
+    };
+}
+
 /// Plain values come first. Then, again and again, the first resource in
 /// written order whose needs are all there. A default whose type is also
 /// given is left out: it is neither provided nor acquired. A rescue is

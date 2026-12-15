@@ -667,3 +667,13 @@ test "hexed, base64ed" {
         try std.testing.expectEqual(without, with);
     };
 }
+
+test "counted" {
+    for (inputs) |items| {
+        var with: [2]usize = undefined;
+        var without: [2]usize = undefined;
+        cases.countedFlow(true, items, &with);
+        cases.countedFlow(false, items, &without);
+        try std.testing.expectEqual(without, with);
+    }
+}

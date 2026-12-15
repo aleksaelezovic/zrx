@@ -40,6 +40,16 @@ pub fn using(comptime bindings_of: anytype, sub: anytype) PerItem(.using, bindin
 /// environment. In either case only a stop from outside ends the stream.
 fn PerItem(comptime kind: enum { each, using }, comptime make: anytype, comptime Sub: type) type {
     return struct {
+        pub const zrx_meta = .{ .zrx = .{ .subpipes = .{ .get = children, .replace = replace } } };
+
+        fn children(op: Op) struct { Sub } {
+            return .{op.pipe};
+        }
+
+        fn replace(_: Op, parts: anytype) PerItem(kind, make, @TypeOf(parts[0])) {
+            return .{ .pipe = parts[0] };
+        }
+
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
         fn paths(g: anytype, start: usize, continues: bool) usize {
@@ -70,6 +80,7 @@ fn PerItem(comptime kind: enum { each, using }, comptime make: anytype, comptime
                 @compileError(zrx_operator ++ ": the sub-pipe contains a task boundary, but it lives for one item; keep it synchronous and put task boundaries outside " ++ zrx_operator ++ "(...)");
 
             return struct {
+                pub const zrx_meta = .{ .zrx = .{ .chains = &[_]type{Chain} } };
                 pub const Output = if (kind == .each) sources.Tagged(di.signature(zrx_operator, make, 1).data[0] orelse In, T) else T;
 
                 op: *const Op,
@@ -216,6 +227,16 @@ fn ErrorPath(comptime Given: type) type {
 
 fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
     return struct {
+        pub const zrx_meta = .{ .zrx = .{ .subpipes = .{ .get = children, .replace = replace } } };
+
+        fn children(op: Op) struct { Sub, Path } {
+            return .{ op.pipe, op.path };
+        }
+
+        fn replace(_: Op, parts: anytype) Attempt(@TypeOf(parts[0]), E, @TypeOf(parts[1])) {
+            return .{ .pipe = parts[0], .path = parts[1] };
+        }
+
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
         fn paths(g: anytype, start: usize, _: bool) usize {
@@ -281,6 +302,7 @@ fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
             if (Fallback.has_boundary)
                 @compileError("attempt: the error path contains a task boundary, and a failure taken beyond it is no longer the item's; keep the path synchronous");
             return struct {
+                pub const zrx_meta = .{ .zrx = .{ .chains = &[_]type{ Chain, Fallback } } };
                 pub const Output = T;
 
                 chain: Chain,
@@ -337,6 +359,16 @@ pub fn recover(comptime handled: anytype, path: anytype) Recover(
 
 fn Recover(comptime E: type, comptime P: type) type {
     return struct {
+        pub const zrx_meta = .{ .zrx = .{ .subpipes = .{ .get = children, .replace = replace } } };
+
+        fn children(op: Op) struct { P } {
+            return .{op.path};
+        }
+
+        fn replace(_: Op, parts: anytype) Recover(E, @TypeOf(parts[0])) {
+            return .{ .path = parts[0] };
+        }
+
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
         fn paths(g: anytype, start: usize, _: bool) usize {
@@ -361,6 +393,7 @@ fn Recover(comptime E: type, comptime P: type) type {
             if (Chain.has_boundary)
                 @compileError("recover: the error path contains a task boundary, and a failure taken beyond it is no longer the item's; keep the path synchronous");
             return struct {
+                pub const zrx_meta = .{ .zrx = .{ .chains = &[_]type{Chain} } };
                 pub const Output = In;
 
                 chain: Chain,

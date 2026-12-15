@@ -700,6 +700,19 @@ to this file; edit `AGENTS.md`, not copies.
     parameter: errors are numbered per compilation.
   - What is not there is in [the backlog](docs/BACKLOG.md#the-process).
 
+- **Performance reports are opt-in.** [The design record](docs/spec-perf.md)
+  covers operator facts, binding-aware layout and opt-in child replacement.
+  `zrx.ext.perf.layout` specializes the original program through the
+  binding planner. The inspection paths, child pipes and specialized
+  chains have the same order. [The suite](tests/perf.zig) checks the
+  types on each path, including repeated operator names.
+  `measured` takes a caller-owned report through ordinary run bindings.
+  Counter completeness and the rescue outcome are separate. The
+  [manifest example](examples/file-integrity-manifest/README.md#benchmarking)
+  owns its explicit variants, measurements and output checks. See
+  [performance in the backlog](docs/BACKLOG.md#performance) for what is
+  left out.
+
 ## Zero overhead
 
 - Claim only what is checked. `zig build zero-overhead` compares optimized LLVM

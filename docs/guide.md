@@ -4,6 +4,7 @@
 - [Pipes](#pipes)
 - [Programs and systems](#programs-and-systems)
 - [Inspecting a program](#inspecting-a-program)
+- [Layout and flow counts](#layout-and-flow-counts)
 - [Sources](#sources)
 - [Operators](#operators)
 - [Handler combinators](#handler-combinators)
@@ -244,6 +245,7 @@ through `zrx.ext.math.meta.reduction(h)` (`op`, `checked`).
 
 `zrx.meta.facts(Decl)` returns the raw `zrx` record, or an empty record.
 Other optional fields used by built-ins are `boundary` (a task boundary),
+`concurrent.workers`, `queue.capacity`, `queue.storage`,
 `format` (a text sink's format), `steps` (a composition's handlers),
 `field` (a projected field), and `comparison` with its `operand`.
 Extension-owned fields are ordinary Zig fields, accessible directly, for
@@ -265,6 +267,75 @@ zig run tools/view_graph.zig < routing.dot > routing.html
 The package includes `tools/view_graph.zig`. The viewer calls Graphviz's `dot` executable. Open `routing.html`
 and select `kind == .refund` to follow its negated cents to the shared sum.
 The DOT export needs only Zig.
+
+## Layout and flow counts
+
+These are separate opt-in queries. For the unmodified chain, give
+`zrx.ext.perf.layout` the type of the bindings you would pass to `run`.
+For example, on a program with one worker pool and one queue,
+
+```zig
+const perf = zrx.ext.perf;
+const layout = perf.layout(app, @TypeOf(deps));
+const workers = layout.stage("concurrent").workers.?;
+const bytes = layout.stage("queue").queue.?.inline_bytes;
+try layout.write(writer);
+```
+
+Layout resolves the stage types at compile time. It opens no files and
+acquires no resources. `queue(&slots)` reports caller storage and zero
+inline bytes. A slice occupies a descriptor in each slot. Retained data,
+task stacks and allocations are separate. A parent can contain its worker
+chains and an inline buffer. Do not sum these overlapping sizes.
+
+To count actual inputs, use a fresh report and the normal execution
+boundary. For a successful run, with a separate writer for JSON,
+
+```zig
+var report: perf.Report(@TypeOf(app)) = .{};
+perf.measured(app).run(deps ++ .{&report});
+try report.write(writer, .succeeded);
+```
+
+The app chooses the outcome from its own rescue or status. Pass `.failed`
+when the run failed. Read the report after `run` returns. It needs no
+clock. Reusing a report adds to its counters. Reset it with `report = .{};`
+between runs. A sink can fail after all counters have finished, so the
+caller supplies the outcome even when every count is present.
+The measured program runs real handlers and produces real effects.
+Both queries accept zrx programs and systems of zrx programs.
+
+Use `report.stage("filter").pushes` for a unique filter. With several
+maps, iterate their indices in the current build. Both the layout and
+the report type expose `indices`. Keep positions out of saved settings.
+
+```zig
+const Report = @TypeOf(report);
+for (Report.indices("map")) |i| {
+    try writer.print("{s}  {d} pushes\n", .{ Report.sites[i].path, report.samples[i].pushes });
+}
+```
+
+- The flow JSON gives `next_pushes` for a direct successor in the same
+  pipe when the counts are complete. Divide by nonzero filter inputs for
+  selectivity. A narrowed slice can bypass pushes entirely. Its
+  `narrowed` counter records that shortcut.
+- Children of `each` and `using` publish per item. Workers in a pool
+  share a sample for each declaration and can contend on those updates.
+  See the [measurements for cheap nested work](spec-perf.md#per-item-publication).
+- Each instance publishes its local push count once at finish. A skipped
+  finish loses that instance's count. Only a mismatch between `started`
+  and `finished` marks the counters partial. A failed run can have complete
+  counts and a handled failure can leave incomplete counts. Check
+  `outcome` separately. Counts wrap at the target's `usize` width.
+- These counts cannot establish queue occupancy, wait time, CPU cost or
+  throughput. Benchmark the original program for speed. The
+  [manifest experiment](../examples/file-integrity-manifest/README.md#benchmarking)
+  measures explicit variants, validates output and applies application
+  budgets.
+
+See the [design record](spec-perf.md) for the metadata contracts,
+the JSON fields and measurement limits.
 
 ## Sources
 

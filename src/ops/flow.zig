@@ -49,7 +49,13 @@ fn QueueFromBuffer(comptime Pointer: type) type {
 fn Queue(comptime capacity: usize, comptime Buffer: type) type {
     if (capacity == 0) @compileError("queue: capacity must be at least 1");
     return struct {
-        pub const zrx_meta = .{ .zrx = .{ .boundary = true } };
+        pub const zrx_meta = .{ .zrx = .{
+            .boundary = true,
+            .queue = .{
+                .capacity = capacity,
+                .storage = if (Buffer == void) .inline_buffer else .caller_owned,
+            },
+        } };
 
         slots: Buffer,
 
@@ -217,6 +223,32 @@ fn Dispatch(comptime kind: enum { branch, route }, comptime Cs: type) type {
     const cases = di.types(Cs);
     const n = cases.len;
     return struct {
+        pub const zrx_meta = .{ .zrx = .{ .subpipes = .{ .get = children, .replace = replace } } };
+
+        const Parts = blk: {
+            var types: [n]type = undefined;
+            for (cases, 0..) |C, i| types[i] = C.Sub;
+            break :blk @Tuple(&types);
+        };
+
+        fn children(op: Op) Parts {
+            var parts: Parts = undefined;
+            inline for (op.cases, 0..) |case, i| parts[i] = case.pipe;
+            return parts;
+        }
+
+        fn Replaced(T: type) type {
+            var types: [n]type = undefined;
+            for (cases, di.types(T), 0..) |C, P, i| types[i] = Case(C.predicate, P);
+            return Dispatch(kind, @Tuple(&types));
+        }
+
+        fn replace(_: Op, parts: anytype) Replaced(@TypeOf(parts)) {
+            var result: Replaced(@TypeOf(parts)) = undefined;
+            inline for (parts, 0..) |part, i| result.cases[i] = .{ .pipe = part };
+            return result;
+        }
+
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = inspectPaths });
 
         fn inspectPaths(g: anytype, start: usize, continues: bool) usize {
@@ -272,6 +304,7 @@ fn Dispatch(comptime kind: enum { branch, route }, comptime Cs: type) type {
             const Paths = @Tuple(&paths);
             const Predicates = @Tuple(&predicates);
             return struct {
+                pub const zrx_meta = .{ .zrx = .{ .chains = di.types(Paths) } };
                 pub const Output = First;
 
                 chains: Paths,

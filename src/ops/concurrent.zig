@@ -24,9 +24,21 @@ fn workerCount(comptime count: anytype) usize {
 
 fn Concurrent(comptime count: usize, comptime P: type) type {
     return struct {
+        fn children(op: Op) struct { P } {
+            return .{op.pipe};
+        }
+
+        fn replace(_: Op, parts: anytype) Concurrent(count, @TypeOf(parts[0])) {
+            return .{ .pipe = parts[0] };
+        }
+
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
-        pub const zrx_meta = .{ .zrx = .{ .boundary = true } };
+        pub const zrx_meta = .{ .zrx = .{
+            .subpipes = .{ .get = children, .replace = replace },
+            .boundary = true,
+            .concurrent = .{ .workers = count },
+        } };
 
         fn paths(g: anytype, start: usize, continues: bool) usize {
             const worker = g.add(.{ .kind = .path, .name = "worker", .parents = &.{start} });
@@ -47,6 +59,7 @@ fn Concurrent(comptime count: usize, comptime P: type) type {
             if (Chain.has_boundary)
                 @compileError("concurrent: worker pipe contains a task boundary; keep it synchronous and put task boundaries outside concurrent(...)");
             return struct {
+                pub const zrx_meta = .{ .zrx = .{ .chains = &[_]type{Chain} } };
                 pub const Output = Chain.Output;
 
                 io: Io,
