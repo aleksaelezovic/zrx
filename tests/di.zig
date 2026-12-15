@@ -30,6 +30,45 @@ fn scaleAndShift(factor: Scale, offset: Offset, value: u32) u32 {
     return value * factor.by + offset.by;
 }
 
+test "handler data respects pointer qualifiers, alignment and sentinels" {
+    const accepts = zrx.di.accepts;
+    try std.testing.expect(comptime accepts(?[]const u8, *[4]u8));
+    try std.testing.expect(comptime accepts([:0]const u8, *const [4:0]u8));
+    try std.testing.expect(comptime accepts([]const u8, [:0]u8));
+    try std.testing.expect(comptime accepts(*const u32, *align(8) u32));
+    try std.testing.expect(comptime accepts([]align(4) const u32, *[3]u32));
+    try std.testing.expect(comptime accepts(*const anyopaque, *anyopaque));
+    try std.testing.expect(comptime !accepts(*const u32, *align(1) u32));
+    try std.testing.expect(comptime !accepts([]align(8) const u32, *[3]u32));
+    try std.testing.expect(comptime !accepts([]u8, []const u8));
+    try std.testing.expect(comptime !accepts([]const u8, []volatile u8));
+    try std.testing.expect(comptime !accepts(*const u8, *allowzero u8));
+    try std.testing.expect(comptime !accepts([:0]const u8, [:1]u8));
+    try std.testing.expect(comptime !accepts([:0]const u8, *const [4]u8));
+
+    const Packed = struct {
+        fn read(p: *align(1:2:2) const u3) u3 {
+            return p.*;
+        }
+    };
+    try std.testing.expect(comptime zrx.di.Result("map", Packed.read, &.{*align(2:2:2) u3}) == u3);
+}
+
+test "handler error parameters accept subsets including inferred errors" {
+    const Example = struct {
+        fn fail() !void {
+            return error.Bad;
+        }
+    };
+    const Inferred = @typeInfo(@TypeOf(Example.fail())).error_union.error_set;
+    const accepts = zrx.di.accepts;
+    try std.testing.expect(comptime accepts(Inferred, error{Bad}));
+    try std.testing.expect(comptime accepts(error{ Bad, Other }, Inferred));
+    try std.testing.expect(comptime accepts(anyerror, Inferred));
+    try std.testing.expect(comptime !accepts(Inferred, error{Other}));
+    try std.testing.expect(comptime !accepts(Inferred, anyerror));
+}
+
 test "handlers receive the dependencies they name, whatever the order at run" {
     var seen: Numbers = .{};
     const work = pipe(.{ map(scaleAndShift), forEach(record) });
@@ -503,7 +542,7 @@ test "a rescue stays valid for a run that what it is given makes unable to fail"
 const Lookalike = struct {
     by: u32,
 
-    pub const zrx_rescue = {};
+    pub const zrx_rescue = @TypeOf(rescue(noteAny)).zrx_rescue;
     pub const zrx_resolved = {};
     pub const rescued = true;
 };

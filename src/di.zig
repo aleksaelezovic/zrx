@@ -103,7 +103,7 @@ pub fn signature(comptime who: []const u8, comptime handler: anytype, comptime a
     @setEvalBranchQuota(quota);
     if (!isHandler(handler)) @compileError(who ++ ": expected a handler (a comptime-known function), got `" ++ describe(handler) ++ "`");
     if (isComposite(handler)) {
-        if (!@hasDecl(handler, "call") or @typeInfo(@TypeOf(handler.call)) != .@"fn" or @typeInfo(@TypeOf(handler.call)).@"fn".param_types.len != 2)
+        if (!std.meta.hasFn(handler, "call") or @typeInfo(@TypeOf(handler.call)).@"fn".param_types.len != 2)
             @compileError(who ++ ": handler `" ++ describe(handler) ++ "` needs `pub fn call(env: anytype, args: anytype)`");
         return .{
             .needs = if (@hasDecl(handler, "requires")) merge(&.{}, handler.requires(arity)) else &.{},
@@ -139,44 +139,42 @@ pub fn signature(comptime who: []const u8, comptime handler: anytype, comptime a
 /// Set union of dependency lists, keeping first-seen order.
 pub fn merge(comptime a: []const type, comptime b: []const type) []const type {
     var out = a;
-    next: for (b) |T| {
-        for (out) |Have| if (Have == T) continue :next;
+    for (b) |T| if (std.mem.indexOfScalar(type, out, T) == null) {
         out = out ++ [_]type{T};
-    }
+    };
     return out;
 }
 
-/// Whether a value of type `Arg` may be passed where `Want` is declared.
-/// Deliberately small: exact match, optional wrapping, and adding `const`.
+/// Check the data conversions zrx supports without instantiating the
+/// handler. Dependencies themselves always use exact type identity.
 pub fn accepts(comptime Want: type, comptime Arg: type) bool {
     if (Want == Arg) return true;
-    switch (@typeInfo(Want)) {
-        .optional => |optional| return accepts(optional.child, Arg),
-        .error_set => |want| {
-            if (@typeInfo(Arg) != .error_set) return false;
-            const want_names = want.error_names orelse return true; // anyerror
-            const arg_names = @typeInfo(Arg).error_set.error_names orelse return false;
-            next: for (arg_names) |name| {
-                for (want_names) |have| if (std.mem.eql(u8, have, name)) continue :next;
-                return false;
-            }
-            return true;
-        },
-        .pointer => |want| {
-            const arg = switch (@typeInfo(Arg)) {
-                .pointer => |arg| arg,
-                else => return false,
-            };
-            if (arg.attrs.@"const" and !want.attrs.@"const") return false;
-            if (want.size == arg.size) return want.child == arg.child;
-            if (want.size == .slice and arg.size == .one) return switch (@typeInfo(arg.child)) {
-                .array => |array| array.child == want.child,
-                else => false,
-            };
-            return false;
-        },
-        else => return false,
+    return switch (@typeInfo(Want)) {
+        .optional => |o| accepts(o.child, Arg),
+        // Union with the empty set also normalizes inferred error sets.
+        .error_set => @typeInfo(Arg) == .error_set and (Want || Arg) == (Want || error{}),
+        .pointer => @typeInfo(Arg) == .pointer and acceptsPointer(Want, Arg),
+        else => false,
+    };
+}
+
+fn acceptsPointer(comptime Want: type, comptime Arg: type) bool {
+    const want = @typeInfo(Want).pointer;
+    const arg = @typeInfo(Arg).pointer;
+    if (want.size == .slice and arg.size == .one and @typeInfo(arg.child) == .array)
+        return accepts(Want, std.meta.Slice(Arg));
+    if (want.size != arg.size or want.child != arg.child) return false;
+    const to = want.attrs;
+    const from = arg.attrs;
+    if (to.@"addrspace" != from.@"addrspace" or
+        (from.@"const" and !to.@"const") or
+        (from.@"volatile" and !to.@"volatile") or
+        (from.@"allowzero" and !to.@"allowzero")) return false;
+    if (to.@"align" != from.@"align") {
+        const natural = if (@typeInfo(want.child) == .@"opaque") 1 else @alignOf(want.child);
+        if ((to.@"align" orelse natural) > (from.@"align" orelse natural)) return false;
     }
+    return want.sentinel_ptr == null or std.meta.eql(want.sentinel(), arg.sentinel());
 }
 
 /// Check the data even for a child inside a combinator. This also works
@@ -194,7 +192,8 @@ pub fn Result(comptime who: []const u8, comptime handler: anytype, comptime Args
 
     if (isComposite(handler))
         return @TypeOf(handler.call(@as(@Tuple(sig.needs), undefined), @as(@Tuple(Args), undefined)));
-    if (!@typeInfo(@TypeOf(handler)).@"fn".is_generic) return sig.declared.?;
+    // Let Zig check the actual call even for a declared result. Pointer
+    // reflection, for example, omits the bit offset of a packed field.
     return @TypeOf(@call(.auto, handler, @as(@Tuple(sig.parameters ++ Args), undefined)));
 }
 

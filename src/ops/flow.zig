@@ -178,7 +178,6 @@ fn Case(comptime case_predicate: anytype, comptime P: type) type {
     return struct {
         pipe: P,
 
-        pub const zrx_case = {};
         pub const predicate = case_predicate;
         pub const is_otherwise = @TypeOf(case_predicate) == @TypeOf(null);
         pub const Sub = P;
@@ -189,9 +188,12 @@ fn Case(comptime case_predicate: anytype, comptime P: type) type {
 /// dropped. Either every case terminates (and so does the route), or every
 /// case emits the same item type and the pipe continues after the route.
 pub fn route(cases: anytype) Dispatch(.route, Cases(@TypeOf(cases))) {
-    var out: Cases(@TypeOf(cases)) = undefined;
-    inline for (0..cases.len) |i| out[i] = cases[i];
-    return .{ .cases = out };
+    return .{ .cases = cases };
+}
+
+fn isCase(comptime C: type) bool {
+    return @typeInfo(C) == .@"struct" and @hasField(C, "pipe") and
+        @hasDecl(C, "predicate") and C == Case(C.predicate, @FieldType(C, "pipe"));
 }
 
 fn Cases(comptime Given: type) type {
@@ -200,7 +202,7 @@ fn Cases(comptime Given: type) type {
     const list = di.types(Given);
     if (list.len == 0) @compileError("route: needs at least one case");
     for (list, 0..) |C, i| {
-        if (@typeInfo(C) != .@"struct" or !@hasDecl(C, "zrx_case")) @compileError(std.fmt.comptimePrint(
+        if (!isCase(C)) @compileError(std.fmt.comptimePrint(
             "route: element {d} is not a case (got `{s}`); use when(predicate, pipe(...)) or otherwise(pipe(...))",
             .{ i, @typeName(C) },
         ));
@@ -215,7 +217,7 @@ fn Dispatch(comptime kind: enum { branch, route }, comptime Cs: type) type {
     const cases = di.types(Cs);
     const n = cases.len;
     return struct {
-        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(.{ .paths = inspectPaths });
+        pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = inspectPaths });
 
         fn inspectPaths(g: anytype, start: usize, continues: bool) usize {
             var ends: [n]usize = undefined;

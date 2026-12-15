@@ -14,6 +14,15 @@ fn Handlers(comptime who: []const u8, comptime handlers: anytype) void {
     if (handlers.len == 0) @compileError(who ++ ": needs at least one handler");
 }
 
+/// Collect each child's dependencies in first-use order. Predicates
+/// share their input. After the first step, compose passes one result.
+fn needsOf(comptime who: []const u8, comptime children: anytype, comptime first: usize, comptime rest: usize) []const type {
+    var needs: []const type = &.{};
+    for (children, 0..) |child, i|
+        needs = di.merge(needs, di.signature(who, child, if (i == 0) first else rest).needs);
+    return needs;
+}
+
 fn Fallible(comptime R: type) bool {
     return @typeInfo(R) == .error_union;
 }
@@ -54,9 +63,7 @@ fn Junction(comptime kind: enum { not, all, any }, comptime predicates: anytype)
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
-            var out: []const type = &.{};
-            for (predicates) |predicate| out = di.merge(out, di.signature(who, predicate, arity).needs);
-            return out;
+            return needsOf(who, predicates, arity, arity);
         }
 
         pub fn call(env: anytype, args: anytype) Verdict(who, predicates, kind == .all, di.types(@TypeOf(args))) {
@@ -114,9 +121,7 @@ pub fn compose(comptime handlers: anytype) type {
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
-            var out: []const type = &.{};
-            for (handlers, 0..) |handler, i| out = di.merge(out, di.signature("compose", handler, if (i == 0) arity else 1).needs);
-            return out;
+            return needsOf("compose", handlers, arity, 1);
         }
 
         pub fn call(env: anytype, args: anytype) Composed(0, di.types(@TypeOf(args))) {
@@ -149,7 +154,7 @@ pub fn orElse(comptime handler: anytype, comptime fallback: anytype) type {
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
-            return di.merge(di.signature("orElse", handler, arity).needs, di.signature("orElse", fallback, arity + 1).needs);
+            return needsOf("orElse", .{ handler, fallback }, arity, arity + 1);
         }
 
         pub fn call(env: anytype, args: anytype) Fallback(di.types(@TypeOf(args))).Return {

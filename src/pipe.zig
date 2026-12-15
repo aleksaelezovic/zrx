@@ -94,14 +94,18 @@ fn operatorName(comptime Op: type) []const u8 {
 }
 
 pub fn isPipe(comptime T: type) bool {
-    return @typeInfo(T) == .@"struct" and @hasDecl(T, "zrx_pipe");
+    return @typeInfo(T) == .@"struct" and @hasField(T, "ops") and T == Pipe(@FieldType(T, "ops"));
+}
+
+inline fn isBoundary(comptime S: type) bool {
+    return @hasDecl(S, "zrx_boundary");
 }
 
 /// Whether any stage in the tuple is or contains a task boundary.
 pub fn anyBoundary(comptime Chains: type) bool {
     @setEvalBranchQuota(di.quota);
     for (di.types(Chains)) |C| {
-        if (@hasDecl(C, "zrx_boundary") or (@hasDecl(C, "has_boundary") and C.has_boundary)) return true;
+        if (isBoundary(C) or (@hasDecl(C, "has_boundary") and C.has_boundary)) return true;
     }
     return false;
 }
@@ -207,7 +211,7 @@ fn Operators(comptime Given: type) type {
             .{ i, @typeName(Op) },
         ));
         const name = operatorName(Op);
-        if (!@hasDecl(Op, "Stage")) @compileError(name ++ ": declare `pub fn Stage(comptime Env: type, comptime In: type) type`");
+        if (!std.meta.hasFn(Op, "Stage")) @compileError(name ++ ": declare `pub fn Stage(comptime Env: type, comptime In: type) type`");
         parts[i] = if (isPipe(Op)) di.types(@FieldType(Op, "ops")) else &[_]type{Op};
     }
     return Joined(&parts);
@@ -217,7 +221,6 @@ pub fn Pipe(comptime Ops: type) type {
     return struct {
         ops: Ops,
 
-        pub const zrx_pipe = {};
         pub const zrx_operator = "pipe";
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
@@ -325,7 +328,7 @@ fn Plan(comptime Ops: type, comptime Env: type, comptime In: type) type {
             for (0..n, &parts) |j, *part| {
                 const Stage = stages[j];
                 const inner: []const type = if (@hasDecl(Stage, "Tasks")) di.types(Stage.Tasks(Cursor(Tail, j + 1))) else &.{};
-                part.* = if (@hasDecl(Stage, "zrx_boundary")) &[_]type{Segment(Tail, j)} ++ inner else inner;
+                part.* = if (isBoundary(Stage)) &[_]type{Segment(Tail, j)} ++ inner else inner;
             }
             return Joined(&parts);
         }
@@ -342,7 +345,7 @@ fn Plan(comptime Ops: type, comptime Env: type, comptime In: type) type {
             var collector = parent;
             comptime var pos = 0;
             inline for (stages, 0..) |S, j| {
-                const boundary = @hasDecl(S, "zrx_boundary");
+                const boundary = isBoundary(S);
                 if (boundary) {
                     members[pos] = .{
                         .states = &self.states,
@@ -383,7 +386,7 @@ fn Plan(comptime Ops: type, comptime Env: type, comptime In: type) type {
 
                 const Here = @This();
                 const S = if (i == n) void else stages[i];
-                const boundary = @hasDecl(S, "zrx_boundary");
+                const boundary = isBoundary(S);
                 const Next = Cursor(Tail, i + 1);
 
                 fn next(here: Here) Next {

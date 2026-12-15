@@ -15,6 +15,20 @@ These choices are made at compile time. A custom operator still implements
 [`Stage(Env, In)`](guide.md#writing-your-own). The pipe and task supervisor
 do not dispatch on built-in operator names.
 
+## Which types belong to zrx
+
+Zig gives each struct declaration its own identity. The pipe and route
+checks reconstruct the expected type from the tuple or case and compare
+it with `==`, as the batch and line checks do. Two structs can have
+identical fields and still describe different work.
+
+Programs, systems, rescues and inspection records carry a private marker
+specialized for the declaring type. Copying the declaration onto another
+type leaves the original owner in the marker. For example, a custom
+runnable still receives its values through `run`, and an operator that
+embeds a pipe still controls its own `Stage`. The [system tests](../tests/programs.zig)
+and [inspection tests](../tests/inspection.zig) exercise those boundaries.
+
 ## One signature for a handler
 
 A handler such as `fn add(scale: Scale, offset: Offset, again: Scale, item: u32) u32`
@@ -24,6 +38,12 @@ has three leading parameters and needs two values. For a one-item call,
 parameter `u32`. The stage binds the two values once. The call passes the
 first value in both positions. The function can use a generic data type
 without changing the dependency list.
+
+Dependency keys match exactly. For data, `di.accepts` also checks optional
+wrapping, error subsets and compatible pointers, including pointers to
+arrays passed as slices. It checks the declared types before instantiating
+a generic handler so a mismatch can identify the operator and the two
+types. Zig checks the call itself.
 
 A combinator binds the union of its children's requirements. Each child sees
 only its own keys in the same order used to infer its result type. This
