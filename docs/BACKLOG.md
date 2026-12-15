@@ -285,9 +285,6 @@ A handler of your own over `std.math` is a few lines.
 
 ## Testing
 
-- **proposed** Property tests and fuzzing: a program against a loop by hand
-  over `std.testing.fuzz`, starting with `batch(3)`, `flatten()`,
-  `take(n)`, which is the first `n` items.
 - **proposed** A bounded model of one queue between two segments (TLA+ or
   the like), its counterexamples turned into tests in `tests/flow.zig`.
 - **gap** No test holds the safeguard in `zrx.testing.Clock.waitingAt` for
