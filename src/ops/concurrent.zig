@@ -28,10 +28,14 @@ fn Concurrent(comptime count: usize, comptime P: type) type {
             return .{op.pipe};
         }
 
+        fn replace(_: Op, parts: anytype) Concurrent(count, @TypeOf(parts[0])) {
+            return .{ .pipe = parts[0] };
+        }
+
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
 
         pub const zrx_meta = .{ .zrx = .{
-            .subpipes = .{ .get = children },
+            .subpipes = .{ .get = children, .replace = replace },
             .boundary = true,
             .concurrent = .{ .workers = count },
         } };

@@ -556,10 +556,14 @@ pub fn serve(sub: anytype) Serve(core.NormalizedPipe("http.serve", @TypeOf(sub))
 
 fn Serve(comptime P: type) type {
     return struct {
-        pub const zrx_meta = .{ .zrx = .{ .subpipes = .{ .get = children } } };
+        pub const zrx_meta = .{ .zrx = .{ .subpipes = .{ .get = children, .replace = replace } } };
 
         fn children(op: Op) struct { P } {
             return .{op.pipe};
+        }
+
+        fn replace(_: Op, parts: anytype) Serve(@TypeOf(parts[0])) {
+            return .{ .pipe = parts[0] };
         }
 
         pub const zrx_inspection = @import("../inspection/metadata.zig").declare(@This(), .{ .paths = paths });
