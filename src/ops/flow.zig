@@ -292,6 +292,7 @@ fn Dispatch(comptime kind: enum { branch, route }, comptime Cs: type) type {
             const Paths = @Tuple(&paths);
             const Predicates = @Tuple(&predicates);
             return struct {
+                pub const zrx_meta = .{ .zrx = .{ .chains = di.types(Paths) } };
                 pub const Output = First;
 
                 chains: Paths,

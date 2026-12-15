@@ -1,4 +1,8 @@
 //! Read public facts from a declaration's zrx_meta.zrx namespace.
+pub const Graph = @import("inspection.zig").Graph;
+/// The chain types used by run, specialized with the supplied binding types.
+pub const specialize = @import("program.zig").specialize;
+
 fn Facts(Decl: type) type {
     if (@typeInfo(Decl) != .@"struct" or !@hasDecl(Decl, "zrx_meta")) return @TypeOf(.{});
     const T = @TypeOf(Decl.zrx_meta);

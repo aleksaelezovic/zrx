@@ -76,6 +76,7 @@ fn PerItem(comptime kind: enum { each, using }, comptime make: anytype, comptime
                 @compileError(zrx_operator ++ ": the sub-pipe contains a task boundary, but it lives for one item; keep it synchronous and put task boundaries outside " ++ zrx_operator ++ "(...)");
 
             return struct {
+                pub const zrx_meta = .{ .zrx = .{ .chains = &[_]type{Chain} } };
                 pub const Output = if (kind == .each) sources.Tagged(di.signature(zrx_operator, make, 1).data[0] orelse In, T) else T;
 
                 op: *const Op,
@@ -293,6 +294,7 @@ fn Attempt(comptime Sub: type, comptime E: type, comptime Path: type) type {
             if (Fallback.has_boundary)
                 @compileError("attempt: the error path contains a task boundary, and a failure taken beyond it is no longer the item's; keep the path synchronous");
             return struct {
+                pub const zrx_meta = .{ .zrx = .{ .chains = &[_]type{ Chain, Fallback } } };
                 pub const Output = T;
 
                 chain: Chain,
@@ -379,6 +381,7 @@ fn Recover(comptime E: type, comptime P: type) type {
             if (Chain.has_boundary)
                 @compileError("recover: the error path contains a task boundary, and a failure taken beyond it is no longer the item's; keep the path synchronous");
             return struct {
+                pub const zrx_meta = .{ .zrx = .{ .chains = &[_]type{Chain} } };
                 pub const Output = In;
 
                 chain: Chain,

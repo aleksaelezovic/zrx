@@ -55,6 +55,7 @@ fn Concurrent(comptime count: usize, comptime P: type) type {
             if (Chain.has_boundary)
                 @compileError("concurrent: worker pipe contains a task boundary; keep it synchronous and put task boundaries outside concurrent(...)");
             return struct {
+                pub const zrx_meta = .{ .zrx = .{ .chains = &[_]type{Chain} } };
                 pub const Output = Chain.Output;
 
                 io: Io,

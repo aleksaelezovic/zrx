@@ -262,6 +262,7 @@ fn Plan(comptime Ops: type, comptime Env: type, comptime In: type) type {
     return struct {
         const Self = @This();
         const tracks_demand = di.has(Env, completion.Track);
+        pub const StageTypes = stages;
         pub const Input = In;
         pub const Output = stages[n - 1].Output;
         pub const has_boundary = anyBoundary(States);

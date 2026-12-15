@@ -594,6 +594,7 @@ fn Serve(comptime P: type) type {
                 "http.serve: the pipe contains a task boundary; a connection is served on one task, so put queue(...) and concurrent(...) around http.serve(...), not inside it",
             );
             return struct {
+                pub const zrx_meta = .{ .zrx = .{ .chains = &[_]type{Chain} } };
                 pub const Output = End;
 
                 op: *const Op,
