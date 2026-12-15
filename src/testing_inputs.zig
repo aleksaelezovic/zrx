@@ -62,8 +62,9 @@ fn size(T: type) usize {
         },
         .array => |arr| {
             if (arr.sentinel_ptr != null) unsupported(T);
+            if (arr.len == 0) return 1;
             const radix: comptime_int = size(arr.child);
-            if (radix == 1 or arr.len == 0) return 1;
+            if (radix == 1) return 1;
             if (radix == 0) return 0;
             for (0..arr.len) |_| count = bounded(count * radix);
         },

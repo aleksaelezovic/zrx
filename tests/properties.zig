@@ -92,3 +92,9 @@ test "signed endpoints, sparse enums, early stop on a large domain" {
     z.program(every(u20), .{ z.take(2), z.forEach(support.record(u20)) }).run(.{&first});
     try first.expect(&.{ 0, 1 });
 }
+
+test "every emits one empty array even when the element domain exceeds usize" {
+    var out: support.Recorder([0]u64) = .{};
+    z.program(every([0]u64), .{z.forEach(support.record([0]u64))}).run(.{&out});
+    try out.expect(&.{.{}});
+}
