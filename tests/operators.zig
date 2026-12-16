@@ -194,6 +194,31 @@ test "batch groups items and flushes the remainder at the end" {
     try sizes.expect(&.{ 3, 3, 1 });
 }
 
+fn checkBatchedPrefix(input: []const u8, limit: usize) !void {
+    var seen: support.Recorder(u8) = .{};
+    program(fromSlice(input), .{ batch(3), flatten(), take(limit), forEach(support.record(u8)) }).run(.{&seen});
+    try seen.expect(input[0..@min(input.len, limit)]);
+}
+
+test "batch, flatten and take preserve the input prefix across batch boundaries" {
+    // Exercise every stop position in full and partial batches on ordinary test runs.
+    const input = "abcdefghijk";
+    for (0..input.len + 1) |len| {
+        for (0..len + 2) |limit| try checkBatchedPrefix(input[0..len], limit);
+        try checkBatchedPrefix(input[0..len], std.math.maxInt(usize));
+    }
+}
+
+test "fuzz batch, flatten and take against a slice prefix" {
+    try std.testing.fuzz({}, struct {
+        fn check(_: void, smith: *std.testing.Smith) !void {
+            var bytes: [256]u8 = undefined;
+            const len = smith.slice(&bytes);
+            try checkBatchedPrefix(bytes[0..len], smith.valueRangeAtMost(u32, 0, len + 1));
+        }
+    }.check, .{});
+}
+
 test "drain ends a pipe" {
     var tapped: Numbers = .{};
     try support.run(program(range(u32, 0, 3), pipe(.{ tap(audit), drain() })), .{Audit{ .seen = &tapped }});

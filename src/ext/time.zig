@@ -165,6 +165,7 @@ fn Throttle(comptime window: Io.Duration) type {
     return struct {
         const Op = @This();
         pub const zrx_operator = "time.throttle";
+        pub const zrx_inspection = @import("../inspection/metadata.zig").forwarding(@This());
 
         pub fn Stage(comptime Env: type, comptime In: type) type {
             if (!di.has(Env, Io)) @compileError("time.throttle: needs `std.Io` to read the clock; pass `io` to `run(.{ io, ... })`");

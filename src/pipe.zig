@@ -67,6 +67,7 @@
 //! store a `Flow` and later choose between it and a constant: `E!Flow` travels
 //! through memory until inlining removes it, and that shape stops the
 //! optimizer from doing so. `zig build zero-overhead` guards the operators here.
+const metadata = @import("inspection/metadata.zig");
 const std = @import("std");
 const Io = std.Io;
 const di = @import("di.zig");
@@ -223,8 +224,13 @@ pub fn Pipe(comptime Ops: type) type {
 
         pub const zrx_operator = "pipe";
 
-        pub fn Stage(comptime Env: type, comptime In: type) type {
-            @setEvalBranchQuota(di.quota);
+        pub const zrx_inspection = metadata.declare(@This(), .{
+            .stage = inspectedStage,
+            .validator = metadata.validators(Ops),
+        });
+        pub const Stage = metadata.Standalone(@This()).Stage;
+
+        fn inspectedStage(comptime Env: type, comptime In: type) type {
             return Plan(Ops, Env, In);
         }
     };
@@ -245,7 +251,7 @@ fn Plan(comptime Ops: type, comptime Env: type, comptime In: type) type {
                 "pipe: `{s}` at position {d} comes after the terminal operator `{s}`; nothing flows past a terminal operator",
                 .{ name, i, if (i == 0) "upstream" else ops[i - 1].zrx_operator },
             ));
-            const S = Op.Stage(Env, Item);
+            const S = metadata.stage(Op, Env, Item);
             if (!@hasDecl(S, "Output") or @TypeOf(S.Output) != type)
                 @compileError(name ++ ": declare `pub const Output` in the stage with the emitted type, or `zrx.End` for a terminal");
             if (@hasDecl(S, "Storage") and !@hasDecl(S, "init"))
@@ -262,6 +268,8 @@ fn Plan(comptime Ops: type, comptime Env: type, comptime In: type) type {
     return struct {
         const Self = @This();
         const tracks_demand = di.has(Env, completion.Track);
+        pub const PipeType = Pipe(Ops);
+        pub const StageTypes = stages;
         pub const Input = In;
         pub const Output = stages[n - 1].Output;
         pub const has_boundary = anyBoundary(States);

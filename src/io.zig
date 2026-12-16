@@ -85,6 +85,7 @@ pub fn write(comptime Role: type, comptime format: []const u8) Text("write", Rol
 fn Text(comptime who: []const u8, comptime Role: type, comptime format: []const u8, comptime flush: enum { every_item, at_end }) type {
     WriterRole.expect(who, Role);
     return struct {
+        pub const zrx_inspection = @import("inspection/metadata.zig").declare(@This(), .{ .emission = .terminal });
         pub const zrx_meta = .{ .zrx = .{ .format = format } };
 
         const Op = @This();

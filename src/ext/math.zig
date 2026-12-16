@@ -68,6 +68,7 @@ pub fn clamp(comptime lo: anytype, comptime hi: anytype) type {
         .{ who, lo, hi },
     ));
     return struct {
+        pub const zrx_meta = .{ .math = .{ .clamp = .{ .lo = lo, .hi = hi } } };
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
@@ -270,6 +271,7 @@ fn Power(comptime is_checked: bool, comptime n: anytype) type {
     ));
     const exponent: comptime_int = n;
     return struct {
+        pub const zrx_meta = .{ .math = .{ .power = .{ .operand = n, .checked = is_checked } } };
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {

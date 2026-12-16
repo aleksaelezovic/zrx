@@ -4,6 +4,9 @@
 - [Pipes](#pipes)
 - [Programs and systems](#programs-and-systems)
 - [Inspecting a program](#inspecting-a-program)
+- [Layout and flow counts](#layout-and-flow-counts)
+- [Compile-time proofs](#compile-time-proofs)
+- [Exhaustive testing and fuzzing](#exhaustive-testing-and-fuzzing)
 - [Sources](#sources)
 - [Operators](#operators)
 - [Handler combinators](#handler-combinators)
@@ -207,6 +210,13 @@ the program can implement them by narrowing the input slice.
 The graph describes declared possibilities. Predicates, error handling and
 runtime inputs determine which paths an item actually takes.
 
+A source node exposes its output type in `item` when known. An operator
+node's `emission` describes the relationship of every emitted value to
+its input, including values pushed by `finish`. The same classification
+is available as `zrx.meta.emission(Op)`. Only a declaration owned by
+the operator can establish it. Neither order nor count follows from
+this field. Sub-pipes describe their own emissions through graph paths.
+
 ### Publishing operator metadata
 
 A custom operator can expose the handler it calls in a public `zrx_meta`
@@ -244,8 +254,12 @@ through `zrx.ext.math.meta.reduction(h)` (`op`, `checked`).
 
 `zrx.meta.facts(Decl)` returns the raw `zrx` record, or an empty record.
 Other optional fields used by built-ins are `boundary` (a task boundary),
+`concurrent.workers`, `queue.capacity`, `queue.storage`,
 `format` (a text sink's format), `steps` (a composition's handlers),
 `field` (a projected field), and `comparison` with its `operand`.
+Logical combinators expose `junction` and `predicates`. A `require` publishes
+`predicate` and `failure`. The math namespace includes `clamp.lo`,
+`clamp.hi` and `power` with its operand and checked flag.
 Extension-owned fields are ordinary Zig fields, accessible directly, for
 example `DeductFee.zrx_meta.billing.unit`. These declarations describe
 compile-time facts and can be read before supplying run bindings.
@@ -266,6 +280,271 @@ The package includes `tools/view_graph.zig`. The viewer calls Graphviz's `dot` e
 and select `kind == .refund` to follow its negated cents to the shared sum.
 The DOT export needs only Zig.
 
+## Layout and flow counts
+
+These are separate opt-in queries. For the unmodified chain, give
+`zrx.ext.perf.layout` the type of the bindings you would pass to `run`.
+For example, on a program with one worker pool and one queue,
+
+```zig
+const perf = zrx.ext.perf;
+const layout = perf.layout(app, @TypeOf(deps));
+const workers = layout.stage("concurrent").workers.?;
+const bytes = layout.stage("queue").queue.?.inline_bytes;
+try layout.write(writer);
+```
+
+Layout resolves the stage types at compile time. It opens no files and
+acquires no resources. `queue(&slots)` reports caller storage and zero
+inline bytes. A slice occupies a descriptor in each slot. Retained data,
+task stacks and allocations are separate. A parent can contain its worker
+chains and an inline buffer. Do not sum these overlapping sizes.
+
+To count actual inputs, use a fresh report and the normal execution
+boundary. For a successful run, with a separate writer for JSON,
+
+```zig
+var report: perf.Report(@TypeOf(app)) = .{};
+perf.measured(app).run(deps ++ .{&report});
+try report.write(writer, .succeeded);
+```
+
+The app chooses the outcome from its own rescue or status. Pass `.failed`
+when the run failed. Read the report after `run` returns. It needs no
+clock. Reusing a report adds to its counters. Reset it with `report = .{};`
+between runs. A sink can fail after all counters have finished, so the
+caller supplies the outcome even when every count is present.
+The measured program runs real handlers and produces real effects.
+Both queries accept zrx programs and systems of zrx programs.
+
+Use `report.stage("filter").pushes` for a unique filter. With several
+maps, iterate their indices in the current build. Both the layout and
+the report type expose `indices`. Keep positions out of saved settings.
+
+```zig
+const Report = @TypeOf(report);
+for (Report.indices("map")) |i| {
+    try writer.print("{s}  {d} pushes\n", .{ Report.sites[i].path, report.samples[i].pushes });
+}
+```
+
+- The flow JSON gives `next_pushes` for a direct successor in the same
+  pipe when the counts are complete. Divide by nonzero filter inputs for
+  selectivity. A narrowed slice can bypass pushes entirely. Its
+  `narrowed` counter records that shortcut.
+- Children of `each` and `using` publish per item. Workers in a pool
+  share a sample for each declaration and can contend on those updates.
+  See the [measurements for cheap nested work](spec-perf.md#per-item-publication).
+- Each instance publishes its local push count once at finish. A skipped
+  finish loses that instance's count. Only a mismatch between `started`
+  and `finished` marks the counters partial. A failed run can have complete
+  counts and a handled failure can leave incomplete counts. Check
+  `outcome` separately. Counts wrap at the target's `usize` width.
+- These counts cannot establish queue occupancy, wait time, CPU cost or
+  throughput. Benchmark the original program for speed. The
+  [manifest experiment](../examples/file-integrity-manifest/README.md#benchmarking)
+  measures explicit variants, validates output and applies application
+  budgets.
+
+See the [design record](spec-perf.md) for the metadata contracts,
+the JSON fields and measurement limits.
+
+## Compile-time proofs
+
+Use `zrx.ext.proof` to require a property at the exact point where it
+matters. The [pricing example](../examples/proof/main.zig) drops prices
+below 10 cents and gives a 20-cent discount on prices of 100 cents or more.
+
+```zig
+const proof = zrx.ext.proof;
+const sub = zrx.ext.math.sub;
+
+const app = program(fromSlice(&prices), .{
+    route(.{
+        when(ge(100), .{map(proof.fits(sub(20)))}),
+        otherwise(.{filter(ge(10))}),
+    }),
+    proof.assert(ge(10)),
+    print(Stdout, "{d} cents\n"),
+});
+```
+
+For `u32` prices, subtracting 20 in the first arm gives 80 through
+4,294,967,275. The other arm gives 10 through 99. The interval after
+the join therefore starts at 10. This reasoning covers the declared
+type independently of the sample prices and stream length.
+
+Compiling `app.run(deps)` or a containing `system.run(deps)` enforces
+every explicit claim, including claims inside sub-pipes. No extra call
+or binding is needed. An unknown result fails the build too. An assertion
+never starts calling a predicate at runtime. Lower the second threshold to 5
+and the diagnostic includes
+
+```text
+assert #7 expects >= 10 at filter #5 in otherwise 1, known range 5..4294967275
+```
+
+Choose the behavior you need at each position.
+
+| Form | What happens |
+|---|---|
+| `filter(ge(10))` | Drops smaller items at runtime. |
+| `map(require(ge(10), error.Invalid))` | Returns an item error for a smaller value. |
+| `proof.assert(ge(10))` | Requires compile-time evidence for every arriving item. |
+| `map(proof.fits(sub(20)))` | Requires that the integer subtraction fits here, then runs the ordinary handler. |
+| `map(math.checked.sub(20))` | Reports overflow at runtime through its usual error union. |
+
+An existing runtime guard can be the evidence. For example, this
+[pipe](../tests/proof.zig) checks external data once and uses the
+resulting bound twice.
+
+```zig
+const discount = pipe(.{
+    map(require(ge(30), error.InvalidPrice)),
+    map(proof.fits(sub(20))),
+    proof.assert(ge(10)),
+});
+```
+
+An assertion establishes no new fact by itself. A derived bound says
+nothing about how many items arrive, termination, effects, or the absence
+of other errors. Use `proof.fits` on each intermediate operation you want to
+check, including steps of a composed map. For example,
+`map(compose(.{ field(.cents), proof.fits(sub(250)) }))` needs evidence on
+`.cents`. A bound on `.id` cannot satisfy it.
+
+### Restoring a bound
+
+A custom operator can emit different values, even during `finish`. If
+its output is `u32`, the checker can start again at `0..4294967295`.
+A new guard then establishes the evidence that the next step needs.
+
+```zig
+const guarded = pipe(.{
+    custom,
+    filter(ge(10)),
+    proof.assert(ge(10)),
+    map(proof.fits(sub(10))),
+});
+```
+
+The same pattern works after `scan` and `fold`. Use
+`map(require(ge(10), error.Low))` when a small value should fail
+instead of being dropped. These guards change runtime behavior.
+Choose one only if it expresses the intended handling of invalid data.
+
+### Inspecting findings
+
+Both reports accept a program or system, including one with unmet claims.
+
+- `proof.report(app)` gives a preview before supplying bindings. It reads
+  declarations only. A custom operator's output type may still be unknown.
+- `proof.reportWith(app, deps)` uses the binding types and specialized
+  stages that `app.run(deps)` would use. Supply valid bindings, including
+  dependencies of sinks. No resources are acquired and no items are sent.
+  Ordinary type or binding errors can still prevent specialization.
+
+```zig
+const findings = proof.reportWith(app, deps);
+for (findings) |f| {
+    std.debug.print("{s} {s}\n", .{ @tagName(f.status), f.message });
+}
+```
+
+`program` is the path of member indices in a system, such as `&.{ 1, 0 }`
+for the first program of the second member. Its diagnostics start with
+`program[1][0]`. It is empty for a standalone
+program. Reports cover zrx programs. Other runnable implementations are
+opaque. Each finding names a local graph `node`, an optional composition
+`step` and the relevant `arm`. Indices start at zero. `cause` and
+`cause_step` locate the evidence. `kind` is `.assertion`, `.arithmetic`
+or `.unsupported`.
+
+| Status | Evidence |
+|---|---|
+| `.proven` | The available facts establish the claim. |
+| `.unproven` | A known range is too wide. It may include unreachable values, so the result alone supplies no counterexample. |
+| `.unknown` | The checker lacks a type, a rule or evidence about an opaque operation. |
+
+At `run`, only a `required` finding with status `.unproven` or `.unknown`
+blocks compilation. Plain and checked arithmetic without `proof.fits`
+is advisory. The [design record](spec-proof.md) explains the trust
+boundary and how the planner supplies evidence.
+
+### What the checker follows
+
+- Integer comparisons `eq`, `ne`, `lt`, `le`, `gt`, `ge`, their logical
+  combinations with `not`, `all`, `any`, and direct field projections.
+  A route's first matching arm receives the facts of its guard and
+  earlier misses. A join keeps an interval covering every emitting arm.
+- `filter`, `takeWhile` and boolean `require` can narrow the range.
+  A finding predicate can change the item type. A `tap`, `queue`,
+  `skip`, `take`, `takeLast`, `distinct`, `sorted`, `top`, `time.throttle`, `debounce`
+  or the normal path of `recover` preserves the value. `batch` and
+  `batchWithin` group element facts. `flatten` restores them.
+- `math.add`, `sub`, `mul`, `div`, `mod`, `neg`, `abs`, `pow` and `clamp`
+  over integers with integer operands, including available checked forms.
+  `proof.fits` accepts plain transforms inside `map`, directly or in `compose`.
+- A handwritten map loses the input relationship. An explicit integer
+  return type still gives its full range. A later comparison can restore
+  a bound. Keep claims in the declared graph. A custom operator calling
+  a stage directly cannot hide an annotated pipe inside that stage.
+
+Prefer composing known helpers. [Publish metadata](#publishing-operator-metadata)
+on custom logic for inspection. Publishing a handler alone gives no rule
+for what a custom operator emits, including during `finish`.
+
+## Exhaustive testing and fuzzing
+
+Use `zrx.testing.every(T)` and `zrx.testing.fuzz(T)` as sources for
+the same ordinary test pipe. The [property tests](../tests/properties.zig)
+use a single inventory law for both. With the usual aliases and a
+`fn checkTransition(input: Input) !void` handler, the tests look like this.
+
+```zig
+const every = zrx.testing.every;
+const fuzz = zrx.testing.fuzz;
+
+test "every transition" {
+    try support.run(program(every(Input), .{forEach(checkTransition)}), .{});
+}
+
+test "generated transitions" {
+    try std.testing.fuzz({}, struct {
+        fn check(_: void, smith: *std.testing.Smith) !void {
+            try support.run(program(fuzz(Input), .{forEach(checkTransition)}), .{smith});
+        }
+    }.check, .{});
+}
+```
+
+Here [`support.run`](../tests/support.zig) is the repository test helper
+that returns failures to the test. Application code can use its ordinary
+`run` and `rescue` bindings. A composite handler can publish a reusable
+law under a domain namespace such as `Inventory.zrx_meta.inventory.law`.
+Select the law explicitly. It grants no graph rule.
+
+`every(T)` enumerates one value at a time. It accepts integers, booleans,
+exhaustive enums, tagged unions, fixed arrays and records of supported
+types. The number of cases must be positive and fit in `usize`. Counts
+grow quickly. Exhaustive coverage requires the consumer to process the
+entire stream without errors or early stop. All items share a run. Use
+`each`, `using` or a fresh program inside the test handler when state must
+start over for each case.
+
+`fuzz(T)` reads one `smith.value(T)` from the supplied
+`*std.testing.Smith`. Use a type supported by Zig's generator. Run a
+fresh program inside each `std.testing.fuzz` callback. For variable-length
+input, draw into a fixed buffer with `smith.slice` and pass the populated
+slice to a reference check.
+
+Run `zig build test-properties` for ordinary checks and
+`zig build test-properties --fuzz=10000` for a bounded fuzz run.
+The tests check all 512 inventory transitions and every binary input
+through length five with every `u3` limit for `batch(3)`, `flatten()`
+and `take(n)`. The fuzz runs sample additional inputs. Neither result
+implies correctness for longer streams.
+
 ## Sources
 
 | Source | Items |
@@ -275,6 +554,7 @@ The DOT export needs only Zig.
 | `range(T, first, end)` | Integers in `[first, end)`. |
 | `fromIterator(&iterator)` | `iterator.next()` until null; `next` may return `?T` or `E!?T`. |
 | `fromProducer(T, producer)` | Whatever `producer(deps..., out)` pushes with `out.push(item)`. |
+| [`stoppable(source, io)`](#stopping-a-source-from-outside) | Wrap a source that asks for `zrx.Stop`. Pass `.ref()` as the source and call `.shutdown()` on the wrapper. |
 | `merge(.{ a, b })` | The items of several sources as they arrive. With more than one, each source runs as a task (needs `std.Io` with concurrency) and they take turns pushing. Once a push is answered `.done`, the other sources are cancelled where they wait. |
 | `mergeTagged(T, .{ .a = x, .b = y })` | `merge`, with every item marked by the source it came from; see [below](#knowing-where-an-item-came-from). |
 | `lines(Role, n)` | The text lines of a reader; see [Input and output](#input-and-output). |
@@ -776,14 +1056,51 @@ the stream (`fold`, `batch`) is still pushed and is refused by the stage that
 is done; a handler between the two may run for it. (A `route` whose cases
 rejoin drops such a value itself once the pipe after it is done.)
 
-To stop a run from outside, cancel the task that called `run`. With a task boundary,
+For a hard stop, cancel the task that called `run`. With a task boundary,
 the run fails with `error.Canceled` under the rules in
 [what a run guarantees](#what-a-run-guarantees), and its rescue is given that. Without a boundary or a
 multi-source `merge`, cancellation is handled by the source and handlers
 through their own `Io` calls. To stop
-*gracefully*, end the source. Queues drain, timed operators emit their pending
+*gracefully*, [end the source](#stopping-a-source-from-outside). Queues drain, timed operators emit their pending
 values, and the stream finishes as described in the spec's
 [graceful-end guarantee](spec-segments.md#guarantees).
+
+### Stopping a source from outside
+
+Wrap a source that asks for [`zrx.Stop`](#stopping-a-producer-when-its-consumers-finish).
+Here the faster of two periodic inputs has its own shutdown control.
+
+```zig
+var fast = zrx.stoppable(time.ticks(.fromSeconds(1)), io);
+const slow = time.ticks(.fromSeconds(60));
+const app = program(merge(.{ fast.ref(), slow }), .{
+    queue(16),
+    forEach(report),
+});
+```
+
+While the fast source is running, call `fast.shutdown()` from another
+task. The slow input keeps running. Wrap each input separately for
+independent control, or wrap the whole merge to stop both together.
+
+`fast.ref()` borrows the wrapper. Keep `fast` at a stable address and
+its `io` alive while any reference is in use. Pass `&fast` to a task
+that will call `shutdown()`. Copying the wrapper would give the task
+a different object.
+
+A request reaches all active calls through that wrapper. Each call
+unregisters automatically when its source returns, including on error
+or cancellation. The next run starts fresh. Calling `shutdown()` while
+idle does nothing, so a request made immediately after launching a task
+can arrive too early. If startup order matters, have the producer signal
+when it starts.
+
+Call `shutdown()` from an ordinary task. It asks for an end to input.
+Wait for `run` to return to know that teardown is over. A push may already
+be in progress. Every waiting input of a merge must cooperate, even though
+just one asking for `Stop` makes the merge accept a wrapper. A blocked
+read that ignores `Stop` can still hold the run open. For a deadline,
+request shutdown first and cancel the task running the program if needed.
 
 ## Concurrency and backpressure
 
@@ -932,7 +1249,9 @@ and a wait on another may not be woken.
 Once it signals, return normally so the program can finish. Continue to
 stop when `out.push` answers `.done`, and propagate cancellation and input
 errors. The signal applies to downstream completion across task boundaries.
-In a synchronous pipe the producer learns about completion through `push`.
+In a synchronous pipe the producer learns about downstream completion through
+`push`. A [shutdown request](#stopping-a-source-from-outside) reaches
+`Stop` even in a synchronous pipe.
 
 A custom source can declare `pub const zrx_stop_source = true` and get
 `zrx.Stop` from its source environment. If sources are merged, each source

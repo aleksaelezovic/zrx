@@ -47,11 +47,6 @@ item starts when the owner picks it up.
 
 ## Core
 
-- **proposed** Stopping a source from outside, so that a signal or a
-  timeout ends a run gracefully: the source is asked to end, and the run
-  ends as it does when the source returns. `timeout` and ending a run on
-  Ctrl-C wait for it.
-  [Segments: stopping from outside](spec-segments.md#stopping-from-outside)
 - **gap** A worker count for `concurrent` known only when the program
   starts. It is a compile-time count, so `http-bench` takes it as a build
   option. [HTTP benchmark](../examples/http-bench/README.md#what-this-app-needed-from-zrx)
@@ -80,10 +75,10 @@ item starts when the owner picks it up.
 - **proposed** `pairwise`, and `concat` of sources.
 - **proposed** `.publish` finding an existing destination before the run
   does its work, not only when it publishes.
-- **proposed** A compile-time check over the [program graph](guide.md#inspecting-a-program)
-  could carry facts between stages. A `filter(ge(10))` establishes that every
-  emitted integer is at least 10. If a later handler needs that bound after
-  a route rejoins, every emitting case must establish or preserve it.
+- **proposed** Extend [compile-time proofs](guide.md#compile-time-proofs) to
+  custom operators with independently verified rules for both `push` and
+  `finish`. Keep using the existing [metadata](guide.md#publishing-operator-metadata)
+  for descriptions. A published handler alone establishes no emission rule.
 - **proposed** An optimizer could apply ordered rewrite rules across the graph.
   [Narrowing a source](spec-composition.md#narrowing-a-source) already
   handles leading `skip` and `take` on a slice. Rewriting two consecutive
@@ -114,11 +109,11 @@ item starts when the owner picks it up.
 
 ## Time
 
-All of these need a task or stopping from outside, and the stage contract
-does not grow for them. [Time: not there](spec-time.md)
+All of these need a task, and the stage contract does not grow for them.
+[Time: not there](spec-time.md)
 
-- **out** `timeout`: it ends a run whose source is waiting, which is
-  stopping from outside.
+- **out** A `timeout` that requests [shutdown](spec-segments.md#stopping-from-outside)
+  on a deadline.
 - **out** `delay`: it holds items until their time, so it is a task
   boundary of its own.
 - **out** `sample`, and a throttle that emits the last item of a window:
@@ -263,7 +258,7 @@ A handler of your own over `std.math` is a few lines.
   [Log analyzer](../examples/multi-file-log-analyzer/README.md#what-this-app-needed-from-zrx)
 - **out** Environment variables, child processes, and a status that is an
   enum.
-- **out** Signals: ending a run on Ctrl-C waits for stopping from outside.
+- **out** Signals, including requesting shutdown on Ctrl-C.
 
 ## Collections
 
@@ -278,6 +273,20 @@ A handler of your own over `std.math` is a few lines.
 - **out** Room that grows, room on the heap, sorting on disk; a text key
   that is not a value.
 
+## Performance
+
+- **out** Exact queue occupancy and blocked time from flow counts. They
+  need observations inside the queue. See [flow](spec-perf.md#flow) and
+  [queue wait measurements in an app](#apps-and-examples).
+- **out** Per-stage timing, automatic tuning and hardware-derived defaults.
+  See [measurement choices](spec-perf.md#measurement-choices).
+- **out** Deferring all child counter publication until parent finish.
+  A skipped finish can hide completed work. See the
+  [aggregation experiment](spec-perf.md#per-item-publication).
+- **proposed** Consider publishing counts on return from an outer push
+  for deeply nested synchronous work inside a pool. Check the overhead
+  on single-item pipes and the [failure case](spec-perf.md#per-item-publication).
+
 ## Other extensions
 
 - **proposed** An HTTP client, a source of the lines of a TCP connection,
@@ -285,13 +294,8 @@ A handler of your own over `std.math` is a few lines.
 
 ## Testing
 
-- **proposed** Property tests and fuzzing: a program against a loop by hand
-  over `std.testing.fuzz`, starting with `batch(3)`, `flatten()`,
-  `take(n)`, which is the first `n` items.
 - **proposed** A bounded model of one queue between two segments (TLA+ or
   the like), its counterexamples turned into tests in `tests/flow.zig`.
-- **gap** No test holds the safeguard in `zrx.testing.Clock.waitingAt` for
-  a waiter that was woken and has not left the list.
 
 ## Apps and examples
 
@@ -301,6 +305,13 @@ A handler of your own over `std.math` is a few lines.
   The owner wanted it (2026-11-18), and later closed the one-billion-rows
   app because `http-bench` already compares zrx with plain `std`. Only
   `http-bench` has one.
+- **wanted** Review app code for custom logic already expressible with
+  [zrx combinators](guide.md#handler-combinators) and extension helpers.
+  Suggest a composition and show which facts it exposes. For example,
+  use `compose(.{ field(.cents), math.sub(250) })`. Check that types,
+  overflow, errors and effects agree. Keep custom code for domain logic
+  the primitives cannot express. Start with a review prompt or skill and
+  consider a static check for patterns it can recognize reliably.
 - **wanted** Check the guidance for writing an app: two new agents write
   the same app, one with the guidance and one without, and the results are
   compared.

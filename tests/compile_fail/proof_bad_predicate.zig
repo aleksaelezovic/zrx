@@ -1,0 +1,6 @@
+const z = @import("zrx");
+const p = z.ext.proof;
+
+test {
+    _ = p.assert(5);
+}

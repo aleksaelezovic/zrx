@@ -2,6 +2,7 @@
 //!
 //! Each returns a composite handler: a type usable wherever a handler function
 //! is. Composites forward the dependencies of the handlers they are built from.
+const metadata = @import("inspection/metadata.zig");
 const std = @import("std");
 const failure = @import("failure.zig");
 const di = @import("di.zig");
@@ -60,6 +61,7 @@ fn Junction(comptime kind: enum { not, all, any }, comptime predicates: anytype)
     const decisive = kind == .any;
     Handlers(who, predicates);
     return struct {
+        pub const zrx_meta = .{ .zrx = .{ .junction = kind, .predicates = predicates } };
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {
@@ -117,6 +119,14 @@ pub fn compose(comptime handlers: anytype) type {
     Handlers("compose", handlers);
     return struct {
         pub const zrx_meta = .{ .zrx = .{ .steps = handlers } };
+        pub const zrx_inspection = blk: {
+            for (handlers) |h| if (metadata.annotation(h)) |validator| {
+                var steps: @Tuple(di.types(@TypeOf(handlers))) = undefined;
+                for (handlers, 0..) |child, i| steps[i] = metadata.lowered(child);
+                break :blk metadata.declare(@This(), .{ .validator = validator, .lowered = compose(steps) });
+            };
+            break :blk metadata.declare(@This(), .{});
+        };
 
         pub const zrx_handler = {};
 
@@ -203,6 +213,7 @@ pub fn require(comptime predicate: anytype, comptime err: anytype) type {
     // Checks the predicate's shape where the combinator is written, not where it is used.
     const needs = di.signature("require", predicate, 1).needs;
     return struct {
+        pub const zrx_meta = .{ .zrx = .{ .predicate = predicate, .failure = err } };
         pub const zrx_handler = {};
 
         pub fn requires(comptime arity: usize) []const type {

@@ -232,6 +232,24 @@ nothing has no rescue to call.
     `rescue_returns_generic`, `rescue_returns_dependent` and
     `system_leaves`.*
 
+16. **External shutdown.** Calling `shutdown()` on a `stoppable` wrapper
+    wakes producers waiting on their `Stop` through that wrapper, including
+    in a synchronous pipe. An idle request has no effect. A later invocation
+    starts with fresh shutdown state, even if an earlier one is still
+    finishing. A separately wrapped sibling in a merge can still produce
+    items. Normal source return follows 7, and errors and caller cancellation
+    follow 2 and 3. Downstream completion applies only to the current run.
+    *Tests in `tests/flow.zig` cover "shutting down one merged source leaves
+    its sibling producing", "a downstream limit wakes a wrapped source
+    without shutting down its next run", "idle shutdown is ignored and the
+    same program can run after shutdown", "a run starting while a stopped
+    producer exits needs its own shutdown" and "shutdown drains a full queue
+    and reports the final batch before release". Tests in `tests/time.zig` cover
+    "shutdown wakes ticks on the producer clock and flushes a pending timed
+    batch", "shutting down a merge wakes independently wrapped ticks inside
+    it" and "one shutdown reaches active copies on different clocks after
+    another copy was cancelled".*
+
 ## Not promised
 
 A review finding against one of these is answered by pointing here.
@@ -382,19 +400,38 @@ lock, right before what it allows and after every step that can take time.
 
 ## Stopping from outside
 
-- **Hard stop is cancellation**: cancel the task that called `run`
-  (guarantees 2 and 3).
-- **Graceful stop is the source ending** *(proposed)*. There is one spelling
-  for "no more input": the source returns, and guarantee 7 does the rest. A
-  signal handler or a timeout asks the *source* to end; it does not talk to
-  the pipe. Graceful with a deadline: ask the source to end, then cancel the
-  run if it has not returned in time.
-- **A stop trigger for sources** *(proposed, later)*. A source that waits for
-  input cannot see a flag, so the library needs a way to end one from
-  outside: a type-keyed dependency and a source wrapper, composed from the
-  source contract.
-- A segment learns that its input stream is ending when its boundary has
-  drained. A handler that needs a flag of its own injects one.
+A hard stop cancels the task that called `run`. For a graceful stop the
+source returns normally. A caller with a deadline can request shutdown
+and then cancel the run if it has taken too long. See guarantees 2, 3,
+7 and 16. A request cannot interrupt an arbitrary read or a blocked
+push. An item can race with the request.
+
+`stoppable(source, io)` owns the source and a list of its active
+invocations. A program holds a copy of its source, as does a merge.
+Giving them `wrapper.ref()` lets them copy a pointer while the owner
+stays in place. The list lives in the wrapper. Each invocation keeps
+its own signal and links on its stack, with no allocation or extra task.
+
+The signal from downstream is shared by the inputs of a merge. Setting
+that signal on behalf of one input would wake its siblings. Each source
+call registers its local signal with both the wrapper and the enclosing
+`Stop`, if present. A request travels only from parent to
+child. This lets a wrapper around a whole merge reach nested wrappers.
+An input that ignores `Stop` still needs to return on its own.
+
+The wrapper has no event of its own. `shutdown()` visits the registered
+calls under the list mutex. A call that registers later has a fresh
+signal. Each signal remembers a request for the rest of its invocation.
+It sets its event before visiting its children. A child links
+itself before checking the event, so a concurrent parent request either
+finds the child or is visible to the check.
+
+A wake holds the list mutex through the last child so a returning source
+cannot reclaim its stack under it. Locks nest only toward newly created
+children. Deferred removal takes one lock at a time on every exit.
+Each signal wakes through its producer's `Io`, which can differ from
+the one the wrapper uses for its mutex. The scope and end of the stream
+follow their ordinary paths.
 
 ## Taken out: interrupting a segment that works for nothing
 
@@ -515,5 +552,3 @@ itself.
    writer of the library's own that put a cancel request back was added
    here and removed again: it corrupted short writes and dropped `sendFile`.
    `src/io.zig` is what `main` has.
-
-Stopping a source from outside remains a proposal.

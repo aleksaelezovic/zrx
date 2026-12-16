@@ -11,7 +11,7 @@ may still change.
 Requires exactly [Zig 0.17.0](https://ziglang.org/download/).
 
 ```sh
-zig fetch --save=zrx https://github.com/aleksaelezovic/zrx/archive/refs/tags/v0.3.0.tar.gz
+zig fetch --save=zrx https://github.com/aleksaelezovic/zrx/archive/refs/tags/v0.4.0.tar.gz
 ```
 
 Then import it in `build.zig`:

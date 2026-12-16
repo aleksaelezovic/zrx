@@ -1,4 +1,5 @@
 //! Programs: a source bound to a terminated pipe, run with its dependencies.
+const metadata = @import("inspection/metadata.zig");
 const std = @import("std");
 const Io = std.Io;
 const di = @import("di.zig");
@@ -54,19 +55,28 @@ pub fn Program(comptime S: type, comptime P: type, comptime Bindings: type) type
             return execute(self, self.bindings, env, if (rescued) .rescued else .values);
         }
 
-        fn runBound(self: *const Self, env: anytype, comptime _: bool) !void {
-            const Env = @TypeOf(env);
-            const Pipeline = P.Stage(Env, S.Item);
+        fn execution(Env: type) type {
+            const Pipeline = metadata.stage(P, Env, S.Item);
             if (Pipeline.Output != End) @compileError(
                 "program: the pipe must terminate, but it still emits `" ++ @typeName(Pipeline.Output) ++
                     "`; end it with forEach(...), drain() or another terminal operator",
             );
 
-            if (comptime !Pipeline.has_boundary) return Pipeline.drive(&self.pipe, env, &self.source, core.Closed{});
+            return struct {
+                pub const segmented = Pipeline.has_boundary;
+                pub const tracked = segmented and completion.sourceWantsStop(S);
+                pub const Chain = if (tracked) metadata.stage(P, di.Extend(Env, completion.Track), S.Item) else Pipeline;
+            };
+        }
 
-            const tracks_demand = comptime completion.sourceWantsStop(S);
+        fn runBound(self: *const Self, env: anytype, comptime _: bool) !void {
+            const Env = @TypeOf(env);
+            const plan = execution(Env);
+            const Chain = plan.Chain;
+            if (comptime !plan.segmented) return Chain.drive(&self.pipe, env, &self.source, core.Closed{});
+
+            const tracks_demand = plan.tracked;
             const stage_env = if (tracks_demand) di.extend(env, completion.Track{}) else env;
-            const Chain = P.Stage(@TypeOf(stage_env), S.Item);
             var chain: Chain = undefined;
             chain.init(&self.pipe, stage_env);
             const entry = chain.entry(core.Closed{});
@@ -90,8 +100,64 @@ pub fn Program(comptime S: type, comptime P: type, comptime Bindings: type) type
     };
 }
 
+/// The uninstrumented chains in declaration order. No bindings are acquired.
+pub fn specialize(App: type, Bindings: type) []const type {
+    var result: Chains = .{};
+    visit(App, Bindings, .bindings, &.{}, &result);
+    return result.items;
+}
+
+const Chains = struct {
+    items: []const type = &.{},
+
+    fn accept(c: *Chains, _: type, Chain: ?type, _: []const usize) void {
+        c.items = c.items ++ .{Chain.?};
+    }
+};
+
+/// One specialization walk for layout, diagnostics and run validation.
+/// With no binding types a visitor sees only declarations.
+pub fn visit(App: type, Given: ?type, input: resources.Input, path: []const usize, visitor: anytype) void {
+    @setEvalBranchQuota(di.quota);
+    if (!isOwn(App)) {
+        if (@TypeOf(visitor) == *Chains) @compileError("meta.specialize: use a zrx program or a system of zrx programs");
+        if (path.len == 0) @compileError("expected a zrx program or system");
+        return;
+    }
+    if (@hasField(App, "pipe")) {
+        if (@TypeOf(visitor) == *Validation and metadata.validator(@FieldType(App, "pipe")) == null) return;
+        const Chain = if (Given) |G| App.execution(resources.Resolved(@FieldType(App, "bindings"), G, input).Env).Chain else null;
+        return visitor.accept(App, Chain, path);
+    }
+    if (Given) |G| {
+        const R = resources.Resolved(@Tuple(&.{}), G, input);
+        for (App.checkedMembers(R.Env), 0..) |M, i|
+            visit(M, R.Env, if (R.rescued) .rescued else .values, path ++ .{i}, visitor);
+    } else {
+        for (di.types(@FieldType(App, "programs")), 0..) |M, i|
+            visit(M, null, input, path ++ .{i}, visitor);
+    }
+}
+
+const Validation = struct {
+    errors: []const u8 = "",
+
+    fn accept(v: *Validation, App: type, Chain: ?type, path: []const usize) void {
+        const V = metadata.validator(@FieldType(App, "pipe")).?;
+        const errors = V.errors(App, Chain.?, path);
+        if (errors.len != 0) v.errors = if (v.errors.len == 0) errors else v.errors ++ "\n" ++ errors;
+    }
+
+    fn check(App: type, Given: type) void {
+        var v: Validation = .{};
+        visit(App, Given, .bindings, &.{}, &v);
+        if (v.errors.len != 0) @compileError(v.errors);
+    }
+};
+
 /// Programs and systems both run inside the scope of their bindings.
 fn execute(target: anytype, defaults: anytype, given: anytype, comptime input: resources.Input) !void {
+    if (comptime input == .bindings) comptime Validation.check(@TypeOf(target.*), @TypeOf(given));
     const Body = struct {
         target: @TypeOf(target),
 
@@ -195,16 +261,21 @@ pub fn System(comptime Ps: type) type {
             return self.runBound(env, rescued);
         }
 
+        fn checkedMembers(Env: type) []const type {
+            if (members.len > 1 and !di.has(Env, Io)) @compileError("system: needs `std.Io` to run programs together; pass `io` to `run(.{ io, ... })`");
+            return members;
+        }
+
         /// `rescued`: whether a rescue stands outside this system. Its
         /// programs are told, and leave their own out.
         fn runBound(self: *const @This(), env: anytype, comptime rescued: bool) !void {
             const Env = @TypeOf(env);
-            if (members.len == 1) return runMember(&self.programs[0], env, rescued);
-            if (comptime !di.has(Env, Io)) @compileError("system: needs `std.Io` to run programs together; pass `io` to `run(.{ io, ... })`");
+            const checked = comptime checkedMembers(Env);
+            if (checked.len == 1) return runMember(&self.programs[0], env, rescued);
 
             const list = comptime blk: {
-                var types: [members.len]type = undefined;
-                for (members, 0..) |P, i| types[i] = Member(P, Env, rescued);
+                var types: [checked.len]type = undefined;
+                for (checked, 0..) |P, i| types[i] = Member(P, Env, rescued);
                 break :blk types;
             };
             var group: @Tuple(&list) = undefined;

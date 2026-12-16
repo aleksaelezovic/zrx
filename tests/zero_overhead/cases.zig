@@ -81,6 +81,34 @@ fn ran(runnable: anytype, deps: anytype) bool {
     return !failed;
 }
 
+// The hand loop publishes the same counters as the measured program.
+// Only local integers change while the items flow.
+const perf = zrx.ext.perf;
+fn countedApp(items: []const u32) @TypeOf(program(fromSlice(items), .{ filter(isEven), drain() })) {
+    return program(fromSlice(items), .{ filter(isEven), drain() });
+}
+const Counts = perf.Report(@TypeOf(countedApp(&.{})));
+
+pub fn countedFlow(comptime with_zrx: bool, items: []const u32, out: *[2]usize) void {
+    var report: Counts = .{};
+    if (with_zrx) {
+        perf.measured(countedApp(items)).run(.{&report});
+    } else {
+        inline for (&report.samples) |*s| _ = @atomicRmw(usize, &s.started, .Add, 1, .monotonic);
+        var kept: usize = 0;
+        for (items) |v| kept +%= @intFromBool(isEven(v));
+        inline for (&report.samples, .{ items.len, kept }) |*s, n| {
+            _ = @atomicRmw(usize, &s.pushes, .Add, n, .monotonic);
+            _ = @atomicRmw(usize, &s.finished, .Add, 1, .monotonic);
+        }
+    }
+    out.* = .{ report.samples[0].pushes, report.samples[1].pushes };
+}
+
+export fn same_counted(ptr: [*]const u32, len: usize, out: *[2]usize) void {
+    countedFlow(exported_with_zrx, ptr[0..len], out);
+}
+
 // --- per-item bindings -----------------------------------------------------
 
 fn scaleOf(value: u32) struct { Scale } {
@@ -103,6 +131,29 @@ pub fn scoped(comptime with_zrx: bool, items: []const u32, out: *u64) void {
 
 export fn same_using(ptr: [*]const u32, len: usize, out: *u64) void {
     scoped(exported_with_zrx, ptr[0..len], out);
+}
+
+pub fn claims(comptime with_zrx: bool, items: []const u32, out: *u64) void {
+    if (with_zrx) {
+        const proof = zrx.ext.proof;
+        run(program(fromSlice(items), .{
+            filter(zrx.ge(30)),
+            map(proof.fits(zrx.ext.math.sub(20))),
+            proof.assert(zrx.ge(10)),
+            fold(@as(u64, 0), add),
+            forEach(store),
+        }), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        for (items) |n| {
+            if (n >= 30) sum +%= n - 20;
+        }
+        out.* = sum;
+    }
+}
+
+export fn same_proof(ptr: [*]const u32, len: usize, out: *u64) void {
+    claims(exported_with_zrx, ptr[0..len], out);
 }
 
 // --- injected map, filter, fold ---------------------------------------------

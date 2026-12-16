@@ -22,6 +22,7 @@ pub const fromValue = sources.fromValue;
 pub const range = sources.range;
 pub const fromIterator = sources.fromIterator;
 pub const fromProducer = sources.fromProducer;
+pub const stoppable = sources.stoppable;
 pub const merge = sources.merge;
 pub const mergeTagged = sources.mergeTagged;
 pub const Tagged = sources.Tagged;
@@ -99,7 +100,9 @@ pub const lines = io.lines;
 
 /// Modules built on the contracts below. Each is compiled only when used.
 pub const ext = struct {
+    pub const perf = @import("ext/perf.zig");
     pub const graphviz = @import("ext/graphviz.zig");
+    pub const proof = @import("ext/proof.zig");
     pub const json = @import("ext/json.zig");
     pub const http = @import("ext/http.zig");
     pub const pattern = @import("ext/pattern.zig");
