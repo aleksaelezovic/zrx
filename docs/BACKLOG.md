@@ -305,6 +305,13 @@ A handler of your own over `std.math` is a few lines.
   The owner wanted it (2026-11-18), and later closed the one-billion-rows
   app because `http-bench` already compares zrx with plain `std`. Only
   `http-bench` has one.
+- **wanted** Review app code for custom logic already expressible with
+  [zrx combinators](guide.md#handler-combinators) and extension helpers.
+  Suggest a composition and show which facts it exposes. For example,
+  use `compose(.{ field(.cents), math.sub(250) })`. Check that types,
+  overflow, errors and effects agree. Keep custom code for domain logic
+  the primitives cannot express. Start with a review prompt or skill and
+  consider a static check for patterns it can recognize reliably.
 - **wanted** Check the guidance for writing an app: two new agents write
   the same app, one with the guidance and one without, and the results are
   compared.
