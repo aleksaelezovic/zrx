@@ -199,6 +199,25 @@ export fn same_grouped_fold(ptr: [*]const u32, len: usize, by: u32, out: *u64) v
     groupedFold(exported_with_zrx, ptr[0..len], by, out);
 }
 
+pub fn groupedType(comptime with_zrx: bool, items: []const u32, out: *u64) void {
+    if (with_zrx) {
+        const narrow = zrx.compose(.{ .{ zrx.constant(u8), collections.itself }, std.math.lossyCast });
+        run(program(fromSlice(items), .{ map(narrow), fold(@as(u64, 0), addByte), forEach(store) }), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        for (items) |value| sum +%= std.math.lossyCast(u8, value);
+        out.* = sum;
+    }
+}
+
+fn addByte(sum: u64, value: u8) u64 {
+    return sum +% value;
+}
+
+export fn same_grouped_type(ptr: [*]const u32, len: usize, out: *u64) void {
+    groupedType(exported_with_zrx, ptr[0..len], out);
+}
+
 pub fn groupedOrders(comptime with_zrx: bool, orders: []const Order, by: u32, out: *u64) void {
     if (with_zrx) {
         const total = zrx.compose(.{

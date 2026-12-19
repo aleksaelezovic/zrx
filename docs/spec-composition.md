@@ -68,6 +68,15 @@ An `inject` slot takes its type from the corresponding declared parameter,
 so the usual dependency union and binding rules still apply. A projection
 that fails stops evaluation before the next slot.
 
+A type parameter needs its value even when checking the result. The
+ordinary result query only sees `type` for both `u8` and `u32`. For
+functions declaring a type parameter, the group therefore projects a
+zero-size `void` in its place. A composite builds the argument tuple
+with the supplied type as a comptime field. It uses that same tuple type
+to check the call and to pass the remaining arguments at run time.
+The type has no dependency key. Ordinary groups still call their
+consumer directly.
+
 Only the first step of a composed reducer receives the state and item.
 It can answer the existing [seed query](spec-math.md#the-seed). In a
 group the first consuming slot gets the state. Its declared input takes

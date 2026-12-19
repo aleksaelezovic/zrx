@@ -960,6 +960,26 @@ Run [the complete example](../examples/compose/main.zig) with
 `zig build example-compose`. [Generated code checks](#how-zero-overhead-is-checked)
 cover a scalar fold, a tuple item, a record item and a bounded `foldBy`.
 
+#### Passing a type argument
+
+For a function parameter declared `comptime T: type`, put
+`constant(T)` in that position. The type is known when Zig checks the
+call and its result. For example, each input to `decimal` is a byte
+slice and the result is `std.fmt.ParseIntError!u32`.
+
+```zig
+const decimal = compose(.{
+    .{ constant(u32), itself, constant(10) },
+    std.fmt.parseInt,
+});
+const narrow = compose(.{ .{ constant(u8), itself }, std.math.cast });
+```
+
+The base of `parseInt` has a declared type, so `10` works here. When
+the type of a parameter depends on an earlier argument, a literal may
+still need a type, as in `constant(@as(u32, 10))` for the last argument
+of `std.math.add`. A type cannot come from `inject` or a stream item.
+
 ## Errors
 
 A handler that returns an error fails the run. `run` returns nothing, so

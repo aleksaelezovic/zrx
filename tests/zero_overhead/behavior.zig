@@ -26,6 +26,16 @@ test "sumScaled, groupedFold, nestedProvide" {
     };
 }
 
+test "groupedType" {
+    for (inputs) |items| {
+        var with: u64 = 99;
+        var without: u64 = 98;
+        cases.groupedType(true, items, &with);
+        cases.groupedType(false, items, &without);
+        try std.testing.expectEqual(without, with);
+    }
+}
+
 test "groupedTuple" {
     const rows = [_]cases.Triple{ .{ 2, 4, 9 }, .{ 1, 3, 5 }, .{ 0, 8, 6 } };
     for (0..rows.len + 1) |n| {

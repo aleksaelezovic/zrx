@@ -582,6 +582,46 @@ test "a comparator can project both items before calling a function" {
     try seen.expect(&.{ 5, 10, 20 });
 }
 
+test "a type constant specializes a standard parser and preserves its errors" {
+    const decimal = compose(.{ .{ constant(u32), itself, constant(10) }, std.fmt.parseInt });
+    const small = compose(.{ .{ constant(u8), itself, constant(10) }, std.fmt.parseInt });
+    const texts = [_][]const u8{ "12", "256" };
+    var seen: Numbers = .{};
+    try support.run(program(fromSlice(&texts), .{ map(decimal), forEach(record) }), .{&seen});
+    try seen.expect(&.{ 12, 256 });
+    try std.testing.expectError(error.Overflow, zrx.di.invoke(small, .{}, .{texts[1]}));
+    try std.testing.expectError(error.InvalidCharacter, zrx.di.invoke(decimal, .{}, .{@as([]const u8, "bad")}));
+    try std.testing.expectEqual(0, @sizeOf(zrx.di.Bound("test", decimal, @TypeOf(.{}), &.{[]const u8})));
+}
+
+test "a type argument can precede dependent data, including a tuple and a typed literal" {
+    const quotient = compose(.{ .{ constant(i32), itself, itself }, std.math.divFloor });
+    const pair: struct { i32, i32 } = .{ -5, 2 };
+    try std.testing.expectEqual(-3, try zrx.di.invoke(quotient, .{}, .{pair}));
+    try std.testing.expectError(error.DivisionByZero, zrx.di.invoke(quotient, .{}, .{ @as(i32, 2), @as(i32, 0) }));
+    const plus = compose(.{ .{ constant(u8), itself, constant(@as(u8, 2)) }, std.math.add });
+    try std.testing.expectError(error.Overflow, zrx.di.invoke(plus, .{}, .{@as(u8, 255)}));
+    const narrow = compose(.{ .{ constant(u8), itself }, std.math.cast });
+    try std.testing.expectEqual(@as(?u8, null), zrx.di.invoke(narrow, .{}, .{@as(u32, 256)}));
+}
+
+test "type slots keep repeated leading dependencies, injected slots and reducer state in position" {
+    const F = struct {
+        fn apply(a: Scale, b: Scale, total: u64, comptime T: type, limit: Limit, item: T, comptime U: type) U {
+            return total + @min(limit.max, a.by * item + b.by);
+        }
+    };
+    const total = compose(.{ .{ itself, constant(u32), inject, field(.price), constant(u64) }, F.apply });
+    const Env = struct { Scale, Limit };
+    const Bound = zrx.di.Bound("test", total, Env, &.{ u64, Order });
+    try std.testing.expectEqual(@sizeOf(Env), @sizeOf(Bound));
+    var seen: support.Recorder(u64) = .{};
+    program(fromSlice(&orders_by_id), .{ zrx.fold(0, total), forEach(support.record(u64)) }).run(.{
+        Limit{ .max = 25 }, Scale{ .by = 2 }, &seen,
+    });
+    try seen.expect(&.{59});
+}
+
 test "standard math functions work directly and on grouped inputs" {
     var seen: support.Recorder(f64) = .{};
     const values = [_]f64{ 9, -1, 16 };

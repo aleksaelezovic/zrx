@@ -312,10 +312,72 @@ fn Projection(comptime slots: anytype, comptime targets: []const ?type) type {
     };
 }
 
+// Preserve each slot's position without putting a type in a runtime tuple.
+// Only a plain function can declare a parameter of type `type`.
+fn runtimeSlots(comptime slots: anytype, comptime targets: []const ?type) @Tuple(di.types(@TypeOf(slots))) {
+    @setEvalBranchQuota(di.quota);
+    var result: @Tuple(di.types(@TypeOf(slots))) = undefined;
+    inline for (slots, targets, 0..) |h, T, i| {
+        if (T == type) {
+            if (comptime !fixed(h) or @TypeOf(h.literal) != type)
+                @compileError("compose: a type parameter needs a compile-time type; supply it with `constant(T)`");
+            result[i] = constant({});
+        } else result[i] = h;
+    }
+    return result;
+}
+
+// An ordinary tuple of argument types only says `type` for both u8 and
+// u32. A tuple literal keeps the actual type as a comptime field. Build
+// the same argument tuple for the result query and the call.
+fn Specialized(comptime slots: anytype, comptime next: anytype, comptime sig: di.Signature) type {
+    return struct {
+        pub const zrx_handler = {};
+
+        pub fn requires(comptime _: usize) []const type {
+            return sig.needs;
+        }
+
+        fn Args(comptime In: type) type {
+            @setEvalBranchQuota(di.quota);
+            var A = @Tuple(sig.parameters);
+            for (slots, sig.data, di.types(In), 0..) |h, T, V, i| {
+                if (T == type) {
+                    A = @TypeOf(@as(A, undefined) ++ .{h.literal});
+                } else {
+                    if (T) |Want| if (!di.accepts(Want, V)) @compileError(std.fmt.comptimePrint(
+                        "compose: argument {d} takes `{s}` but receives `{s}`; supply a value of the declared type",
+                        .{ sig.parameters.len + i + 1, @typeName(Want), @typeName(V) },
+                    ));
+                    A = @TypeOf(@as(A, undefined) ++ @as(@Tuple(&.{V}), undefined));
+                }
+            }
+            return A;
+        }
+
+        fn Return(comptime In: type) type {
+            return @TypeOf(@call(.auto, next, @as(Args(In), undefined)));
+        }
+
+        pub fn call(env: anytype, args: anytype) Return(@TypeOf(args)) {
+            var full: Args(@TypeOf(args)) = undefined;
+            inline for (sig.parameters, 0..) |D, i| full[i] = di.get(env, D);
+            inline for (sig.data, 0..) |T, i| {
+                if (T != type) full[sig.parameters.len + i] = args[i];
+            }
+            return @call(.auto, next, full);
+        }
+    };
+}
+
 fn Group(comptime slots: anytype, comptime next: anytype) type {
     checkMember(next);
     const sig = di.signature("compose", next, slots.len);
-    const Project = Projection(slots, sig.data);
+    if (std.mem.indexOfScalar(type, sig.parameters, type) != null)
+        @compileError("compose: a type parameter cannot come from the run; include `constant(T)` in the group");
+    const types = std.mem.indexOfScalar(?type, sig.data, type) != null;
+    const Project = Projection(if (types) runtimeSlots(slots, sig.data) else slots, sig.data);
+    const Target = if (types) Specialized(slots, next, sig) else next;
     return struct {
         pub const zrx_handler = {};
 
@@ -341,13 +403,13 @@ fn Group(comptime slots: anytype, comptime next: anytype) type {
 
         fn Result(comptime Args: type) type {
             const R = Project.Output(Args);
-            return Then(R, di.Result("compose", next, di.types(di.Payload(R))));
+            return Then(R, di.Result("compose", Target, di.types(di.Payload(R))));
         }
 
         pub fn call(env: anytype, args: anytype) Result(@TypeOf(args)) {
             const result = Project.call(env, args);
             const values = if (comptime Fallible(@TypeOf(result))) try result else result;
-            return di.invoke(next, env, values);
+            return di.invoke(Target, env, values);
         }
     };
 }
@@ -501,7 +563,8 @@ pub fn field(comptime name: @EnumLiteral()) type {
 }
 
 /// Ignores the item and returns `value`. In a compose group it supplies
-/// a fixed argument without consuming an input.
+/// a fixed argument without consuming an input. A `comptime T: type`
+/// parameter takes its value from `constant(T)` here.
 pub fn constant(comptime value: anytype) type {
     return struct {
         pub const zrx_handler = {};
