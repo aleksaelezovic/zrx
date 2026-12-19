@@ -227,7 +227,7 @@ fn slot(comptime h: anytype, comptime Want: ?type) if (di.isTuple(@TypeOf(h))) t
             for (&params, di.types(T)) |*p, Field| p.* = Field;
         }
         const targets = params;
-        return Projection(h, &targets);
+        return Projection(h, &targets, .arguments);
     }
     if (@TypeOf(h) == type and h == inject) {
         const T = Want orelse @compileError("compose: `inject` needs a declared parameter type; use a typed function after the group");
@@ -251,11 +251,15 @@ fn slot(comptime h: anytype, comptime Want: ?type) if (di.isTuple(@TypeOf(h))) t
     return h;
 }
 
-fn Projection(comptime slots: anytype, comptime targets: []const ?type) type {
+fn Projection(comptime slots: anytype, comptime targets: []const ?type, comptime kind: enum { arguments, fields }) type {
     @setEvalBranchQuota(di.quota);
     if (slots.len < 2) @compileError("compose: a group needs at least two slots; write a single handler directly");
-    // An input index for each slot, shared by type checking and execution.
-    const layout = blk: {
+    // Type checking and execution use the same input index for each slot.
+    // A group takes successive inputs. All field paths start at the same item.
+    const layout = if (kind == .fields) .{
+        .index = @as([slots.len]?usize, @splat(0)),
+        .count = 1,
+    } else blk: {
         var index: [slots.len]?usize = @splat(null);
         var n: usize = 0;
         for (slots, 0..) |h, i| if (consumes(h)) {
@@ -270,6 +274,7 @@ fn Projection(comptime slots: anytype, comptime targets: []const ?type) type {
         const state_slot = std.mem.indexOfScalar(?usize, &layout.index, 0);
 
         pub fn requires(comptime arity: usize) []const type {
+            if (kind == .fields) expectOneItem("fields", "projects", "map(fields(.{ .id, .name }))", arity);
             if (arity != inputs and !(arity == 1 and inputs > 1)) mismatch();
             var needs: []const type = &.{};
             for (slots, targets, layout.index) |h, T, index| {
@@ -376,7 +381,7 @@ fn Group(comptime slots: anytype, comptime next: anytype) type {
     if (std.mem.indexOfScalar(type, sig.parameters, type) != null)
         @compileError("compose: a type parameter cannot come from the run; include `constant(T)` in the group");
     const types = std.mem.indexOfScalar(?type, sig.data, type) != null;
-    const Project = Projection(if (types) runtimeSlots(slots, sig.data) else slots, sig.data);
+    const Project = Projection(if (types) runtimeSlots(slots, sig.data) else slots, sig.data, .arguments);
     const Target = if (types) Specialized(slots, next, sig) else next;
     return struct {
         pub const zrx_handler = {};
@@ -549,17 +554,37 @@ pub fn reduce(comptime seed: anytype, comptime reducer: anytype) type {
     };
 }
 
-/// Projects a struct item to one of its fields: `map(field(.price))`.
-pub fn field(comptime name: @EnumLiteral()) type {
-    return struct {
-        pub const zrx_meta = .{ .zrx = .{ .field = name } };
-
+/// One field, or a path through a record. A path lowers to the same steps
+/// as writing the individual field projections in a composition.
+pub fn field(comptime path: anytype) type {
+    @setEvalBranchQuota(di.quota);
+    if (@TypeOf(path) == @EnumLiteral()) return struct {
+        pub const zrx_meta = .{ .zrx = .{ .field = path } };
         pub const zrx_handler = {};
 
-        pub fn call(_: anytype, args: anytype) @TypeOf(@field(args[0], @tagName(name))) {
-            return @field(args[0], @tagName(name));
+        pub fn call(_: anytype, args: anytype) @TypeOf(@field(args[0], @tagName(path))) {
+            return @field(args[0], @tagName(path));
         }
     };
+    if (!di.isTuple(@TypeOf(path)) or path.len < 2)
+        @compileError("field: expected a field name or a path of at least two names; write `field(.age)` or `field(.{ .person, .age })`");
+    var steps: @Tuple(&@as([path.len]type, @splat(type))) = undefined;
+    for (path, 0..) |name, i| {
+        if (@TypeOf(name) != @EnumLiteral())
+            @compileError("field: every path component must be a field name; write `field(.{ .person, .age })`");
+        steps[i] = field(name);
+    }
+    return compose(steps);
+}
+
+/// Project several fields of the same item to one tuple, in the given order.
+pub fn fields(comptime paths: anytype) type {
+    @setEvalBranchQuota(di.quota);
+    if (!di.isTuple(@TypeOf(paths)) or paths.len < 2)
+        @compileError("fields: expected at least two selectors in a tuple; write `fields(.{ .id, .name })` or use `field(.id)` for one");
+    var slots: @Tuple(&@as([paths.len]type, @splat(type))) = undefined;
+    for (paths, 0..) |path, i| slots[i] = field(path);
+    return Projection(slots, &@as([paths.len]?type, @splat(null)), .fields);
 }
 
 /// Ignores the item and returns `value`. In a compose group it supplies

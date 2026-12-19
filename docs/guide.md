@@ -839,7 +839,8 @@ they are built from.
 | `orElse(f, fallback)` | `f(item)`, or `fallback(deps..., err, item)` when `f` fails. |
 | `require(p, err)` | The item when `p(item)` is true, the error `err` when it is not. With a predicate that finds a value: what it found, or `err`. |
 | `reduce(seed, f)` | Folds an array, slice, batch or iterator with `f(deps..., state, element)`. An empty input gives `seed`. |
-| `field(.name)` | The field `name` of a struct item. |
+| `field(.name)`, `field(.{ .person, .age })` | Follow one field name or a path to a nested value. |
+| `fields(.{ .id, .name })` | Read two or more fields from the same item and return one tuple in the order given. |
 | `constant(value)` | `value`, whatever the item. |
 | `inject` | In a group, supply the dependency of the corresponding parameter's type. |
 | `eq(v)`, `ne(v)`, `lt(v)`, `le(v)`, `gt(v)`, `ge(v)` | Comparison with a comptime value. |
@@ -878,6 +879,41 @@ For example, `map(http.Request.query)` followed by
 `map(reduce(0, addPair))` sums query values with a reducer taking a
 total and a `http.Request.Pair`. To advance an existing cursor as the
 source of a stream, use `fromIterator(&cursor)` instead.
+
+### Selecting fields
+
+Use `field` for one value and `fields` for several. A path is a tuple
+of field names. For a row with an `id` and a nested `person`, these
+handlers read the following values.
+
+| Handler | Result |
+|---|---|
+| `field(.id)` | `row.id` |
+| `field(.{ .person, .age })` | `row.person.age` |
+| `fields(.{ .id, .person })` | `.{ row.id, row.person }` |
+| `fields(.{ .id, .{ .person, .age } })` | `.{ row.id, row.person.age }` |
+
+Zig reads `.@"person.age"` as one name containing a dot. For nested
+access, give a path of two or more names. Each step uses ordinary
+field access. Handle an optional
+parent explicitly before selecting a child. An optional leaf stays
+optional, and a borrowed slice still refers to the original bytes.
+Selectors run in order and the first error stops the projection.
+
+The [routing example](../examples/routing/main.zig) uses
+`map(fields(.{ .id, .cents }))` to prepare a tuple for printing. To
+pass the tuple on as separate arguments, use a group. For example,
+given two `u32` fields, the following handler computes their product
+and returns `error.Overflow` if it does not fit.
+
+```zig
+const itself = zrx.ext.collections.itself;
+const amount = compose(.{
+    fields(.{ .{ .line, .price }, .quantity }),
+    .{ itself, itself },
+    zrx.ext.math.checked.product,
+});
+```
 
 ### Composing several arguments
 
@@ -3115,7 +3151,7 @@ fn stored(item: anytype) !Receipt {
 
 route(.{
     when(all(.{ http.method(.GET), http.path(item_path) }), .{
-        map(compose(.{ field(.found), field(.id) })),
+        map(field(.{ .found, .id })),
         map(lookup),
         http.json(.{}),
     }),

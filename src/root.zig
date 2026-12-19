@@ -83,6 +83,7 @@ pub const orElse = handlers.orElse;
 pub const require = handlers.require;
 pub const reduce = handlers.reduce;
 pub const field = handlers.field;
+pub const fields = handlers.fields;
 pub const constant = handlers.constant;
 pub const inject = handlers.inject;
 pub const eq = handlers.eq;

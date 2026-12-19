@@ -7,6 +7,7 @@ const compose = zrx.compose;
 const constant = zrx.constant;
 const inject = zrx.inject;
 const field = zrx.field;
+const fields = zrx.fields;
 const map = zrx.map;
 const print = zrx.print;
 const rescue = zrx.rescue;
@@ -30,10 +31,6 @@ const points = compose(.{
     award,
 });
 
-fn summary(result: zrx.Tagged(u32, u64)) struct { u32, u64 } {
-    return .{ result.source, result.item };
-}
-
 pub fn main(init: std.process.Init) u8 {
     var exit: process.Exit = .{};
     const orders = [_]Order{
@@ -43,7 +40,7 @@ pub fn main(init: std.process.Init) u8 {
     };
     const app = program(fromSlice(&orders), .{
         foldBy(2, field(.customer), 0, points),
-        map(summary),
+        map(fields(.{ .source, .item })),
         print(Stdout, "customer {d} earned {d} points\n"),
     });
     app.run(.{

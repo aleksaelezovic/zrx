@@ -14,6 +14,7 @@ const otherwise = zrx.otherwise;
 const branch = zrx.branch;
 const compose = zrx.compose;
 const field = zrx.field;
+const fields = zrx.fields;
 const eq = zrx.eq;
 const ge = zrx.ge;
 const print = zrx.print;
@@ -35,10 +36,6 @@ const cents = field(.cents);
 const negated = compose(.{ cents, neg });
 const withFee = compose(.{ cents, sub(250) });
 
-fn idAndCents(order: Order) struct { u32, i64 } {
-    return .{ order.id, order.cents };
-}
-
 /// What each order contributes to revenue; every case emits cents, so the
 /// pipe continues after the route.
 const revenue = pipe(.{
@@ -53,7 +50,7 @@ const revenue = pipe(.{
 
 /// Every order as it arrives.
 const journal = pipe(.{
-    map(idAndCents),
+    map(fields(.{ .id, .cents })),
     print(Stdout, "order {d}: {d}\n"),
 });
 
