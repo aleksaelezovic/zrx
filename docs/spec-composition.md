@@ -51,6 +51,26 @@ matters when the children ask for overlapping sets of dependencies. A
 pure child gets an empty tuple even when the next child needs a logger.
 [Tests for storage and visibility](../tests/di.zig) exercise both cases.
 
+### One field path or several
+
+[`field`](guide.md#selecting-fields) turns a path into a composition of
+single-field handlers at compile time. Inspection sees those steps,
+and a single name containing a dot still denotes that literal field.
+The compiler checks each access against the result of the previous one.
+
+`fields` returns one tuple. The [projection used by argument groups](../src/handlers.zig)
+already handles ordered evaluation, result types and errors. Here every
+selector reads input zero. A group can then split that tuple explicitly.
+This keeps a group of two handlers on two inputs distinct from two
+selectors reading one record.
+
+In the [invoice fixture](../tests/zero_overhead/cases.zig), the
+pipeline and the hand loop both read twelve bytes per row. LLVM loads
+the two nested fields together in the pipeline and splits them. The
+hand loop loads each field separately. `lean_fields` checks for no
+calls or extra memory traffic. [Behavior tests](../tests/zero_overhead/behavior.zig)
+compare the results.
+
 ### Argument groups in compose
 
 An ordinary step has one result. Automatically expanding a tuple result

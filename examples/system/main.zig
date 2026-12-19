@@ -15,6 +15,7 @@ const resource = zrx.resource;
 const forEach = zrx.forEach;
 const compose = zrx.compose;
 const field = zrx.field;
+const fields = zrx.fields;
 const gt = zrx.gt;
 const print = zrx.print;
 const process = zrx.ext.process;
@@ -56,9 +57,6 @@ fn receive(mailbox: *Mailbox, out: anytype) !void {
         if (try out.push(alert) == .done) return;
     }
 }
-fn describe(alert: Alert) struct { u8, i32 } {
-    return .{ alert.sensor, alert.celsius };
-}
 
 const isHot = compose(.{ field(.celsius), gt(80) });
 
@@ -79,7 +77,7 @@ pub fn main(init: std.process.Init) u8 {
         forEach(post),
     })).provide(.{resource(dial, hangUp)});
     const notifier = program(fromProducer(Alert, receive), pipe(.{
-        map(describe),
+        map(fields(.{ .sensor, .celsius })),
         print(Stdout, "sensor {d} is at {d} C\n"),
     })).provide(.{stdout(Stdout, 128)});
     // A run returns nothing: what ends it goes to a rescue, and here becomes

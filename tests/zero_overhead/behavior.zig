@@ -36,6 +36,21 @@ test "groupedType" {
     }
 }
 
+test "projectedFields" {
+    const rows = [_]cases.Invoice{
+        .{ .quantity = 3, .line = .{ .price = 9, .fee = 4 } },
+        .{ .quantity = 0, .line = .{ .price = 20, .fee = 7 } },
+        .{ .quantity = 2, .line = .{ .price = std.math.maxInt(u32), .fee = 3 } },
+    };
+    for (0..rows.len + 1) |n| {
+        var with: u64 = 99;
+        var without: u64 = 98;
+        cases.projectedFields(true, rows[0..n], &with);
+        cases.projectedFields(false, rows[0..n], &without);
+        try std.testing.expectEqual(without, with);
+    }
+}
+
 test "groupedTuple" {
     const rows = [_]cases.Triple{ .{ 2, 4, 9 }, .{ 1, 3, 5 }, .{ 0, 8, 6 } };
     for (0..rows.len + 1) |n| {

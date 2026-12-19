@@ -218,6 +218,35 @@ export fn same_grouped_type(ptr: [*]const u32, len: usize, out: *u64) void {
     groupedType(exported_with_zrx, ptr[0..len], out);
 }
 
+pub const Invoice = extern struct { quantity: u32, line: extern struct { price: u32, fee: u32 } };
+
+fn charged(price: u32, quantity: u32, fee: u32) u32 {
+    return price *% quantity +% fee;
+}
+
+pub fn projectedFields(comptime with_zrx: bool, items: []const Invoice, out: *u64) void {
+    if (with_zrx) {
+        const it = collections.itself;
+        const amount = zrx.compose(.{
+            zrx.fields(.{ .{ .line, .price }, .quantity, .{ .line, .fee } }),
+            .{ it, it, it },
+            charged,
+        });
+        run(program(fromSlice(items), .{ map(amount), fold(@as(u64, 0), add), forEach(store) }), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        for (items) |item| sum +%= charged(item.line.price, item.quantity, item.line.fee);
+        out.* = sum;
+    }
+}
+
+/// Both loops read the twelve bytes of each invoice. In LLVM IR the
+/// pipeline loads the two fields of line together and splits them, while
+/// the hand loop loads each field separately.
+export fn lean_fields(ptr: [*]const Invoice, len: usize, out: *u64) void {
+    projectedFields(exported_with_zrx, ptr[0..len], out);
+}
+
 pub fn groupedOrders(comptime with_zrx: bool, orders: []const Order, by: u32, out: *u64) void {
     if (with_zrx) {
         const total = zrx.compose(.{

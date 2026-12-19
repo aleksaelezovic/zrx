@@ -30,7 +30,6 @@ const resource = zrx.resource;
 const all = zrx.all;
 const not = zrx.not;
 const constant = zrx.constant;
-const compose = zrx.compose;
 const field = zrx.field;
 
 // ---------------------------------------------------------------------------
@@ -355,7 +354,7 @@ const parameters = pipe(.{
     recover(anyerror, .{http.fail()}),
     route(.{
         when(all(.{ http.method(.GET), http.path(item_path) }), .{
-            map(compose(.{ field(.found), field(.id) })),
+            map(field(.{ .found, .id })),
             http.text("item {d}"),
         }),
         when(all(.{ http.method(.PUT), http.path(item_path) }), .{
@@ -363,7 +362,7 @@ const parameters = pipe(.{
             http.text("item {d} holds {d} bytes"),
         }),
         when(http.path(file_path), .{
-            map(compose(.{ field(.found), field(.name) })),
+            map(field(.{ .found, .name })),
             http.text("file {s}"),
         }),
         when(http.path(isShort), .{http.status(.no_content)}),

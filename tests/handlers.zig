@@ -18,6 +18,7 @@ const orElse = zrx.orElse;
 const require = zrx.require;
 const reduce = zrx.reduce;
 const field = zrx.field;
+const fields = zrx.fields;
 const constant = zrx.constant;
 const inject = zrx.inject;
 const collections = zrx.ext.collections;
@@ -162,6 +163,75 @@ test "field projects, compose chains handlers left to right" {
 
     const free = [_]Order{.{ .id = 3, .price = 0 }};
     try std.testing.expectError(error.Free, support.run(program(fromSlice(&free), pipe(.{ map(gross), forEach(record) })), .{ &seen, Tax{ .percent = 20 } }));
+}
+
+const Entry = struct {
+    id: u32,
+    person: struct { age: u8, contact: struct { ext: ?u16 } },
+    @"person.age": u8,
+};
+
+const people = [_]Entry{
+    .{ .id = 2, .person = .{ .age = 20, .contact = .{ .ext = null } }, .@"person.age" = 81 },
+    .{ .id = 3, .person = .{ .age = 31, .contact = .{ .ext = 42 } }, .@"person.age" = 82 },
+};
+
+test "field follows a path and keeps literal dotted names distinct" {
+    const age = field(.{ .person, .age });
+    const steps = zrx.meta.facts(age).steps;
+    try std.testing.expect(steps.len == 2 and steps[0] == field(.person) and steps[1] == field(.age));
+    var seen: support.Recorder(u8) = .{};
+    const recordAge = forEach(support.record(u8));
+    program(fromSlice(&people), .{ map(age), recordAge }).run(.{&seen});
+    program(fromSlice(&people), .{ map(field(.@"person.age")), recordAge }).run(.{&seen});
+    const sumAges = compose(.{ .{ itself, age }, math.sum });
+    program(fromSlice(&people), .{ zrx.fold(0, sumAges), recordAge }).run(.{&seen});
+    try seen.expect(&.{ 20, 31, 81, 82, 51 });
+}
+
+test "fields returns one ordered tuple of several types and preserves optional leaves" {
+    const Row = struct { ?u16, u32, u8 };
+    const project = fields(.{ .{ .person, .contact, .ext }, .id, .{ .person, .age } });
+    var seen: support.Recorder(Row) = .{};
+    program(fromSlice(&people), .{ map(project), forEach(support.record(Row)) }).run(.{&seen});
+    try seen.expect(&.{ .{ null, 2, 20 }, .{ 42, 3, 31 } });
+}
+
+test "fields preserves borrowed values and repeated paths" {
+    const Row = struct { id: u32, person: struct { name: []const u8 } };
+    const row: Row = .{ .id = 42, .person = .{ .name = "Ada" } };
+    const label = .{ .person, .name };
+    const project = fields(.{ label, .id, label });
+    const tuple = zrx.di.invoke(project, .{}, .{&row});
+    try std.testing.expect(tuple[0].ptr == row.person.name.ptr);
+    try std.testing.expectEqual(row.id, tuple[1]);
+    try std.testing.expect(tuple[2].ptr == tuple[0].ptr);
+}
+
+test "fields reads one record, then an explicit argument group consumes the tuple" {
+    const F = struct {
+        fn score(id: u32, age: u8) u32 {
+            return id * age;
+        }
+    };
+    const score = compose(.{ fields(.{ .id, .{ .person, .age } }), .{ itself, itself }, F.score });
+    var seen: Numbers = .{};
+    program(fromSlice(&people), .{ map(score), forEach(record) }).run(.{&seen});
+    try seen.expect(&.{ 40, 93 });
+}
+
+test "field paths and fields propagate the first error in selector order" {
+    const Profile = struct { age: u8 };
+    const Input = struct { id: error{NoId}!u32, profile: error{NoProfile}!Profile };
+    const row: Input = .{ .id = error.NoId, .profile = error.NoProfile };
+    const path = .{ .profile, .age };
+    const project = fields(.{ .id, path });
+    const R = zrx.di.Result("test", project, &.{Input});
+    try std.testing.expect(R == error{ NoId, NoProfile }!struct { u32, u8 });
+    try std.testing.expectError(error.NoId, zrx.di.invoke(project, .{}, .{row}));
+    try std.testing.expectError(error.NoProfile, zrx.di.invoke(fields(.{ path, .id }), .{}, .{row}));
+    const good: Input = .{ .id = 5, .profile = .{ .age = 9 } };
+    try std.testing.expectEqualDeep(@as(struct { u32, u8 }, .{ 5, 9 }), try zrx.di.invoke(project, .{}, .{good}));
 }
 
 test "composed predicates work on projections" {
