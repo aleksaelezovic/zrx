@@ -113,10 +113,25 @@ fn Then(comptime Step: type, comptime Result: type) type {
     return if (Fallible(Result)) (E || @typeInfo(Result).error_union.error_set)!di.Payload(Result) else E!Result;
 }
 
+// A group and its consumer form one handler. Ordinary composition, including
+// inspection and validation of its steps, still passes exactly one result.
+fn grouped(comptime handlers: anytype, comptime i: usize, comptime steps: anytype) type {
+    if (i == handlers.len) return compose(steps);
+    const h = handlers[i];
+    if (!di.isTuple(@TypeOf(h))) return grouped(handlers, i + 1, steps ++ .{h});
+    if (i + 1 == handlers.len or di.isTuple(@TypeOf(handlers[i + 1])))
+        @compileError("compose: a group needs a handler immediately after it, as in `compose(.{ .{ f, g }, h })`");
+    return grouped(handlers, i + 2, steps ++ .{Group(h, handlers[i + 1])});
+}
+
 /// One handler made of several applied left to right: `compose(.{ f, g })`
-/// is `g(f(item))`. The first failure stops the sequence.
+/// is `g(f(item))`. A group supplies separate arguments to its next
+/// handler: `compose(.{ .{ f, g }, h })` is `h(f(a), g(b))`.
+/// The first failure stops the sequence.
 pub fn compose(comptime handlers: anytype) type {
+    @setEvalBranchQuota(di.quota);
     Handlers("compose", handlers);
+    for (handlers) |h| if (di.isTuple(@TypeOf(h))) return grouped(handlers, 0, .{});
     return struct {
         pub const zrx_meta = .{ .zrx = .{ .steps = handlers } };
         pub const zrx_inspection = blk: {
@@ -132,6 +147,10 @@ pub fn compose(comptime handlers: anytype) type {
 
         pub fn requires(comptime arity: usize) []const type {
             return needsOf("compose", handlers, arity, 1);
+        }
+
+        pub fn State(comptime Item: type) type {
+            return reducerState(handlers[0], Item);
         }
 
         pub fn call(env: anytype, args: anytype) Composed(0, di.types(@TypeOf(args))) {
@@ -151,6 +170,184 @@ pub fn compose(comptime handlers: anytype) type {
             const R = di.Result("compose", handlers[i], Args);
             if (i + 1 == handlers.len) return R;
             return Then(R, Composed(i + 1, &.{di.Payload(R)}));
+        }
+    };
+}
+
+const unknown_state = "compose: the reducer does not declare its state type; write `@as(T, seed)`";
+
+// Only the first step receives the accumulator. The reduction checks the
+// seed and checks that the last step gives back the same state type.
+fn reducerState(comptime h: anytype, comptime Item: type) type {
+    if (di.signature("compose", h, 2).data[0]) |T| return T;
+    if (@TypeOf(h) == type and @hasDecl(h, "State")) return h.State(Item);
+    @compileError(unknown_state);
+}
+
+/// Supply the dependency of the corresponding parameter's type in a
+/// compose group. Like constant(value), this consumes no input.
+pub const inject = struct {
+    pub const zrx_handler = {};
+
+    pub fn requires(comptime _: usize) []const type {
+        @compileError("inject: use it in a compose group before a typed handler, as in `compose(.{ .{ constant(a), inject, f }, g })`");
+    }
+
+    pub fn call(_: anytype, _: anytype) void {
+        _ = requires(0);
+    }
+};
+
+const Constant = struct {};
+
+fn fixed(comptime h: anytype) bool {
+    return @TypeOf(h) == type and @typeInfo(h) == .@"struct" and
+        @hasDecl(h, "zrx_constant") and @TypeOf(h.zrx_constant) == Constant;
+}
+
+fn consumes(comptime h: anytype) bool {
+    return !fixed(h) and !(@TypeOf(h) == type and h == inject);
+}
+
+// An annotation must remain visible to the validator as a map step.
+fn checkMember(comptime h: anytype) void {
+    if (metadata.annotation(h) != null)
+        @compileError("compose: a group cannot validate a map annotation; put it in a separate step before or after the group and its handler");
+}
+
+// Resolve a slot once, before collecting requirements. Nested groups
+// transform one tuple component and keep its result together as a tuple.
+fn slot(comptime h: anytype, comptime Want: ?type) if (di.isTuple(@TypeOf(h))) type else @TypeOf(h) {
+    checkMember(h);
+    if (di.isTuple(@TypeOf(h))) {
+        var params: [h.len]?type = @splat(null);
+        if (Want) |T| {
+            if (!di.isTuple(T) or di.types(T).len != h.len)
+                @compileError("compose: a nested group supplies one tuple; use one slot per field of the tuple parameter");
+            for (&params, di.types(T)) |*p, Field| p.* = Field;
+        }
+        const targets = params;
+        return Projection(h, &targets);
+    }
+    if (@TypeOf(h) == type and h == inject) {
+        const T = Want orelse @compileError("compose: `inject` needs a declared parameter type; use a typed function after the group");
+        return struct {
+            pub const zrx_handler = {};
+            pub fn requires(comptime _: usize) []const type {
+                return &.{T};
+            }
+            pub fn call(env: anytype, _: anytype) T {
+                return di.get(env, T);
+            }
+        };
+    }
+    if (fixed(h)) switch (@typeInfo(@TypeOf(h.literal))) {
+        .comptime_int, .comptime_float, .enum_literal, .null => {
+            const T = Want orelse @compileError("compose: this constant needs a type; write `constant(@as(T, value))`");
+            return constant(@as(T, h.literal));
+        },
+        else => {},
+    };
+    return h;
+}
+
+fn Projection(comptime slots: anytype, comptime targets: []const ?type) type {
+    @setEvalBranchQuota(di.quota);
+    if (slots.len < 2) @compileError("compose: a group needs at least two slots; write a single handler directly");
+    // An input index for each slot, shared by type checking and execution.
+    const layout = blk: {
+        var index: [slots.len]?usize = @splat(null);
+        var n: usize = 0;
+        for (slots, 0..) |h, i| if (consumes(h)) {
+            index[i] = n;
+            n += 1;
+        };
+        break :blk .{ .index = index, .count = n };
+    };
+    return struct {
+        pub const zrx_handler = {};
+        const inputs = layout.count;
+        const state_slot = std.mem.indexOfScalar(?usize, &layout.index, 0);
+
+        pub fn requires(comptime arity: usize) []const type {
+            if (arity != inputs and !(arity == 1 and inputs > 1)) mismatch();
+            var needs: []const type = &.{};
+            for (slots, targets, layout.index) |h, T, index| {
+                const sig = di.signature("compose", slot(h, T), @intFromBool(index != null));
+                needs = di.merge(needs, sig.needs);
+            }
+            return needs;
+        }
+
+        fn mismatch() noreturn {
+            @compileError(std.fmt.comptimePrint(
+                "compose: this group consumes {d} input{s}; supply one handler per input or tuple field (`constant` and `inject` consume none)",
+                .{ inputs, if (inputs == 1) "" else "s" },
+            ));
+        }
+
+        fn Output(comptime Args: type) type {
+            @setEvalBranchQuota(di.quota);
+            const In = if (di.types(Args).len == inputs) Args else di.types(Args)[0];
+            if (!di.isTuple(In) or di.types(In).len != inputs) mismatch();
+            var types: [slots.len]type = undefined;
+            var result: type = void;
+            for (slots, targets, layout.index, &types) |h, T, index, *out| {
+                const R = di.Result("compose", slot(h, T), if (index) |j| &.{di.types(In)[j]} else &.{});
+                out.* = di.Payload(R);
+                result = Then(result, R);
+            }
+            return Then(result, @Tuple(&types));
+        }
+
+        pub fn call(env: anytype, args: anytype) Output(@TypeOf(args)) {
+            const in = if (args.len == inputs) args else args[0];
+            var out: di.Payload(Output(@TypeOf(args))) = undefined;
+            inline for (slots, targets, layout.index, 0..) |h, T, index, i| {
+                const result = di.invoke(slot(h, T), env, if (index) |j| .{in[j]} else .{});
+                out[i] = if (comptime Fallible(@TypeOf(result))) try result else result;
+            }
+            return out;
+        }
+    };
+}
+
+fn Group(comptime slots: anytype, comptime next: anytype) type {
+    checkMember(next);
+    const sig = di.signature("compose", next, slots.len);
+    const Project = Projection(slots, sig.data);
+    return struct {
+        pub const zrx_handler = {};
+
+        pub fn requires(comptime arity: usize) []const type {
+            return di.merge(Project.requires(arity), sig.needs);
+        }
+
+        pub fn State(comptime Item: type) type {
+            _ = requires(2);
+            // Constants and injected arguments can precede the state.
+            const i = Project.state_slot.?;
+            const state = slot(slots[i], sig.data[i]);
+            if (di.signature("compose", state, 1).data[0]) |T| return T;
+            const A = sig.data[i] orelse blk: {
+                if (slots.len != 2) @compileError(unknown_state);
+                const P = di.Payload(di.Result("compose", slot(slots[1], sig.data[1]), &.{Item}));
+                break :blk reducerState(next, P);
+            };
+            if (di.Payload(di.Result("compose", state, &.{A})) != A)
+                @compileError("compose: the state projection changes its type; write `@as(T, seed)`");
+            return A;
+        }
+
+        fn Result(comptime Args: type) type {
+            const R = Project.Output(Args);
+            return Then(R, di.Result("compose", next, di.types(di.Payload(R))));
+        }
+
+        pub fn call(env: anytype, args: anytype) Result(@TypeOf(args)) {
+            const result = Project.call(env, args);
+            const values = if (comptime Fallible(@TypeOf(result))) try result else result;
+            return di.invoke(next, env, values);
         }
     };
 }
@@ -303,10 +500,13 @@ pub fn field(comptime name: @EnumLiteral()) type {
     };
 }
 
-/// Ignores the item and returns `value`.
+/// Ignores the item and returns `value`. In a compose group it supplies
+/// a fixed argument without consuming an input.
 pub fn constant(comptime value: anytype) type {
     return struct {
         pub const zrx_handler = {};
+        pub const zrx_constant = Constant{};
+        const literal = value;
 
         pub fn call(_: anytype, _: anytype) @TypeOf(value) {
             return value;

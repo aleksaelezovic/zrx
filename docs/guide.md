@@ -59,6 +59,8 @@ Rules:
 - `std.Io` and `std.mem.Allocator` are ordinary dependencies. Operators that
   need `std.Io` (`queue`, `stdout`, ...) say so at compile time if it is missing.
 - A data parameter may be `anytype`; dependency parameters must be typed.
+- A [group in `compose`](#composing-several-arguments) supplies arguments
+  by position. The parameters before them still come from the bindings.
 - A handler may return `E!T`. See [Errors](#errors).
 
 ## Pipes
@@ -485,6 +487,8 @@ boundary and how the planner supplies evidence.
 - `math.add`, `sub`, `mul`, `div`, `mod`, `neg`, `abs`, `pow` and `clamp`
   over integers with integer operands, including available checked forms.
   `proof.fits` accepts plain transforms inside `map`, directly or in `compose`.
+  An [argument group](#composing-several-arguments) and its handler count
+  as one opaque step. Keep claims in separate steps outside the group.
 - A handwritten map loses the input relationship. An explicit integer
   return type still gives its full range. A later comparison can restore
   a bound. Keep claims in the declared graph. A custom operator calling
@@ -644,7 +648,8 @@ give. A composite reducer can say what it accumulates the items in (see
 [Writing your own](#writing-your-own)), as those of [`ext.math`](#math)
 do, and `0` is then a value of that;
 with any other reducer it is a compile error that says to write
-`@as(T, seed)`. `reduce` reads its seed the same way.
+`@as(T, seed)`. `reduce` and `foldBy` read their seeds the same way.
+[`compose` can forward that choice](#composing-several-arguments).
 
 Flow:
 
@@ -830,11 +835,13 @@ they are built from.
 |---|---|
 | `not(p)`, `all(.{ p, q })`, `any(.{ p, q })` | Predicate logic; `all` and `any` stop at the first decisive predicate. `all` answers what its last predicate answers: when that one finds a value, so does `all`. |
 | `compose(.{ f, g })` | `g(f(item))`, left to right. |
+| `compose(.{ .{ f, g }, h })` | `h(f(a), g(b))` for two inputs or one pair. A group can have more than two slots. |
 | `orElse(f, fallback)` | `f(item)`, or `fallback(deps..., err, item)` when `f` fails. |
 | `require(p, err)` | The item when `p(item)` is true, the error `err` when it is not. With a predicate that finds a value: what it found, or `err`. |
 | `reduce(seed, f)` | Folds an array, slice, batch or iterator with `f(deps..., state, element)`. An empty input gives `seed`. |
 | `field(.name)` | The field `name` of a struct item. |
 | `constant(value)` | `value`, whatever the item. |
+| `inject` | In a group, supply the dependency of the corresponding parameter's type. |
 | `eq(v)`, `ne(v)`, `lt(v)`, `le(v)`, `gt(v)`, `ge(v)` | Comparison with a comptime value. |
 
 ```zig
@@ -871,6 +878,87 @@ For example, `map(http.Request.query)` followed by
 `map(reduce(0, addPair))` sums query values with a reducer taking a
 total and a `http.Request.Pair`. To advance an existing cursor as the
 source of a stream, use `fromIterator(&cursor)` instead.
+
+### Composing several arguments
+
+To total the amounts by customer, keep the state and take the amount out
+of each order. A tuple inside `compose` gives one argument to the next
+handler for each of its slots.
+
+```zig
+const itself = zrx.ext.collections.itself;
+const foldBy = zrx.ext.collections.foldBy;
+const total = compose(.{ .{ itself, field(.amount) }, math.sum });
+
+const totals = pipe(.{
+    foldBy(100, field(.customer), 0, total),
+    forEach(save),
+});
+```
+
+Here `itself` passes the current total through unchanged. The other slot
+receives the order. With a `u32` amount, `math.sum` chooses `u32` for the
+bare zero. Use `@as(u64, 0)` for a wider total. The same handler works in
+`fold`, `scan` and `reduce`.
+
+The operator can supply several inputs, such as the two items of a
+comparison or the error, state and item of a reducer's `orElse` fallback.
+A group can also take its inputs from one tuple.
+
+```zig
+// Each item is a pair of coordinates.
+const distance = compose(.{ .{ itself, itself }, std.math.hypot });
+
+// Each item has a field containing three values.
+const score = compose(.{ field(.values), .{ f, g, h }, combine });
+```
+
+- A group has at least two slots and a handler immediately after it.
+  The slots run once each, left to right. The first error stops the call.
+- Each ordinary slot takes one input. With one input to consume, even a
+  tuple goes to that slot whole. With several, a single tuple must have
+  exactly that many fields. A group nested in a slot produces one tuple
+  for that slot. Use `compose(.{ f, g })` in a slot to chain two handlers.
+- Ordinary steps pass one result along, even when the result is a tuple.
+  Only a group supplies separate arguments to the next step.
+
+#### Mixing fixed and injected arguments
+
+Suppose `award(rate: Rate, cap: Cap, total: u64, amount: u32) u64` awards
+points for an order. The group determines which arguments come from the run.
+
+| Group before `award` | Dependencies needed from the run |
+|---|---|
+| `.{ itself, field(.amount) }` | `Rate` and `Cap` |
+| `.{ constant(cap), itself, field(.amount) }` | `Rate` |
+| `.{ constant(rate), inject, itself, field(.amount) }` | `Cap` |
+
+The group supplies the last N arguments of the function. Everything
+before them is injected as usual. Inside a group, `constant(value)` and
+`inject` each supply an argument without consuming an input. A constant
+only fixes its own position. Other uses of the same type still see the
+run's binding. An `inject` slot needs a declared parameter type. For an
+`anytype` parameter, give numeric constants a type, as in
+`constant(@as(u32, 2))`.
+
+```zig
+const points = compose(.{
+    .{ constant(Rate{ .points = 2 }), inject, itself, field(.amount) },
+    award,
+});
+```
+
+The incoming state here is the third argument of `award`, so
+`fold(0, points)` starts at zero in a `u64`. In general `compose` looks at
+the first step that takes the state. A typed state projection specifies
+its input. Otherwise the consumer can declare the state parameter or,
+for a state and item, choose it from the projected item's success type.
+If the type is ambiguous or a generic projection changes the state type,
+give the seed a type. The final result must still have that type.
+
+Run [the complete example](../examples/compose/main.zig) with
+`zig build example-compose`. [Generated code checks](#how-zero-overhead-is-checked)
+cover a scalar fold, a tuple item, a record item and a bounded `foldBy`.
 
 ## Errors
 
@@ -2406,6 +2494,24 @@ const report = pipe(.{
 Items are integers or floats. For a number inside a struct, take it out
 first: `compose(.{ field(.cents), math.div(100) })`.
 
+Zig functions with a matching signature work directly. For example,
+this pipe takes square roots of `f64` items, keeps finite results and
+combines them as a Euclidean norm.
+
+```zig
+const norm = pipe(.{
+    map(std.math.sqrt),
+    filter(std.math.isFinite),
+    fold(@as(f64, 0), std.math.hypot),
+});
+```
+
+`std.math.hypot` is generic, so the seed supplies the state type.
+For a pair of coordinates in one item, use a
+[group in `compose`](#composing-several-arguments). A Zig builtin such
+as `@sqrt` is an expression at the call site. Use a function such as
+`std.math.sqrt` where a handler is expected.
+
 ### Transforms
 
 A transform changes one item. Its operand is known at compile time, as the
@@ -3715,13 +3821,23 @@ case and requires equal results. The targets are fixed so the outcome does not
 depend on the machine running the build.
 
 Every synchronous operator has a fixture, and so have `rescue`,
-`process.fail` and `process.status`. Forty-eight are `same`, including
-the direct slice comparison in `same_slice_window`. The fixtures for
-`take` after a filter, `batch`, the handler combinators, `attempt`,
+`process.fail` and `process.status`. Fifty-two are `same`, including
+the direct slice comparison in `same_slice_window`, the mixed constant
+and dependency in `same_grouped_fold`, and the three-field tuple in
+`same_grouped_tuple`. The fixtures for
+`take` after a filter, `batch`, `lean_combinators`, `lean_grouped_orders`, `attempt`,
 a `recover` whose path has
 stages of its own, the text patterns, `abs` of [`ext.math`](#math), `hex`
 of [`ext.bytes`](#bytes) and four of the [collections](#what-they-cost) are
 `lean`, each with the reason next to it.
+
+In `lean_grouped_orders` the pipeline's LLVM IR loads an eight-byte order
+and extracts its four-byte price. The hand loop's IR loads the price
+directly. The pipeline has 18 IR instructions against 17 on AArch64 and
+49 against 66 on x86-64, where the loops are unrolled differently.
+In the ReleaseFast assembly inspected with Zig 0.17.0, both loops load
+only the four-byte price on both targets. The automated comparison checks
+IR. It does not check the final machine instructions or elapsed time.
 
 The fixtures carry small items. An item goes from stage to stage as a
 value, and for one that holds its bytes, such as a `Line(n)`, the

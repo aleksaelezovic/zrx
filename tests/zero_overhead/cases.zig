@@ -175,6 +175,72 @@ export fn same_sum_scaled(ptr: [*]const u32, len: usize, by: u32, out: *u64) voi
     sumScaled(exported_with_zrx, ptr[0..len], by, out);
 }
 
+// --- compose: a fixed argument, an injected one and two inputs ---------------
+
+fn cappedSum(cap: u32, factor: Scale, sum: u64, value: u32) u64 {
+    return sum +% @min(cap, factor.by *% value);
+}
+
+pub fn groupedFold(comptime with_zrx: bool, items: []const u32, by: u32, out: *u64) void {
+    if (with_zrx) {
+        const total = zrx.compose(.{
+            .{ zrx.constant(100), zrx.inject, collections.itself, increment },
+            cappedSum,
+        });
+        run(program(fromSlice(items), .{ fold(0, total), forEach(store) }), .{ Scale{ .by = by }, Result{ .out = out } });
+    } else {
+        var sum: u64 = 0;
+        for (items) |value| sum +%= @min(100, by *% (value +% 1));
+        out.* = sum;
+    }
+}
+
+export fn same_grouped_fold(ptr: [*]const u32, len: usize, by: u32, out: *u64) void {
+    groupedFold(exported_with_zrx, ptr[0..len], by, out);
+}
+
+pub fn groupedOrders(comptime with_zrx: bool, orders: []const Order, by: u32, out: *u64) void {
+    if (with_zrx) {
+        const total = zrx.compose(.{
+            .{ zrx.constant(100), zrx.inject, collections.itself, zrx.field(.price) },
+            cappedSum,
+        });
+        run(program(fromSlice(orders), .{ fold(0, total), forEach(store) }), .{ Scale{ .by = by }, Result{ .out = out } });
+    } else {
+        var sum: u64 = 0;
+        for (orders) |order| sum +%= @min(100, by *% order.price);
+        out.* = sum;
+    }
+}
+
+/// LLVM IR loads an Order and extracts price in the pipeline. The hand
+/// loop loads price directly. Both lower to 32-bit field loads on the
+/// two targets here. On x86_64 the unroll factors differ too.
+export fn lean_grouped_orders(ptr: [*]const Order, len: usize, by: u32, out: *u64) void {
+    groupedOrders(exported_with_zrx, ptr[0..len], by, out);
+}
+
+pub const Triple = struct { u32, u32, u32 };
+
+fn sumThree(a: u32, b: u32, c: u32) u32 {
+    return a +% b +% c;
+}
+
+pub fn groupedTuple(comptime with_zrx: bool, rows: []const Triple, out: *u64) void {
+    if (with_zrx) {
+        const row = zrx.compose(.{ .{ increment, triple, collections.itself }, sumThree });
+        run(program(fromSlice(rows), .{ map(row), fold(@as(u64, 0), add), forEach(store) }), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        for (rows) |row| sum +%= sumThree(increment(row[0]), triple(row[1]), row[2]);
+        out.* = sum;
+    }
+}
+
+export fn same_grouped_tuple(ptr: [*]const Triple, len: usize, out: *u64) void {
+    groupedTuple(exported_with_zrx, ptr[0..len], out);
+}
+
 // --- nested pipes and provide -------------------------------------------------
 
 pub fn nestedProvide(comptime with_zrx: bool, items: []const u32, by: u32, out: *u64) void {
@@ -2052,13 +2118,14 @@ fn addWideOrdered(sum: u64, value: u64) u64 {
     return sum *% 31 +% value;
 }
 
-/// The values summed by their low bits, and the sums combined in the order
+/// Increment each value and sum by the original low bits. Combine in the order
 /// the groups were first seen: of at most six groups, and it fails with
 /// one more.
 pub fn groupedSum(comptime with_zrx: bool, items: []const u32, out: *u64) bool {
     if (with_zrx) {
+        const contribution = zrx.compose(.{ .{ collections.itself, increment }, add });
         const total = pipe(.{
-            collections.foldBy(6, lowBits, @as(u64, 0), add),
+            collections.foldBy(6, lowBits, 0, contribution),
             map(weighGroup),
             fold(@as(u64, 0), addWideOrdered),
             forEach(store),
@@ -2078,12 +2145,12 @@ pub fn groupedSum(comptime with_zrx: bool, items: []const u32, out: *u64) bool {
                 if (keys[number - 1] == key) break number - 1;
             };
             if (found) |index| {
-                sums[index] +%= value;
+                sums[index] +%= value +% 1;
                 continue;
             }
             if (len == keys.len) return false;
             keys[len] = key;
-            sums[len] = value;
+            sums[len] = value +% 1;
             places[place] = @intCast(len + 1);
             len += 1;
         }

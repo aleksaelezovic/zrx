@@ -84,6 +84,7 @@ pub const require = handlers.require;
 pub const reduce = handlers.reduce;
 pub const field = handlers.field;
 pub const constant = handlers.constant;
+pub const inject = handlers.inject;
 pub const eq = handlers.eq;
 pub const ne = handlers.ne;
 pub const lt = handlers.lt;

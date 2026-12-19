@@ -7,6 +7,7 @@ Run all examples in this section from the repository root with
 `zig build example-quickstart`.
 
 [Quickstart](quickstart/main.zig) ·
+[Composing arguments](compose/main.zig) ·
 [Concurrent](concurrent/main.zig) ·
 [Dependencies](dependencies/main.zig) ·
 [Errors](errors/main.zig) ·
