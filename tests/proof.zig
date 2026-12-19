@@ -20,6 +20,25 @@ fn identity(n: u32) u32 {
     return n;
 }
 
+test "a compose group is one opaque step and later claims still need evidence" {
+    const F = struct {
+        fn choose(value: u8, _: u8) u8 {
+            return value;
+        }
+    };
+    const group = .{ z.constant(0), z.ext.collections.itself };
+    const unproven = z.compose(.{ group, F.choose, fits(math.sub(1)) });
+    const app = z.program(source, .{ z.filter(z.ge(1)), z.map(unproven), z.drain() });
+    const findings = proof.reportWith(app, .{});
+    try expect(findings.len == 2);
+    try expect(findings[0].kind == .unsupported and findings[0].step == 0);
+    try expect(findings[1].required and findings[1].step == 1 and findings[1].status != .proven);
+    const proven = z.compose(.{ group, F.choose, math.div(2), fits(math.add(1)) });
+    var seen: support.Recorder(u8) = .{};
+    z.program(source, .{ z.map(proven), z.forEach(support.record(u8)) }).run(.{&seen});
+    try seen.expect(&.{1});
+}
+
 const Custom = struct {
     pub const zrx_operator = "filter";
     pub const zrx_meta = .{ .zrx = .{ .handler = z.ge(@as(u32, 99)) } };

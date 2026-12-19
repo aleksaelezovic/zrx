@@ -14,6 +14,7 @@ const suites = .{ "perf", "inspection", "proof", "properties", "di", "failure", 
 /// Runnable examples and the exact output they must produce.
 const examples = .{
     .{ .name = "quickstart", .stdout = "total: 14\n", .stderr = "" },
+    .{ .name = "compose", .stdout = "customer 1 earned 30 points\ncustomer 2 earned 25 points\n", .stderr = "" },
     .{ .name = "concurrent", .stdout = "sum of even squares: 220\n", .stderr = "" },
     .{
         .name = "dependencies",

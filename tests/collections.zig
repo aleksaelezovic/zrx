@@ -509,6 +509,29 @@ test "foldBy: an item that does not fit is not given to the reducer" {
     try rejected.items.expect(&.{});
 }
 
+test "foldBy commits no state after a failed projection and checks room before projecting" {
+    const F = struct {
+        fn project(value: u32) error{Bad}!u32 {
+            if (value >= 100) return error.Bad;
+            return value;
+        }
+    };
+    const total = zrx.compose(.{ .{ itself, F.project }, zrx.ext.math.sum });
+    const work = pipe(.{
+        recover(error{Bad}, .{forEach(rejectBad)}),
+        foldBy(2, lastDigit, 0, total),
+        forEach(recordCount),
+    });
+    var sums: Counts = .{};
+    var rejected: Rejected = .{};
+    try support.run(program(fromSlice(&[_]u32{ 13, 105, 203, 23, 44 }), work), .{ &sums, &rejected });
+    try expectCounts(&sums, &.{ .{ .source = 3, .item = 36 }, .{ .source = 4, .item = 44 } });
+    try rejected.items.expect(&.{ 105, 203 });
+    const full = program(fromSlice(&[_]u32{ 13, 24, 105 }), work);
+    try std.testing.expectError(error.TooManyKeys, support.run(full, .{ &sums, &rejected }));
+    try rejected.items.expect(&.{ 105, 203 });
+}
+
 test "foldBy: a key that is rejected again and again takes no room" {
     // Finding 1 of the review of PR 71: with room for two keys, key 5 is
     // rejected six times, and two keys come that have to fit.

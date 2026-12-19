@@ -19,6 +19,10 @@ const require = zrx.require;
 const reduce = zrx.reduce;
 const field = zrx.field;
 const constant = zrx.constant;
+const inject = zrx.inject;
+const collections = zrx.ext.collections;
+const itself = collections.itself;
+const math = zrx.ext.math;
 const eq = zrx.eq;
 const ne = zrx.ne;
 const lt = zrx.lt;
@@ -325,6 +329,314 @@ test "constant replaces every item" {
     try seen.expect(&.{ 9, 9, 9 });
 }
 
+// --- argument groups in compose -------------------------------------------
+
+const orders_by_id = [_]Order{
+    .{ .id = 1, .price = 10 },
+    .{ .id = 2, .price = 20 },
+    .{ .id = 1, .price = 5 },
+};
+const orderTotal = compose(.{ .{ itself, field(.price) }, math.sum });
+
+test "the same composed reducer infers the state in fold, scan, reduce and foldBy" {
+    var seen: Numbers = .{};
+    const source = fromSlice(&orders_by_id);
+    program(source, .{ zrx.fold(0, orderTotal), forEach(record) }).run(.{&seen});
+    program(source, .{ zrx.scan(0, orderTotal), forEach(record) }).run(.{&seen});
+    program(zrx.fromValue(orders_by_id), .{ map(reduce(0, orderTotal)), forEach(record) }).run(.{&seen});
+    program(source, .{ zrx.batch(2), map(reduce(0, orderTotal)), forEach(record) }).run(.{&seen});
+    try support.run(program(source, .{
+        collections.foldBy(2, field(.id), 0, orderTotal),
+        map(field(.item)),
+        forEach(record),
+    }), .{&seen});
+    try seen.expect(&.{ 35, 10, 30, 35, 35, 30, 5, 15, 20 });
+}
+
+test "the projected type, the consumer's State and an explicit seed can all differ" {
+    const values = [_]Order{ .{ .id = 1, .price = std.math.maxInt(u32) }, .{ .id = 2, .price = 1 } };
+    const total = compose(.{ .{ itself, field(.price) }, math.checked.sum });
+    const narrow = zrx.di.invoke(reduce(0, total), .{}, .{values});
+    try std.testing.expect(@TypeOf(narrow) == error{Overflow}!u32);
+    try std.testing.expectError(error.Overflow, narrow);
+    const wide = zrx.di.invoke(reduce(@as(u64, 0), total), .{}, .{values});
+    try std.testing.expectEqual(@as(u64, 1 << 32), try wide);
+    const count = compose(.{ .{ itself, field(.price) }, math.count });
+    const n = zrx.di.invoke(reduce(0, count), .{}, .{values});
+    try std.testing.expect(@TypeOf(n) == usize and n == 2);
+    const Reading = struct { price: f32 };
+    const empty = zrx.di.invoke(reduce(0.5, orderTotal), .{}, .{[_]Reading{}});
+    try std.testing.expect(@TypeOf(empty) == f32 and empty == 0.5);
+    const nested = compose(.{ .{ itself, field(.order) }, orderTotal });
+    const Wrapped = struct { order: Order };
+    try std.testing.expectEqual(10, zrx.di.invoke(reduce(0, nested), .{}, .{[_]Wrapped{.{ .order = orders_by_id[0] }}}));
+    const minimum = compose(.{ .{ itself, field(.price) }, math.min });
+    try std.testing.expectEqual(@as(?u32, 5), zrx.di.invoke(reduce(@as(?u32, null), minimum), .{}, .{orders_by_id}));
+}
+
+test "a typed state projection takes precedence and an opaque reducer can take a typed seed" {
+    const F = struct {
+        fn widen(n: u32) u64 {
+            return n;
+        }
+        fn narrow(n: u64) u32 {
+            return @intCast(n);
+        }
+        fn generic(state: anytype, n: u32) @TypeOf(state) {
+            return state + n;
+        }
+    };
+    const changed = compose(.{ .{ F.widen, field(.price) }, math.sum, F.narrow });
+    const result = zrx.di.invoke(reduce(0, changed), .{}, .{orders_by_id});
+    try std.testing.expect(@TypeOf(result) == u32 and result == 35);
+    const generic = compose(.{ .{ itself, field(.price) }, F.generic });
+    try std.testing.expectEqual(35, zrx.di.invoke(reduce(@as(u64, 0), generic), .{}, .{orders_by_id}));
+}
+
+fn cappedTotal(scale: Scale, limit: Limit, state: u64, price: u32) u64 {
+    return state + @min(limit.max, scale.by * price);
+}
+
+test "constant fixes just its position and inject gets the next dependency by type" {
+    const scale = Scale{ .by = 2 };
+    const limit = Limit{ .max = 25 };
+    const implicit = compose(.{ .{ itself, field(.price) }, cappedTotal });
+    const fixed_limit = compose(.{ .{ constant(limit), itself, field(.price) }, cappedTotal });
+    const fixed_scale = compose(.{ .{ constant(scale), inject, itself, field(.price) }, cappedTotal });
+    const needs = comptime zrx.di.signature("test", fixed_scale, 2).needs;
+    try std.testing.expect(needs.len == 1 and needs[0] == Limit);
+    var seen: support.Recorder(u64) = .{};
+    inline for (.{ implicit, fixed_limit, fixed_scale }, .{ .{ limit, scale }, .{scale}, .{limit} }) |reducer, deps| {
+        program(fromSlice(&orders_by_id), .{ zrx.fold(0, reducer), forEach(support.record(u64)) }).run(deps ++ .{&seen});
+    }
+    try seen.expect(&.{ 55, 55, 55 });
+    const sequential = compose(.{ cappedTotal, math.add(1) });
+    try std.testing.expectEqual(47, zrx.di.invoke(reduce(0, sequential), .{ scale, limit }, .{[_]u32{ 10, 20 }}));
+}
+
+test "implicit, explicit and projected dependencies share storage but keep their positions" {
+    const F = struct {
+        fn price(s: Scale, value: u32) u32 {
+            return s.by * value;
+        }
+        fn combine(a: Scale, b: Scale, c: Scale, d: Scale, value: u32) u32 {
+            return a.by * 1000 + b.by * 100 + c.by * 10 + d.by + value;
+        }
+    };
+    const h = compose(.{ .{ constant(Scale{ .by = 5 }), inject, inject, F.price }, F.combine });
+    const Bound = zrx.di.Bound("test", h, struct { Scale, Limit }, &.{u32});
+    try std.testing.expectEqual(@sizeOf(Scale), @sizeOf(Bound));
+    const bound = Bound.init(.{ .{ .by = 2 }, .{ .max = 0 } });
+    try std.testing.expectEqual(2528, bound.call(.{3}));
+}
+
+test "injection after the state uses the run binding even when all arguments have the same type" {
+    const F = struct {
+        fn award(rate: u64, state: u64, cap: u64, amount: u64) u64 {
+            return state + @min(cap, rate * amount);
+        }
+    };
+    const points = compose(.{ .{ constant(3), itself, inject, itself }, F.award });
+    const app = program(fromSlice(&[_]u64{ 2, 5 }), .{
+        zrx.fold(0, points),
+        forEach(support.record(u64)),
+    }).provide(.{@as(u64, 10)});
+    var seen: support.Recorder(u64) = .{};
+    app.run(.{&seen});
+    app.run(.{ &seen, @as(u64, 4) });
+    try seen.expect(&.{ 16, 8 });
+}
+
+test "a tuple stays one value until an explicit group consumes its fields" {
+    const F = struct {
+        const Pair = struct { u32, u32 };
+        fn split(n: u32) Pair {
+            return .{ n, n + 1 };
+        }
+        fn one(pair: Pair) u32 {
+            return pair[0] * pair[1];
+        }
+        fn together(by: u32, pair: Pair) Pair {
+            return .{ by * pair[0], by * pair[1] };
+        }
+        fn join(a: u32, b: u32) Pair {
+            return .{ a + b, b };
+        }
+    };
+    const scalar = compose(.{ F.split, F.one });
+    const groups = compose(.{
+        F.split,
+        .{ constant(2), itself },
+        F.together,
+        .{ math.add(1), itself },
+        F.join,
+        .{ itself, math.mul(2) },
+        sum,
+        math.sub(1),
+    });
+    var seen: Numbers = .{};
+    program(zrx.fromValue(@as(u32, 3)), .{ map(scalar), forEach(record) }).run(.{&seen});
+    program(zrx.fromValue(@as(u32, 3)), .{ map(groups), forEach(record) }).run(.{&seen});
+    try seen.expect(&.{ 12, 30 });
+}
+
+test "three arguments with a nested tuple, its own typed injection and constant" {
+    const F = struct {
+        fn combine(a: u32, b: struct { u32, Limit, u32 }, c: u32) u32 {
+            return a + @min(b[0] * b[2], b[1].max) + c;
+        }
+    };
+    const h = compose(.{ .{ itself, .{ itself, inject, constant(3) }, itself }, F.combine });
+    const tuple: struct { u32, u32, u32 } = .{ 1, 5, 2 };
+    const env = .{Limit{ .max = 12 }};
+    try std.testing.expectEqual(15, zrx.di.invoke(h, env, tuple));
+    try std.testing.expectEqual(15, zrx.di.invoke(h, env, .{tuple}));
+}
+
+test "a nested group projects a tuple to one argument in a wider group" {
+    const F = struct {
+        fn join(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, pair: struct { u32, u32 }) u32 {
+            return a + b + c + d + e + f + g + pair[0] * 10 + pair[1];
+        }
+    };
+    const h = compose(.{
+        .{ itself, itself, itself, itself, itself, itself, itself, .{ math.mul(2), math.sub(1) } },
+        F.join,
+    });
+    const tuple: struct { u32, u32, u32, u32, u32, u32, u32, struct { u32, u32 } } =
+        .{ 1, 2, 3, 4, 5, 6, 7, .{ 8, 9 } };
+    try std.testing.expectEqual(196, zrx.di.invoke(h, .{}, .{tuple}));
+}
+
+test "projection errors stop the group left to right and preserve every error set" {
+    const F = struct {
+        fn visit(calls: *Calls, n: u32) error{Zero}!u32 {
+            calls.count = calls.count * 10 + n;
+            return if (n == 0) error.Zero else n;
+        }
+        fn join(calls: *Calls, a: u32, b: u32, c: u32) error{Large}!u32 {
+            calls.count = calls.count * 10 + 9;
+            return if (c > 3) error.Large else a + b + c;
+        }
+    };
+    const h = compose(.{ .{ F.visit, F.visit, F.visit }, F.join, nonZero });
+    const Triple = struct { u32, u32, u32 };
+    try std.testing.expect(zrx.di.Result("test", h, &.{Triple}) == error{ Zero, Large, Free }!u32);
+    var calls: Calls = .{};
+    try std.testing.expectError(error.Zero, zrx.di.invoke(h, .{&calls}, .{Triple{ 1, 0, 3 }}));
+    try std.testing.expectEqual(10, calls.count);
+    calls.count = 0;
+    try std.testing.expectError(error.Large, zrx.di.invoke(h, .{&calls}, .{Triple{ 1, 2, 4 }}));
+    try std.testing.expectEqual(1249, calls.count);
+    calls.count = 0;
+    try std.testing.expectEqual(6, try zrx.di.invoke(h, .{&calls}, .{Triple{ 1, 2, 3 }}));
+    try std.testing.expectEqual(1239, calls.count);
+}
+
+test "a fallible projection contributes its payload to inference and its errors to the run" {
+    const F = struct {
+        fn widen(calls: *Calls, price: u32) error{Free}!u64 {
+            calls.count += 1;
+            return try nonZero(price);
+        }
+    };
+    var calls: Calls = .{};
+    const total = compose(.{ .{ itself, compose(.{ field(.price), F.widen }) }, math.checked.sum });
+    const result = zrx.di.invoke(reduce(0, total), .{&calls}, .{orders_by_id});
+    try std.testing.expect(@TypeOf(result) == error{ Overflow, Free }!u64);
+    try std.testing.expectEqual(35, try result);
+    try std.testing.expectEqual(3, calls.count);
+    const source = zrx.fromValue(Order{ .id = 0, .price = 0 });
+    try std.testing.expectError(error.Free, support.run(program(source, .{ zrx.fold(0, total), zrx.drain() }), .{&calls}));
+    try std.testing.expectEqual(4, calls.count);
+}
+
+test "a grouped fallback receives the error, state and item, and cancellation passes" {
+    const F = struct {
+        fn step(state: u32, order: Order) error{ Canceled, Odd }!u32 {
+            return state + try interrupted(order.id);
+        }
+        fn substitutePrice(_: error{ Canceled, Odd }, state: u32, price: u32) u32 {
+            return state + price;
+        }
+    };
+    const fallback = compose(.{ .{ itself, itself, field(.price) }, F.substitutePrice });
+    const step = orElse(F.step, fallback);
+    var seen: Numbers = .{};
+    const app = program(fromSlice(&orders_by_id), .{ zrx.scan(@as(u32, 0), step), forEach(record) });
+    try std.testing.expectError(error.Canceled, support.run(app, .{&seen}));
+    try seen.expect(&.{10});
+}
+
+test "a comparator can project both items before calling a function" {
+    const F = struct {
+        fn less(a: u32, b: u32) bool {
+            return a < b;
+        }
+    };
+    const before = compose(.{ .{ field(.price), field(.price) }, F.less });
+    var seen: Numbers = .{};
+    try support.run(program(fromSlice(&orders_by_id), .{
+        collections.sorted(3, before), map(field(.price)), forEach(record),
+    }), .{&seen});
+    try seen.expect(&.{ 5, 10, 20 });
+}
+
+test "a type constant specializes a standard parser and preserves its errors" {
+    const decimal = compose(.{ .{ constant(u32), itself, constant(10) }, std.fmt.parseInt });
+    const small = compose(.{ .{ constant(u8), itself, constant(10) }, std.fmt.parseInt });
+    const texts = [_][]const u8{ "12", "256" };
+    var seen: Numbers = .{};
+    try support.run(program(fromSlice(&texts), .{ map(decimal), forEach(record) }), .{&seen});
+    try seen.expect(&.{ 12, 256 });
+    try std.testing.expectError(error.Overflow, zrx.di.invoke(small, .{}, .{texts[1]}));
+    try std.testing.expectError(error.InvalidCharacter, zrx.di.invoke(decimal, .{}, .{@as([]const u8, "bad")}));
+    try std.testing.expectEqual(0, @sizeOf(zrx.di.Bound("test", decimal, @TypeOf(.{}), &.{[]const u8})));
+}
+
+test "a type argument can precede dependent data, including a tuple and a typed literal" {
+    const quotient = compose(.{ .{ constant(i32), itself, itself }, std.math.divFloor });
+    const pair: struct { i32, i32 } = .{ -5, 2 };
+    try std.testing.expectEqual(-3, try zrx.di.invoke(quotient, .{}, .{pair}));
+    try std.testing.expectError(error.DivisionByZero, zrx.di.invoke(quotient, .{}, .{ @as(i32, 2), @as(i32, 0) }));
+    const plus = compose(.{ .{ constant(u8), itself, constant(@as(u8, 2)) }, std.math.add });
+    try std.testing.expectError(error.Overflow, zrx.di.invoke(plus, .{}, .{@as(u8, 255)}));
+    const narrow = compose(.{ .{ constant(u8), itself }, std.math.cast });
+    try std.testing.expectEqual(@as(?u8, null), zrx.di.invoke(narrow, .{}, .{@as(u32, 256)}));
+}
+
+test "type slots keep repeated leading dependencies, injected slots and reducer state in position" {
+    const F = struct {
+        fn apply(a: Scale, b: Scale, total: u64, comptime T: type, limit: Limit, item: T, comptime U: type) U {
+            return total + @min(limit.max, a.by * item + b.by);
+        }
+    };
+    const total = compose(.{ .{ itself, constant(u32), inject, field(.price), constant(u64) }, F.apply });
+    const Env = struct { Scale, Limit };
+    const Bound = zrx.di.Bound("test", total, Env, &.{ u64, Order });
+    try std.testing.expectEqual(@sizeOf(Env), @sizeOf(Bound));
+    var seen: support.Recorder(u64) = .{};
+    program(fromSlice(&orders_by_id), .{ zrx.fold(0, total), forEach(support.record(u64)) }).run(.{
+        Limit{ .max = 25 }, Scale{ .by = 2 }, &seen,
+    });
+    try seen.expect(&.{59});
+}
+
+test "standard math functions work directly and on grouped inputs" {
+    var seen: support.Recorder(f64) = .{};
+    const values = [_]f64{ 9, -1, 16 };
+    program(fromSlice(&values), .{
+        map(std.math.sqrt),
+        filter(std.math.isFinite),
+        zrx.fold(@as(f64, 0), std.math.hypot),
+        forEach(support.record(f64)),
+    }).run(.{&seen});
+    const pair: struct { f64, f64 } = .{ 3, 4 };
+    const distance = compose(.{ .{ itself, itself }, std.math.hypot });
+    program(zrx.fromValue(pair), .{ map(distance), forEach(support.record(f64)) }).run(.{&seen});
+    try seen.expect(&.{ 5, 5 });
+}
+
 // --- reduce ---------------------------------------------------------------
 
 fn sum(total: u32, value: u32) u32 {
@@ -432,9 +744,15 @@ test "reduce folds the values of a query iterator" {
         fn add(total: u32, pair: zrx.ext.http.Request.Pair) u32 {
             return total + (std.fmt.parseInt(u32, pair.value, 10) catch 0);
         }
+        fn decimal(value: []const u8) std.fmt.ParseIntError!u32 {
+            return std.fmt.parseInt(u32, value, 10);
+        }
     };
     const query: Query = .{ .pairs = std.mem.splitScalar(u8, "x=3&&y=5", '&') };
     var seen: Numbers = .{};
     program(zrx.fromValue(query), .{ map(reduce(0, Reducer.add)), forEach(record) }).run(.{&seen});
-    try seen.expect(&.{8});
+    const amount = compose(.{ field(.value), orElse(Reducer.decimal, constant(@as(u32, 0))) });
+    const total = compose(.{ .{ itself, amount }, math.sum });
+    program(zrx.fromValue(query), .{ map(reduce(0, total)), forEach(record) }).run(.{&seen});
+    try seen.expect(&.{ 8, 8 });
 }

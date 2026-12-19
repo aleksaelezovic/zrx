@@ -51,6 +51,48 @@ matters when the children ask for overlapping sets of dependencies. A
 pure child gets an empty tuple even when the next child needs a logger.
 [Tests for storage and visibility](../tests/di.zig) exercise both cases.
 
+### Argument groups in compose
+
+An ordinary step has one result. Automatically expanding a tuple result
+would change calls to handlers that take a tuple as data, and looking at
+the available bindings would make the split depend on the program running
+the handler. Instead a [group](guide.md#composing-several-arguments) says
+how many arguments the following handler receives. Its signature gives
+the remaining leading dependencies just as for an operator.
+
+[`compose`](../src/handlers.zig) combines the group and its consumer into
+one composite at compile time. Each ordinary slot has an input index.
+`constant` and `inject` have none. The same indices drive type checking
+and execution. A nested group projects one tuple component into a tuple.
+An `inject` slot takes its type from the corresponding declared parameter,
+so the usual dependency union and binding rules still apply. A projection
+that fails stops evaluation before the next slot.
+
+A type parameter needs its value even when checking the result. The
+ordinary result query only sees `type` for both `u8` and `u32`. For
+functions declaring a type parameter, the group therefore projects a
+zero-size `void` in its place. A composite builds the argument tuple
+with the supplied type as a comptime field. It uses that same tuple type
+to check the call and to pass the remaining arguments at run time.
+The type has no dependency key. Ordinary groups still call their
+consumer directly.
+
+Only the first step of a composed reducer receives the state and item.
+It can answer the existing [seed query](spec-math.md#the-seed). In a
+group the first consuming slot gets the state. Its declared input takes
+precedence. Otherwise the consumer's parameter for that slot supplies the
+candidate type. A two-slot consumer can also choose the type through
+`State` given the item projection's success type. A generic state
+projection must preserve the candidate. An explicit seed bypasses that
+query, and `Initial.Bind` still checks the result of the whole chain.
+
+Inspection sees the group with its consumer as one opaque step. This
+keeps a validator from treating separate arguments as successive
+transformations. Map annotations must remain separate steps.
+[Handler tests](../tests/handlers.zig) and [proof tests](../tests/proof.zig)
+cover these boundaries. The [code comparisons](../tests/zero_overhead/cases.zig)
+exercise a record slice, a three-field tuple and a bounded `foldBy`.
+
 ## One plan for a pipe
 
 [`Plan`](../src/pipe.zig) specializes a flat operator tuple for an input

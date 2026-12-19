@@ -10,17 +10,41 @@ const inputs = [_][]const u32{
     &.{ 0, 100, 3, 250, 9, 10, 4096, 2, 2, 2, 99, 1_000_000 },
 };
 
-test "sumScaled, nestedProvide" {
+test "sumScaled, groupedFold, nestedProvide" {
     for (inputs) |items| for ([_]u32{ 0, 1, 3 }) |by| {
         var with: u64 = 99;
         var without: u64 = 98;
         cases.sumScaled(true, items, by, &with);
         cases.sumScaled(false, items, by, &without);
         try std.testing.expectEqual(without, with);
+        cases.groupedFold(true, items, by, &with);
+        cases.groupedFold(false, items, by, &without);
+        try std.testing.expectEqual(without, with);
         cases.nestedProvide(true, items, by, &with);
         cases.nestedProvide(false, items, by, &without);
         try std.testing.expectEqual(without, with);
     };
+}
+
+test "groupedType" {
+    for (inputs) |items| {
+        var with: u64 = 99;
+        var without: u64 = 98;
+        cases.groupedType(true, items, &with);
+        cases.groupedType(false, items, &without);
+        try std.testing.expectEqual(without, with);
+    }
+}
+
+test "groupedTuple" {
+    const rows = [_]cases.Triple{ .{ 2, 4, 9 }, .{ 1, 3, 5 }, .{ 0, 8, 6 } };
+    for (0..rows.len + 1) |n| {
+        var with: u64 = 99;
+        var without: u64 = 98;
+        cases.groupedTuple(true, rows[0..n], &with);
+        cases.groupedTuple(false, rows[0..n], &without);
+        try std.testing.expectEqual(without, with);
+    }
 }
 
 test "scoped and reducedCursor" {
@@ -142,7 +166,7 @@ test "exited, judged, refused" {
     }
 }
 
-test "combined" {
+test "combined and groupedOrders" {
     const orders = [_]cases.Order{
         .{ .id = 1, .price = 100 }, .{ .id = 2, .price = 500 }, .{ .id = 3, .price = 99 },
         .{ .id = 5, .price = 250 }, .{ .id = 7, .price = 0 },
@@ -153,6 +177,11 @@ test "combined" {
         cases.combined(true, some, &with);
         cases.combined(false, some, &without);
         try std.testing.expectEqual(without, with);
+        for ([_]u32{ 0, 1, 3 }) |by| {
+            cases.groupedOrders(true, some, by, &with);
+            cases.groupedOrders(false, some, by, &without);
+            try std.testing.expectEqual(without, with);
+        }
     }
 }
 
