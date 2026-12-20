@@ -293,6 +293,34 @@ test "a source that waits is told when workers are done in different ways" {
     }
 }
 
+/// What the source was answered for its one item.
+const Answer = struct { flow: ?z.Flow = null };
+
+fn oneAndAnswer(answer: *Answer, out: anytype) !void {
+    answer.flow = try out.push(2);
+}
+
+test "a source is answered done when the last value of a case was all that was wanted" {
+    // The case is done with the item and emits its sum at once, which is
+    // the one item `take` wanted. A source that pushes nothing more can
+    // learn that only from the answer: with every path inline nothing
+    // else tells it.
+    const folds = z.when(even, .{ z.take(1), z.fold(@as(u32, 0), add) });
+    inline for (.{
+        z.pipe(.{ z.route(.{ folds, z.otherwise(.{z.map(pass)}) }), z.take(1) }),
+        z.pipe(.{ z.route(.{ folds, z.otherwise(.{z.map(pass)}) }), z.take(1), z.queue(1, .{z.map(pass)}) }),
+        z.pipe(.{ z.route(.{ folds, z.otherwise(.{z.queue(1, .{z.map(pass)})}) }), z.take(1) }),
+        z.pipe(.{ z.branch(.{ .{ z.take(1), z.fold(@as(u32, 0), add) }, z.filter(even) }), z.take(1) }),
+    }) |shape| for (0..rounds) |_| {
+        var log: Log = .{};
+        var answer: Answer = .{};
+        const p = z.pipe(.{ shape, z.forEach(store) });
+        try p.run(z.fromProducer(u32, oneAndAnswer), .{ io, &log, &answer });
+        try std.testing.expectEqual(z.Flow.done, answer.flow.?);
+        try log.expect(&.{2});
+    };
+}
+
 test "a source that waits is told when the pipe is done with another source" {
     for (0..rounds) |_| {
         var log: Log = .{};

@@ -263,6 +263,25 @@ test "a route is done when what follows it is" {
     try std.testing.expectEqual(1, seen.get());
 }
 
+test "a route is done when the last value of a case was all that was wanted" {
+    // The case is done with its first item and emits its sum at once,
+    // which is the one item `take` wanted: the source is not asked again.
+    var log: Log = .{};
+    var seen: Count = .{};
+    const p = z.pipe(.{
+        z.tap(count),
+        z.route(.{
+            z.when(even, .{ z.take(1), z.fold(@as(u32, 0), add) }),
+            z.otherwise(.{z.map(add100)}),
+        }),
+        z.take(1),
+        z.forEach(store),
+    });
+    try p.run(z.fromSlice(&[_]u32{ 2, 4, 1 }), .{ &log, &seen });
+    try log.expect(&.{2});
+    try std.testing.expectEqual(1, seen.get());
+}
+
 test "cases fold apart and meet in one fold" {
     var log: Log = .{};
     const p = z.pipe(.{

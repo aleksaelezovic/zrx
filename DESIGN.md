@@ -124,8 +124,8 @@ producers that have not finished ([src/join.zig](src/join.zig)).
 
 | Claim | Check | State |
 | --- | --- | --- |
-| What each operator does inline | [tests/pipes.zig](tests/pipes.zig), 25 tests | pass |
-| Every shape of pipe with tasks, with its input running out, what follows being done, and a failure inside it, after it and before it | [tests/flow.zig](tests/flow.zig), 16 shapes in 23 tests | pass |
+| What each operator does inline | [tests/pipes.zig](tests/pipes.zig), 26 tests | pass |
+| Every shape of pipe with tasks, with its input running out, what follows being done, and a failure inside it, after it and before it | [tests/flow.zig](tests/flow.zig), 16 shapes in 24 tests | pass |
 | An operator and a source of a caller's own | [tests/extending.zig](tests/extending.zig), 5 tests | pass |
 | Misuse is a compile error that says what to write | [tests/compile_fail.zig](tests/compile_fail.zig), 24 cases | pass |
 | A pipe is the loop one would write by hand | [tests/zero_overhead/cases.zig](tests/zero_overhead/cases.zig), 11 fixtures on aarch64 and x86-64 | 8 `same`, 3 `lean` |
@@ -154,12 +154,18 @@ formatting. The first version had no test in the branch.
   failure: every test here that guards against waiting forever fails that
   way, and `zig build test` has no watchdog of its own, so such a
   regression shows as a build that does not end.
-- **Mutants.** 34 safeguards were removed one at a time: the early finish
+- **Mutants.** 35 safeguards were removed one at a time: the early finish
   of a path, each line of the join, of a worker and of the scope that
   closes, counts or withdraws, the stop of a merge. A test fails for each
-  of the 34. Six had no test that held them at first, and each has one
+  of the 35. Six had no test that held them at first, and each has one
   now. A mutant that did not compile was counted as such and written
   again.
+- **What removing safeguards cannot find** is one that was never there.
+  A review found it: a case of a `route` that is done emits its last
+  value at once, and when that was all the pipe after the route wanted,
+  the route still answered `.more`. A source with nothing more to push
+  was then never told. The split now looks at its join again after it
+  has finished a path, and that look is the 35th mutant.
 
 ## Not promised
 

@@ -103,7 +103,9 @@ fn split(In: type, Cases: type, comptime how: enum { all, first }) Meta {
                         if (self.join.stopped()) return .done;
                         // Done of its own accord: its input ends here.
                         try self.close(i, out);
-                        if (self.live == 0) return .done;
+                        // What it emitted at its end may have been the
+                        // last thing the pipe after this one wanted.
+                        if (self.live == 0 or self.join.stopped()) return .done;
                     }
                     if (how == .first) return .more;
                 }
