@@ -1,15 +1,25 @@
-//! Each producer gets a port to the same input. Inline producers finish
-//! in structural order. Independent producers finish on their own tasks.
+//! Where several producers meet one input: the paths of a split, the
+//! workers of `concurrent`, the sources of `merge`. Each producer is given
+//! a port to it. Producers on one task push straight through. Producers on
+//! tasks of their own take turns. Either way the input is finished once,
+//! by the last producer to finish.
+//!
+//! An owner keeps the input in a field `join`. Where the producers are on
+//! tasks of their own it also has `io`, and `stopInput()`, which is called
+//! once the input is done.
 const std = @import("std");
 const core = @import("pipe.zig");
 
 pub fn Input(comptime n: usize, comptime threaded: bool) type {
     const shared = threaded and n > 1;
+    const counted = n > 1;
     return struct {
         const Self = @This();
         closed: if (threaded) std.atomic.Value(bool) else bool = if (threaded) .init(false) else false,
         mutex: if (shared) std.Io.Mutex else void = if (shared) .init else {},
-        remaining: if (shared) std.atomic.Value(usize) else void = if (shared) .init(n) else {},
+        /// The producers that have not finished.
+        open: if (shared) std.atomic.Value(usize) else if (counted) usize else void =
+            if (shared) .init(n) else if (counted) n else {},
 
         pub fn stopped(self: *Self) bool {
             return if (threaded) self.closed.load(.acquire) else self.closed;
@@ -19,8 +29,9 @@ pub fn Input(comptime n: usize, comptime threaded: bool) type {
             if (threaded) self.closed.store(true, .release) else self.closed = true;
         }
 
+        /// One producer has nothing to share, and a sink takes nothing.
         pub fn Port(Owner: type, Down: type) type {
-            if (n == 1 or Down == core.Closed) return Down;
+            if (!counted or Down == core.Closed) return Down;
             return struct {
                 owner: *Owner,
                 down: Down,
@@ -41,20 +52,20 @@ pub fn Input(comptime n: usize, comptime threaded: bool) type {
                 }
 
                 pub fn finish(port: @This()) !void {
-                    if (shared and port.owner.join.remaining.fetchSub(1, .acq_rel) == 1)
-                        try port.down.finish();
+                    const input = &port.owner.join;
+                    if (shared) {
+                        if (input.open.fetchSub(1, .acq_rel) != 1) return;
+                    } else {
+                        input.open -= 1;
+                        if (input.open != 0) return;
+                    }
+                    return port.down.finish();
                 }
             };
         }
 
-        pub fn finishPaths(owner: anytype, paths: anytype, down: anytype) !void {
-            const out = connect(owner, down);
-            inline for (paths) |*path| try core.finishState(path, out);
-            if (!threaded and n > 1) try down.finish();
-        }
-
         pub fn connect(owner: anytype, down: anytype) Port(@TypeOf(owner.*), @TypeOf(down)) {
-            if (n == 1 or @TypeOf(down) == core.Closed) return down;
+            if (!counted or @TypeOf(down) == core.Closed) return down;
             return .{ .owner = owner, .down = down };
         }
     };

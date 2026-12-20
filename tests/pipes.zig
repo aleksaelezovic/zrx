@@ -1,0 +1,278 @@
+//! What pipes do where they are pushed to, without a task.
+const std = @import("std");
+const z = @import("zrx");
+const support = @import("support.zig");
+const Log = support.Log;
+const Count = support.Count;
+const store = support.store;
+const count = support.count;
+const add = support.add;
+const even = support.even;
+const double = support.double;
+
+fn below(limit: Limit, item: u32) bool {
+    return item < limit.value;
+}
+const Limit = struct { value: u32 };
+
+fn failOnThree(item: u32) error{Three}!u32 {
+    if (item == 3) return error.Three;
+    return item;
+}
+
+test "a tuple composes pipes in order" {
+    var log: Log = .{};
+    const p = z.pipe(.{ z.filter(even), z.map(double), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log});
+    try log.expect(&.{ 4, 8 });
+}
+
+test "every operator is a pipe and runs alone when it is a sink" {
+    var log: Log = .{};
+    try z.forEach(store).run(z.fromSlice(&[_]u32{ 1, 2 }), .{&log});
+    try log.expect(&.{ 1, 2 });
+    try z.drain().run(z.fromSlice(&[_]u32{ 1, 2 }), .{});
+}
+
+test "nesting is associative, and a tuple may stand where a pipe may" {
+    const items = [_]u32{ 1, 2, 3, 4 };
+    const flat = z.pipe(.{ z.filter(even), z.map(double), z.fold(@as(u32, 0), add), z.forEach(store) });
+    const left = z.pipe(.{ z.pipe(.{ z.filter(even), z.map(double) }), z.fold(@as(u32, 0), add), z.forEach(store) });
+    const right = z.pipe(.{ z.filter(even), .{ z.map(double), .{ z.fold(@as(u32, 0), add), z.forEach(store) } } });
+    inline for (.{ flat, left, right }) |p| {
+        var log: Log = .{};
+        try p.run(z.fromSlice(&items), .{&log});
+        try log.expect(&.{12});
+    }
+}
+
+test "tap passes the item on, scan emits every state" {
+    var log: Log = .{};
+    var seen: Count = .{};
+    const p = z.pipe(.{ z.tap(count), z.scan(@as(u32, 10), add), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3 }), .{ &log, &seen });
+    try log.expect(&.{ 11, 13, 16 });
+    try std.testing.expectEqual(3, seen.get());
+}
+
+test "fold emits once at the end, also of no items, and its seed is a value" {
+    for ([_]u32{ 0, 100 }) |seed| {
+        var log: Log = .{};
+        const p = z.pipe(.{ z.fold(seed, add), z.forEach(store) });
+        try p.run(z.fromSlice(&[_]u32{ 1, 2 }), .{&log});
+        try p.run(z.fromSlice(&[_]u32{}), .{&log});
+        try log.expect(&.{ seed + 3, seed });
+    }
+}
+
+test "take and skip count, and their counts are values" {
+    for ([_]usize{ 0, 1, 2, 9 }) |n| {
+        var taken: Log = .{};
+        var skipped: Log = .{};
+        const items = [_]u32{ 1, 2, 3 };
+        try z.pipe(.{ z.take(n), z.forEach(store) }).run(z.fromSlice(&items), .{&taken});
+        try z.pipe(.{ z.skip(n), z.forEach(store) }).run(z.fromSlice(&items), .{&skipped});
+        try taken.expect(items[0..@min(n, items.len)]);
+        try skipped.expect(items[@min(n, items.len)..]);
+    }
+}
+
+test "flatten emits every element and stops in the middle of one item" {
+    var log: Log = .{};
+    const rows = [_][]const u32{ &.{ 1, 2 }, &.{}, &.{ 3, 4, 5 }, &.{6} };
+    try z.pipe(.{ z.flatten(), z.take(4), z.forEach(store) }).run(z.fromSlice(&rows), .{&log});
+    try log.expect(&.{ 1, 2, 3, 4 });
+}
+
+test "a pipe that is done stops its source, and stays done" {
+    var log: Log = .{};
+    var seen: Count = .{};
+    const p = z.pipe(.{ z.tap(count), z.takeWhile(below), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 7, 1, 1 }), .{ &log, &seen, Limit{ .value = 5 } });
+    try log.expect(&.{ 1, 2 });
+    try std.testing.expectEqual(3, seen.get());
+
+    // Pushed to again, by a fold that owes its result, it refuses.
+    var late: Log = .{};
+    const refusing = z.pipe(.{ z.fold(@as(u32, 0), add), z.takeWhile(below), z.forEach(store) });
+    try refusing.run(z.fromSlice(&[_]u32{ 4, 4 }), .{ &late, Limit{ .value = 5 } });
+    try late.expect(&.{});
+}
+
+test "a fold after take still emits what it has" {
+    var log: Log = .{};
+    const p = z.pipe(.{ z.take(2), z.fold(@as(u32, 0), add), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log});
+    try log.expect(&.{3});
+}
+
+test "dependencies are bound by type, to every handler that asks" {
+    var log: Log = .{};
+    const p = z.pipe(.{ z.filter(below), z.takeWhile(below), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 9, 2 }), .{ Limit{ .value = 5 }, &log });
+    try log.expect(&.{ 1, 2 });
+}
+
+test "every run starts fresh, also for a pipe that appears twice" {
+    var log: Log = .{};
+    const one = z.take(1);
+    const p = z.pipe(.{ z.branch(.{ one, one }), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2 }), .{&log});
+    try p.run(z.fromSlice(&[_]u32{ 7, 8 }), .{&log});
+    try log.expect(&.{ 1, 1, 7, 7 });
+}
+
+test "a failure is the run's, and nothing is finished after it" {
+    var log: Log = .{};
+    const p = z.pipe(.{ z.map(failOnThree), z.fold(@as(u32, 0), add), z.forEach(store) });
+    try std.testing.expectError(error.Three, p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log}));
+    try log.expect(&.{});
+}
+
+test "a run fails with the errors of its handlers and no others" {
+    var log: Log = .{};
+    const plain = z.pipe(.{ z.map(double), z.forEach(store) });
+    plain.run(z.fromSlice(&[_]u32{1}), .{&log}) catch |err| switch (err) {};
+    const failing = z.pipe(.{ z.map(failOnThree), z.forEach(store) });
+    failing.run(z.fromSlice(&[_]u32{1}), .{&log}) catch |err| switch (err) {
+        error.Three => {},
+    };
+}
+
+// --- branch -------------------------------------------------------------------
+
+test "branch gives each item to every path, and the paths emit in order" {
+    var log: Log = .{};
+    const p = z.pipe(.{ z.branch(.{ z.map(double), z.filter(even) }), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3 }), .{&log});
+    try log.expect(&.{ 2, 4, 2, 6 });
+}
+
+test "a path that ends in a sink consumes its items" {
+    var log: Log = .{};
+    var seen: Count = .{};
+    const p = z.pipe(.{ z.branch(.{ z.forEach(count), z.map(double) }), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2 }), .{ &log, &seen });
+    try log.expect(&.{ 2, 4 });
+    try std.testing.expectEqual(2, seen.get());
+
+    // Of sinks alone, a branch is a sink.
+    var other: Count = .{};
+    try z.branch(.{ z.forEach(count), .{ z.filter(even), z.forEach(count) } }).run(z.fromSlice(&[_]u32{ 1, 2 }), .{&other});
+    try std.testing.expectEqual(3, other.get());
+}
+
+test "what follows a branch is finished once, after every path" {
+    var log: Log = .{};
+    const first = z.pipe(.{ z.take(2), z.fold(@as(u32, 0), add) });
+    const rest = z.pipe(.{ z.skip(2), z.fold(@as(u32, 0), add) });
+    const total = z.pipe(.{ z.branch(.{ first, rest }), z.fold(@as(u32, 100), add), z.forEach(store) });
+    try total.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log});
+    try log.expect(&.{110});
+}
+
+test "a path that is done is finished then, not when the input ends" {
+    var log: Log = .{};
+    const first = z.pipe(.{ z.take(2), z.fold(@as(u32, 0), add) });
+    const p = z.pipe(.{ z.branch(.{ first, z.map(double) }), z.take(3), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4, 5, 6 }), .{&log});
+    try log.expect(&.{ 2, 3, 4 });
+}
+
+test "a branch is done when every path is, and then stops its source" {
+    var log: Log = .{};
+    var seen: Count = .{};
+    const p = z.pipe(.{ z.tap(count), z.branch(.{ z.take(1), z.take(2) }), z.fold(@as(u32, 0), add), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4, 5 }), .{ &log, &seen });
+    try log.expect(&.{4});
+    try std.testing.expectEqual(2, seen.get());
+}
+
+test "a branch is done when what follows it is" {
+    var log: Log = .{};
+    var seen: Count = .{};
+    const p = z.pipe(.{ z.tap(count), z.branch(.{ z.map(double), z.filter(even) }), z.take(3), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4, 5 }), .{ &log, &seen });
+    try log.expect(&.{ 2, 4, 2 });
+    try std.testing.expectEqual(2, seen.get());
+}
+
+test "branches nest, and one path is as good as none" {
+    var log: Log = .{};
+    const inner = z.branch(.{ z.map(double), z.branch(.{z.filter(even)}) });
+    const p = z.pipe(.{ z.branch(.{ inner, z.take(1) }), z.fold(@as(u32, 0), add), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3 }), .{&log});
+    try log.expect(&.{12 + 2 + 1});
+}
+
+// --- route --------------------------------------------------------------------
+
+test "route gives an item to the first case that matches" {
+    var log: Log = .{};
+    const p = z.pipe(.{
+        z.route(.{
+            z.when(even, .{z.map(double)}),
+            z.when(below, z.map(add10)),
+            z.otherwise(.{z.map(add100)}),
+        }),
+        z.forEach(store),
+    });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 7, 4 }), .{ &log, Limit{ .value = 5 } });
+    try log.expect(&.{ 11, 4, 107, 8 });
+}
+fn add10(item: u32) u32 {
+    return item + 10;
+}
+fn add100(item: u32) u32 {
+    return item + 100;
+}
+
+test "an item no case matches is dropped" {
+    var log: Log = .{};
+    try z.pipe(.{ z.route(.{z.when(even, .{z.map(double)})}), z.forEach(store) }).run(z.fromSlice(&[_]u32{ 1, 2, 3 }), .{&log});
+    try log.expect(&.{4});
+}
+
+test "a case that is done still owns what it matches" {
+    var log: Log = .{};
+    const p = z.pipe(.{
+        z.route(.{
+            z.when(even, .{z.take(1)}),
+            z.otherwise(.{z.map(add100)}),
+        }),
+        z.forEach(store),
+    });
+    try p.run(z.fromSlice(&[_]u32{ 2, 4, 1, 6 }), .{&log});
+    try log.expect(&.{ 2, 101 });
+}
+
+test "a route is done when what follows it is" {
+    var log: Log = .{};
+    var seen: Count = .{};
+    const p = z.pipe(.{
+        z.tap(count),
+        z.route(.{
+            z.when(even, .{z.map(double)}),
+            z.otherwise(.{z.map(add100)}),
+        }),
+        z.take(1),
+        z.forEach(store),
+    });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3 }), .{ &log, &seen });
+    try log.expect(&.{101});
+    try std.testing.expectEqual(1, seen.get());
+}
+
+test "cases fold apart and meet in one fold" {
+    var log: Log = .{};
+    const p = z.pipe(.{
+        z.route(.{
+            z.when(even, .{z.fold(@as(u32, 0), add)}),
+            z.otherwise(.{z.fold(@as(u32, 1000), add)}),
+        }),
+        z.scan(@as(u32, 0), add),
+        z.forEach(store),
+    });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log});
+    try log.expect(&.{ 6, 1010 });
+}

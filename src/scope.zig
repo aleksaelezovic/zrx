@@ -1,21 +1,28 @@
-//! Demand travels upstream independently of success or failure of the run.
+//! What a run with tasks needs beside its pipes: one scope that starts
+//! them and waits, and a demand that tells the source when nobody wants
+//! more. Demand travels upstream whether the run succeeds or fails.
 const std = @import("std");
 const Io = std.Io;
 const di = @import("di.zig");
 
+/// The run's signal to a source that nothing more is wanted. A source
+/// that waits for something else than a push asks for it, by type, and
+/// returns when it is set. A push answers `.done` either way.
 pub const Stop = struct {
-    event: *Io.Event,
+    demand: *Demand,
 
     pub fn requested(self: Stop) bool {
-        return self.event.isSet();
+        return self.demand.event.isSet();
     }
 
     pub fn wait(self: Stop, io: Io) Io.Cancelable!void {
-        return self.event.wait(io);
+        return self.demand.event.wait(io);
     }
 };
 
-/// Each fan-out path withdraws once. A chain of queues shares one demand.
+/// Whether input is still wanted. The root belongs to the run. A split
+/// gives each path a child, and is done when all of them are. Pipes in
+/// series share one.
 pub const Demand = struct {
     parent: ?*Demand = null,
     siblings: *std.atomic.Value(usize) = undefined,
@@ -33,7 +40,6 @@ pub const Demand = struct {
     }
 };
 
-/// Splits in series can share upstream demand, but each counts its own paths.
 pub fn Fork(comptime n: usize) type {
     return struct {
         remaining: std.atomic.Value(usize),
@@ -46,29 +52,36 @@ pub fn Fork(comptime n: usize) type {
     };
 }
 
+/// Starts every task of a run and waits for them in one place. A task is a
+/// value with `run(self, *Scope) !void`, and `abort(self)` if something
+/// could wait on it after the run has failed. The first failure is the
+/// run's: the others are aborted, asked to cancel and joined.
 pub const Scope = struct {
-    const Outcome = enum { running, done, failed, unlaunched, cancelled };
+    const Outcome = enum { running, failed, unlaunched, cancelled };
     mutex: Io.Mutex = .init,
     outcome: Outcome = .running,
     changed: Io.Event = .unset,
     remaining: usize = 0,
     io: Io,
+    /// The demand of the run these tasks belong to. It is withdrawn where a
+    /// failure is put on record, by the task that failed: a source that
+    /// never waits is answered `.done` by its next push, and does not go on
+    /// until the task that waits here has woken.
+    demand: *Demand,
 
+    /// Whether the run is still without a failure. A task asks before it
+    /// finishes its pipe: the end of a stream that failed is not passed on.
     pub fn active(self: *Scope) bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         return self.outcome == .running;
     }
 
-    // A merge can stop idle sibling sources when its output is done.
-    pub fn stop(self: *Scope) void {
-        self.settle(.done);
-    }
-
     fn settle(self: *Scope, outcome: Outcome) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (outcome == .cancelled or self.outcome == .running) self.outcome = outcome;
+        self.demand.withdraw(self.io);
         self.changed.set(self.io);
     }
 
@@ -82,6 +95,7 @@ pub const Scope = struct {
                     if (scope.outcome == .running) {
                         scope.outcome = .failed;
                         failure.* = err;
+                        scope.demand.withdraw(scope.io);
                     }
                 }
                 scope.remaining -= 1;
@@ -117,7 +131,7 @@ pub const Scope = struct {
         group.cancel(self.io);
         try self.io.checkCancel();
         switch (self.outcome) {
-            .running, .done => {},
+            .running => {},
             .cancelled => return error.Canceled,
             .unlaunched => return error.ConcurrencyUnavailable,
             .failed => return failure,

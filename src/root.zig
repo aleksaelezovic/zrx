@@ -1,29 +1,34 @@
-//! const total = z.pipe(.{ z.filter(even), z.fold(0, add), z.forEach(store) });
+//! const total = z.pipe(.{ z.filter(even), z.fold(@as(u32, 0), add), z.forEach(store) });
 //! try total.run(z.fromSlice(items), .{&result});
 //!
-//! Every operator is a pipe. A tuple composes pipes in order. A pipe
-//! ending in a sink can run with a source and dependencies keyed by type.
-//! Each run starts fresh, including when the same pipe appears twice.
+//! Every operator is a pipe, and a tuple of pipes is a pipe. A pipe that
+//! ends in a sink runs with a source and dependencies keyed by type. Each
+//! run starts fresh, also when the same pipe appears in it twice.
 //!
-//! pipe(ops) runs inline. queue(n, ops) buffers n items for one consumer.
-//! concurrent(n, ops) has n workers with private state and one serialized
-//! output. Buffered items must stay valid until consumed.
+//! pipe(ops) runs where it is pushed to. queue(n, ops) buffers n items for
+//! one task. concurrent(n, ops) has n tasks with state of their own and one
+//! output. Buffered items must stay valid until they are consumed.
 //!
-//! branch broadcasts and route selects the first match. Sinks consume
-//! their items. Other paths join at the next pipe in emission order.
-//! Inline paths push directly. Independent producers serialize pushes.
+//! branch gives an item to every path, route to the first case that
+//! matches. A path that ends in a sink consumes its items. The others meet
+//! at the next pipe, in the order they emit.
 //!
-//! A push returns !Flow. A producer stops on .done. On success a shared
-//! input finishes once, after all producers have sent their final items.
+//! A push answers !Flow, and its sender stops at .done. Whoever feeds a
+//! pipe finishes it once: when it answers .done or when the input ends.
+//! An input several producers share is finished by the last of them.
 const core = @import("pipe.zig");
-const ops = @import("step.zig");
+const ops = @import("ops.zig");
 const split = @import("split.zig");
 const work = @import("work.zig");
 const source = @import("source.zig");
 
 pub const Flow = core.Flow;
 pub const End = core.End;
+pub const Pipe = core.Pipe;
+pub const Meta = core.Meta;
 pub const pipe = core.pipe;
+pub const queue = work.queue;
+pub const concurrent = work.concurrent;
 
 pub const fromSlice = source.fromSlice;
 pub const fromProducer = source.fromProducer;
@@ -31,7 +36,6 @@ pub const merge = source.merge;
 pub const Stop = @import("scope.zig").Stop;
 
 pub const Bound = @import("di.zig").Bound;
-pub const Step = ops.Step;
 pub const map = ops.map;
 pub const filter = ops.filter;
 pub const tap = ops.tap;
@@ -48,5 +52,3 @@ pub const branch = split.branch;
 pub const route = split.route;
 pub const when = split.when;
 pub const otherwise = split.otherwise;
-pub const queue = work.queue;
-pub const concurrent = work.concurrent;

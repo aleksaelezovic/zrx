@@ -1,0 +1,348 @@
+//! Zero-overhead fixtures.
+//!
+//! Every case is written twice: as a pipe and as the loop one would write by
+//! hand. The build compiles this file once per variant in ReleaseFast and
+//! `tools/same_code.zig` compares the optimized code of each exported
+//! function: `same_*` must be the same instructions, `lean_*` must be free
+//! of calls and extra memory traffic. `behavior.zig` runs both variants of
+//! every case and requires equal results.
+const z = @import("zrx");
+
+comptime {
+    // An error is given its number when the compiler first meets it, and
+    // the two variants do not meet them in the same order.
+    for (.{error.TooLarge}) |err| _ = @intFromError(err);
+}
+
+/// Which variant the exported functions are compiled as.
+const exported_with_zrx = @import("variant").with_zrx;
+
+const Scale = struct { by: u32 };
+const Result = struct { out: *u64 };
+
+fn scale(factor: Scale, value: u32) u32 {
+    return value *% factor.by;
+}
+fn isLarge(value: u32) bool {
+    return value >= 6;
+}
+fn isEven(value: u32) bool {
+    return value % 2 == 0;
+}
+fn triple(value: u32) u32 {
+    return value *% 3;
+}
+fn increment(value: u32) u32 {
+    return value +% 1;
+}
+fn add(sum: u64, value: u32) u64 {
+    return sum +% value;
+}
+fn addWide(sum: u64, value: u64) u64 {
+    return sum +% value;
+}
+fn store(result: Result, value: u64) void {
+    result.out.* = value;
+}
+fn accumulate(result: Result, value: u64) void {
+    result.out.* +%= value;
+}
+fn checked(value: u32) error{TooLarge}!u32 {
+    if (value > 1000) return error.TooLarge;
+    return value;
+}
+
+/// A pipe of handlers that cannot fail has nothing to fail with: with
+/// anything left, this would not compile.
+fn run(p: anytype, source: anytype, deps: anytype) void {
+    p.run(source, deps) catch |err| switch (err) {};
+}
+
+// --- injected map, filter, fold ---------------------------------------------
+
+pub fn sumScaled(comptime with_zrx: bool, items: []const u32, by: u32, out: *u64) void {
+    if (with_zrx) {
+        const total = z.pipe(.{
+            z.map(scale),
+            z.filter(isLarge),
+            z.fold(@as(u64, 0), add),
+            z.forEach(store),
+        });
+        run(total, z.fromSlice(items), .{ Scale{ .by = by }, Result{ .out = out } });
+    } else {
+        var sum: u64 = 0;
+        for (items) |value| {
+            const scaled = value *% by;
+            if (scaled >= 6) sum +%= scaled;
+        }
+        out.* = sum;
+    }
+}
+
+export fn same_sum_scaled(ptr: [*]const u32, len: usize, by: u32, out: *u64) void {
+    sumScaled(exported_with_zrx, ptr[0..len], by, out);
+}
+
+// --- a seed that is known only when the pipe runs ---------------------------
+
+pub fn seeded(comptime with_zrx: bool, items: []const u32, seed: u64, out: *u64) void {
+    if (with_zrx) {
+        const total = z.pipe(.{
+            z.fold(seed, add),
+            z.forEach(store),
+        });
+        run(total, z.fromSlice(items), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = seed;
+        for (items) |value| sum +%= value;
+        out.* = sum;
+    }
+}
+
+export fn same_seeded(ptr: [*]const u32, len: usize, seed: u64, out: *u64) void {
+    seeded(exported_with_zrx, ptr[0..len], seed, out);
+}
+
+// --- pipes in pipes ---------------------------------------------------------
+
+pub fn nested(comptime with_zrx: bool, items: []const u32, by: u32, out: *u64) void {
+    if (with_zrx) {
+        const scaled = z.pipe(.{z.map(scale)});
+        const even = z.pipe(.{ scaled, z.pipe(.{z.filter(isEven)}) });
+        const total = z.pipe(.{ even, .{ z.fold(@as(u64, 0), add), z.forEach(store) } });
+        run(total, z.fromSlice(items), .{ Scale{ .by = by }, Result{ .out = out } });
+    } else {
+        var sum: u64 = 0;
+        for (items) |value| {
+            const scaled = value *% by;
+            if (scaled % 2 == 0) sum +%= scaled;
+        }
+        out.* = sum;
+    }
+}
+
+export fn same_nested(ptr: [*]const u32, len: usize, by: u32, out: *u64) void {
+    nested(exported_with_zrx, ptr[0..len], by, out);
+}
+
+// --- tap and scan into a sink -----------------------------------------------
+
+const Seen = struct { count: *u64 };
+fn note(seen: Seen, _: u32) void {
+    seen.count.* +%= 1;
+}
+
+pub fn running(comptime with_zrx: bool, items: []const u32, count: *u64, out: *u64) void {
+    if (with_zrx) {
+        const totals = z.pipe(.{
+            z.tap(note),
+            z.scan(@as(u64, 0), add),
+            z.forEach(accumulate),
+        });
+        run(totals, z.fromSlice(items), .{ Seen{ .count = count }, Result{ .out = out } });
+    } else {
+        var sum: u64 = 0;
+        for (items) |value| {
+            count.* +%= 1;
+            sum +%= value;
+            out.* +%= sum;
+        }
+    }
+}
+
+export fn same_running(ptr: [*]const u32, len: usize, count: *u64, out: *u64) void {
+    running(exported_with_zrx, ptr[0..len], count, out);
+}
+
+// --- route with cases that rejoin -------------------------------------------
+
+pub fn routed(comptime with_zrx: bool, items: []const u32, out: *u64) void {
+    if (with_zrx) {
+        const total = z.pipe(.{
+            z.route(.{
+                z.when(isEven, .{z.map(triple)}),
+                z.otherwise(.{z.map(increment)}),
+            }),
+            z.fold(@as(u64, 0), add),
+            z.forEach(store),
+        });
+        run(total, z.fromSlice(items), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        for (items) |value| {
+            sum +%= if (value % 2 == 0) value *% 3 else value +% 1;
+        }
+        out.* = sum;
+    }
+}
+
+export fn same_route(ptr: [*]const u32, len: usize, out: *u64) void {
+    routed(exported_with_zrx, ptr[0..len], out);
+}
+
+// --- branch whose paths rejoin ----------------------------------------------
+
+pub fn branched(comptime with_zrx: bool, items: []const u32, out: *u64) void {
+    if (with_zrx) {
+        const total = z.pipe(.{
+            z.branch(.{
+                z.map(triple),
+                z.filter(isEven),
+            }),
+            z.fold(@as(u64, 0), add),
+            z.forEach(store),
+        });
+        run(total, z.fromSlice(items), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        for (items) |value| {
+            sum +%= value *% 3;
+            if (value % 2 == 0) sum +%= value;
+        }
+        out.* = sum;
+    }
+}
+
+export fn same_branch(ptr: [*]const u32, len: usize, out: *u64) void {
+    branched(exported_with_zrx, ptr[0..len], out);
+}
+
+// --- branch whose paths each fold, joined by a fold -------------------------
+
+pub fn branchedFolds(comptime with_zrx: bool, items: []const u32, out: *u64) void {
+    if (with_zrx) {
+        const evens = z.pipe(.{ z.filter(isEven), z.fold(@as(u64, 0), add) });
+        const larges = z.pipe(.{ z.filter(isLarge), z.fold(@as(u64, 0), add) });
+        const total = z.pipe(.{
+            z.branch(.{ evens, larges }),
+            z.fold(@as(u64, 0), addWide),
+            z.forEach(store),
+        });
+        run(total, z.fromSlice(items), .{Result{ .out = out }});
+    } else {
+        var evens: u64 = 0;
+        var larges: u64 = 0;
+        for (items) |value| {
+            if (value % 2 == 0) evens +%= value;
+            if (value >= 6) larges +%= value;
+        }
+        out.* = evens +% larges;
+    }
+}
+
+// `lean`: the paths keep their sums apart and the join adds them at the end,
+// where the loop by hand adds two locals. Measured: 24 instructions against
+// 23 on aarch64, 64 against 61 on x86-64.
+export fn lean_branch_folds(ptr: [*]const u32, len: usize, out: *u64) void {
+    branchedFolds(exported_with_zrx, ptr[0..len], out);
+}
+
+// --- early stop -------------------------------------------------------------
+
+pub fn firstLarge(comptime with_zrx: bool, items: []const u32, limit: usize, out: *u64) void {
+    if (with_zrx) {
+        const total = z.pipe(.{
+            z.filter(isLarge),
+            z.take(limit),
+            z.fold(@as(u64, 0), add),
+            z.forEach(store),
+        });
+        run(total, z.fromSlice(items), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        var left = limit;
+        for (items) |value| {
+            if (left == 0) break;
+            if (value < 6) continue;
+            sum +%= value;
+            left -= 1;
+            if (left == 0) break;
+        }
+        out.* = sum;
+    }
+}
+
+// `lean`: the same number of instructions in another loop shape. `take`
+// looks at its count before an item and after it, as the loop by hand does,
+// and the optimizer orders the two tests differently.
+export fn lean_take(ptr: [*]const u32, len: usize, limit: usize, out: *u64) void {
+    firstLarge(exported_with_zrx, ptr[0..len], limit, out);
+}
+
+pub fn afterSmall(comptime with_zrx: bool, items: []const u32, count: usize, out: *u64) void {
+    if (with_zrx) {
+        const total = z.pipe(.{
+            z.skip(count),
+            z.takeWhile(isLarge),
+            z.fold(@as(u64, 0), add),
+            z.forEach(store),
+        });
+        run(total, z.fromSlice(items), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        var left = count;
+        for (items) |value| {
+            if (left != 0) {
+                left -= 1;
+                continue;
+            }
+            if (value < 6) break;
+            sum +%= value;
+        }
+        out.* = sum;
+    }
+}
+
+// `lean`: the same number of instructions in another loop shape, for the
+// same reason as `lean_take`.
+export fn lean_skip_take_while(ptr: [*]const u32, len: usize, count: usize, out: *u64) void {
+    afterSmall(exported_with_zrx, ptr[0..len], count, out);
+}
+
+// --- many items for one -----------------------------------------------------
+
+pub fn flattened(comptime with_zrx: bool, rows: []const []const u32, out: *u64) void {
+    if (with_zrx) {
+        const total = z.pipe(.{
+            z.flatten(),
+            z.fold(@as(u64, 0), add),
+            z.forEach(store),
+        });
+        run(total, z.fromSlice(rows), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        for (rows) |row| {
+            for (row) |value| sum +%= value;
+        }
+        out.* = sum;
+    }
+}
+
+export fn same_flatten(ptr: [*]const []const u32, len: usize, out: *u64) void {
+    flattened(exported_with_zrx, ptr[0..len], out);
+}
+
+// --- a handler that fails ---------------------------------------------------
+
+pub fn sumChecked(comptime with_zrx: bool, items: []const u32, out: *u64) error{TooLarge}!void {
+    if (with_zrx) {
+        const total = z.pipe(.{
+            z.map(checked),
+            z.fold(@as(u64, 0), add),
+            z.forEach(store),
+        });
+        try total.run(z.fromSlice(items), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        for (items) |value| {
+            if (value > 1000) return error.TooLarge;
+            sum +%= value;
+        }
+        out.* = sum;
+    }
+}
+
+export fn same_fallible(ptr: [*]const u32, len: usize, out: *u64) bool {
+    sumChecked(exported_with_zrx, ptr[0..len], out) catch return false;
+    return true;
+}
