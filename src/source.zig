@@ -6,11 +6,7 @@ const Io = std.Io;
 const di = @import("di.zig");
 
 const core = @import("pipe.zig");
-const Input = core.Input;
-
-pub fn isSource(S: type) bool {
-    return @typeInfo(S) == .@"struct" and @hasDecl(S, "Item") and @hasDecl(S, "run");
-}
+const types = @import("utils.zig");
 
 pub fn fromSlice(items: anytype) Slice(std.meta.Elem(@TypeOf(items))) {
     return .{ .items = items };
@@ -50,68 +46,65 @@ pub fn merge(sources: anytype) Merge(@TypeOf(sources)) {
 }
 
 fn Merge(Sources: type) type {
-    if (!di.isTuple(Sources) or di.types(Sources).len == 0)
+    if (!types.isTuple(Sources) or types.fields(Sources).len == 0)
         @compileError("merge expects a tuple of at least one source, found " ++ @typeName(Sources));
-    const inputs = di.types(Sources);
+    const inputs = types.fields(Sources);
     for (inputs) |S| {
-        if (!isSource(S)) @compileError("merge expects sources, found " ++ @typeName(S));
+        if (!types.isSource(S)) @compileError("merge expects sources, found " ++ @typeName(S));
         if (S.Item != inputs[0].Item)
             @compileError("merge expects sources of one item type, found " ++ @typeName(inputs[0].Item) ++ " and " ++ @typeName(S.Item));
     }
     return struct {
         pub const Item = inputs[0].Item;
-        // Not `Sources`: a field of a literal's type can be comptime, and
-        // a task is given a pointer to its source.
+        pub const threaded = inputs.len > 1 or types.threaded(inputs[0]);
+        // Give each task a stable address, even for comptime tuple fields.
         sources: @Tuple(inputs),
 
         pub fn run(self: *const @This(), env: anytype, out: anytype) !void {
             if (inputs.len == 1) return self.sources[0].run(env, out);
-            const io = di.get(env, Io);
-            const Join = Input(inputs.len, true);
-            const Turn = struct {
-                io: Io,
-                stop: core.Stop,
-                join: Join = .{},
+            var join = core.Join(inputs.len, true).init(env);
+            try core.runTasks(join.io, di.get(env, core.Stop), launch, .{ self, env, &join, out });
+        }
 
-                // The pipe is done. A sibling learns it from its next
-                // push, or from the stop signal if it waits for one.
-                pub fn stopInput(turn: *@This()) void {
-                    turn.stop.demand.withdraw(turn.io);
-                }
-            };
-            var turn: Turn = .{ .io = io, .stop = di.get(env, core.Stop) };
-            const Gate = Join.Port(Turn, @TypeOf(out));
-            const Feeds = comptime blk: {
-                var list: [inputs.len]type = undefined;
-                for (inputs, &list) |S, *T| T.* = Feed(S, @TypeOf(env), Gate);
-                break :blk @Tuple(&list);
-            };
-            var feeds: Feeds = undefined;
-            inline for (0..inputs.len) |i| feeds[i] = .{
-                .source = &self.sources[i],
-                .env = env,
-                .gate = Join.connect(&turn, out),
-            };
-            var supervisor: core.Scope = .{ .io = io, .demand = turn.stop.demand };
-            try supervisor.run(feeds);
+        fn launch(tasks: anytype, self: *const @This(), env: anytype, join: anytype, out: anytype) !void {
+            inline for (0..inputs.len) |i| try tasks.spawn(feed, .{ &self.sources[i], env, join.to(i, out) });
+        }
+
+        fn feed(source: anytype, env: anytype, out: anytype) !void {
+            try source.run(env, out);
         }
     };
 }
 
-fn Feed(S: type, Env: type, Gate: type) type {
+/// The source sees a single push. Only a pipe with workers also launches
+/// its source as a task, so one error can cancel the whole group.
+pub fn Feed(Source: type, Target: type, Env: type) type {
+    const check_stop = Target.threaded or types.threaded(Source);
     return struct {
-        source: *const S,
+        const Self = @This();
+        src: *const Source,
+        target: *Target,
         env: Env,
-        gate: Gate,
+        signal: core.Stop,
 
-        pub fn run(self: @This(), _: *core.Scope) !void {
-            return self.source.run(self.env, self.gate);
+        pub fn push(self: *const Self, item: Source.Item) !core.Flow {
+            // A synchronous source is told to stop by the return value alone.
+            if (check_stop and self.signal.requested()) return .done;
+            return self.target.push(item, self.signal);
         }
 
-        /// A sibling has failed: this source is answered `.done` from now
-        /// on, also if it never waits and so is never cancelled.
-        pub fn abort(self: @This()) void {
-            self.gate.owner.join.close();
+        pub fn stop(self: *const Self, io: Io) void {
+            self.signal.stop(io);
+        }
+
+        pub fn launch(tasks: anytype, self: *const Self) !void {
+            try self.target.start(tasks, self.signal);
+            try tasks.spawn(run, .{ self, &tasks.aborted });
+        }
+
+        fn run(self: *const Self, aborted: *Io.Event) !void {
+            try self.src.run(self.env, self);
+            if (!aborted.isSet()) try self.target.finish(self.signal);
         }
     };
 }

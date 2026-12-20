@@ -70,3 +70,9 @@ test "sumChecked" {
         try std.testing.expectEqual(without, with);
     }
 }
+
+test "custom step with runtime state and a local finish" {
+    for (inputs) |items| for ([_]u32{ 0, 13, std.math.maxInt(u32) }) |seed| {
+        try expectSame(cases.custom, .{ items, seed });
+    };
+}

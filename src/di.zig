@@ -2,13 +2,9 @@
 //! constructs its state. Nothing is looked up per item.
 const std = @import("std");
 
-pub fn isTuple(T: type) bool {
-    return @typeInfo(T) == .@"struct" and @typeInfo(T).@"struct".is_tuple;
-}
-
-pub fn types(T: type) []const type {
-    return @typeInfo(T).@"struct".field_types;
-}
+const utils = @import("utils.zig");
+const isTuple = utils.isTuple;
+const types = utils.fields;
 
 pub fn check(Env: type) void {
     if (!isTuple(Env)) @compileError("run expects a tuple of dependencies, found " ++ @typeName(Env));
