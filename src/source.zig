@@ -4,9 +4,13 @@
 const std = @import("std");
 const Io = std.Io;
 const di = @import("di.zig");
-const scope = @import("scope.zig");
+
 const core = @import("pipe.zig");
-const Input = @import("join.zig").Input;
+const Input = core.Input;
+
+pub fn isSource(S: type) bool {
+    return @typeInfo(S) == .@"struct" and @hasDecl(S, "Item") and @hasDecl(S, "run");
+}
 
 pub fn fromSlice(items: anytype) Slice(std.meta.Elem(@TypeOf(items))) {
     return .{ .items = items };
@@ -50,7 +54,7 @@ fn Merge(Sources: type) type {
         @compileError("merge expects a tuple of at least one source, found " ++ @typeName(Sources));
     const inputs = di.types(Sources);
     for (inputs) |S| {
-        if (!core.isSource(S)) @compileError("merge expects sources, found " ++ @typeName(S));
+        if (!isSource(S)) @compileError("merge expects sources, found " ++ @typeName(S));
         if (S.Item != inputs[0].Item)
             @compileError("merge expects sources of one item type, found " ++ @typeName(inputs[0].Item) ++ " and " ++ @typeName(S.Item));
     }
@@ -66,7 +70,7 @@ fn Merge(Sources: type) type {
             const Join = Input(inputs.len, true);
             const Turn = struct {
                 io: Io,
-                stop: scope.Stop,
+                stop: core.Stop,
                 join: Join = .{},
 
                 // The pipe is done. A sibling learns it from its next
@@ -75,7 +79,7 @@ fn Merge(Sources: type) type {
                     turn.stop.demand.withdraw(turn.io);
                 }
             };
-            var turn: Turn = .{ .io = io, .stop = di.get(env, scope.Stop) };
+            var turn: Turn = .{ .io = io, .stop = di.get(env, core.Stop) };
             const Gate = Join.Port(Turn, @TypeOf(out));
             const Feeds = comptime blk: {
                 var list: [inputs.len]type = undefined;
@@ -88,7 +92,7 @@ fn Merge(Sources: type) type {
                 .env = env,
                 .gate = Join.connect(&turn, out),
             };
-            var supervisor: scope.Scope = .{ .io = io, .demand = turn.stop.demand };
+            var supervisor: core.Scope = .{ .io = io, .demand = turn.stop.demand };
             try supervisor.run(feeds);
         }
     };
@@ -100,7 +104,7 @@ fn Feed(S: type, Env: type, Gate: type) type {
         env: Env,
         gate: Gate,
 
-        pub fn run(self: @This(), _: *scope.Scope) !void {
+        pub fn run(self: @This(), _: *core.Scope) !void {
             return self.source.run(self.env, self.gate);
         }
 

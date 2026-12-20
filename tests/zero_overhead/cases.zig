@@ -262,9 +262,8 @@ pub fn firstLarge(comptime with_zrx: bool, items: []const u32, limit: usize, out
     }
 }
 
-// `lean`: the same number of instructions in another loop shape. `take`
-// looks at its count before an item and after it, as the loop by hand does,
-// and the optimizer orders the two tests differently.
+// The filter runs before take, so only matching items reach the counter.
+// The hand loop checks the count on every item.
 export fn lean_take(ptr: [*]const u32, len: usize, limit: usize, out: *u64) void {
     firstLarge(exported_with_zrx, ptr[0..len], limit, out);
 }
@@ -293,8 +292,7 @@ pub fn afterSmall(comptime with_zrx: bool, items: []const u32, count: usize, out
     }
 }
 
-// `lean`: the same number of instructions in another loop shape, for the
-// same reason as `lean_take`.
+// The optimizer orders the skip and predicate checks differently.
 export fn lean_skip_take_while(ptr: [*]const u32, len: usize, count: usize, out: *u64) void {
     afterSmall(exported_with_zrx, ptr[0..len], count, out);
 }
@@ -345,4 +343,28 @@ pub fn sumChecked(comptime with_zrx: bool, items: []const u32, out: *u64) error{
 export fn same_fallible(ptr: [*]const u32, len: usize, out: *u64) bool {
     sumChecked(exported_with_zrx, ptr[0..len], out) catch return false;
     return true;
+}
+
+// Labels may change type, even on a pipe with runtime settings. All of
+// them should disappear before the loop is generated.
+pub fn annotated(comptime with_zrx: bool, items: []const u32, seed: u64, out: *u64) void {
+    if (with_zrx) {
+        const total = z.pipe(.{
+            z.filter(isEven).withMetadata("predicate", "even"),
+            z.map(triple).withMetadata("factor", @as(u32, 3)),
+            z.fold(seed, add).withMetadata("name", "total"),
+            z.forEach(store),
+        }).withMetadata("revision", "draft").withMetadata("revision", 2);
+        run(total, z.fromSlice(items), .{Result{ .out = out }});
+    } else {
+        var sum = seed;
+        for (items) |value| {
+            if (value % 2 == 0) sum +%= value *% 3;
+        }
+        out.* = sum;
+    }
+}
+
+export fn same_annotated(ptr: [*]const u32, len: usize, seed: u64, out: *u64) void {
+    annotated(exported_with_zrx, ptr[0..len], seed, out);
 }

@@ -2,9 +2,6 @@
 //! constructs its state. Nothing is looked up per item.
 const std = @import("std");
 
-/// Branch quota for the comptime entry points.
-pub const quota = 100_000;
-
 pub fn isTuple(T: type) bool {
     return @typeInfo(T) == .@"struct" and @typeInfo(T).@"struct".is_tuple;
 }

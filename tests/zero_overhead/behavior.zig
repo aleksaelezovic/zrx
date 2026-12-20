@@ -25,8 +25,11 @@ test "sumScaled, nested" {
     };
 }
 
-test "seeded" {
-    for (inputs) |items| for ([_]u64{ 0, 5 }) |seed| try expectSame(cases.seeded, .{ items, seed });
+test "seeded and annotated" {
+    for (inputs) |items| for ([_]u64{ 0, 5, std.math.maxInt(u64) }) |seed| {
+        try expectSame(cases.seeded, .{ items, seed });
+        try expectSame(cases.annotated, .{ items, seed });
+    };
 }
 
 test "running" {

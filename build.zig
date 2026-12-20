@@ -21,7 +21,7 @@ const freestanding_targets = .{ "wasm32-freestanding", "thumb-freestanding-eabi"
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const zrx = b.addModule("zrx", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize });
+    const zrx = b.addModule("zrx", .{ .root_source_file = b.path("src/ops.zig"), .target = target, .optimize = optimize });
 
     const test_step = b.step("test", "Run every check that does not need another target's toolchain");
     const unit = b.step("unit", "Run the behavior suites");
@@ -102,7 +102,7 @@ pub fn build(b: *std.Build) void {
             .target = resolved,
             .optimize = .ReleaseFast,
             .imports = &.{.{ .name = "zrx", .module = b.createModule(.{
-                .root_source_file = b.path("src/root.zig"),
+                .root_source_file = b.path("src/ops.zig"),
                 .target = resolved,
                 .optimize = .ReleaseFast,
             }) }},
@@ -132,7 +132,7 @@ fn casesModule(
         .strip = true,
         .imports = &.{
             .{ .name = "zrx", .module = b.createModule(.{
-                .root_source_file = b.path("src/root.zig"),
+                .root_source_file = b.path("src/ops.zig"),
                 .target = target,
                 .optimize = optimize,
             }) },
