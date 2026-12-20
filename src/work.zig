@@ -8,33 +8,25 @@ const di = @import("di.zig");
 const runtime = @import("scope.zig");
 const Flow = core.Flow;
 
-pub fn queue(comptime capacity: usize, ops: anytype) core.Define(@TypeOf(core.normalize(ops)), Buffered, .{ .queue, capacity }) {
-    return .{ .settings = core.normalize(ops) };
+pub fn queue(comptime capacity: usize, ops: anytype) core.Define(@TypeOf(ops), Buffered, .{ .queue, capacity }) {
+    return .{ .settings = ops };
 }
 
-pub fn concurrent(comptime workers: usize, ops: anytype) core.Define(@TypeOf(core.normalize(ops)), Buffered, .{ .concurrent, workers }) {
-    return .{ .settings = core.normalize(ops) };
+pub fn concurrent(comptime workers: usize, ops: anytype) core.Define(@TypeOf(ops), Buffered, .{ .concurrent, workers }) {
+    return .{ .settings = ops };
 }
 
-fn Buffered(In: type, P: type, comptime spec: struct { core.Execution, usize }) type {
+fn Buffered(In: type, P: type, comptime spec: struct { enum { queue, concurrent }, usize }) core.Pipe {
     const mode, const n = spec;
     if (n == 0) @compileError(@tagName(mode) ++ " needs a positive count");
     const count = if (mode == .concurrent) n else 1;
-    const Child = core.bind(P, In).State;
+    const child_pipe = core.Pipe.bind(P, In);
+    const Child = child_pipe.State;
     const Join = core.Connection(count, true);
-    const nested = count > 1 and Child.meta.threaded;
+    const nested = count > 1 and child_pipe.threaded;
     if (@sizeOf(In) == 0) @compileError("queued items must carry data");
-    return struct {
+    const State = struct {
         const Self = @This();
-        pub const Output = Child.Output;
-        pub const meta: core.Metadata = .{
-            .name = @tagName(mode),
-            .execution = mode,
-            .capacity = n,
-            .workers = count,
-            .threaded = true,
-            .finish = .delegate,
-        };
         io: Io,
         slots: [n]In,
         input: Io.Queue(In),
@@ -45,12 +37,12 @@ fn Buffered(In: type, P: type, comptime spec: struct { core.Execution, usize }) 
         fork: if (nested) runtime.Fork(count) else void,
         wanting: if (count > 1) std.atomic.Value(usize) else void,
 
-        pub fn init(self: *Self, child_pipe: P, env: anytype) void {
+        pub fn init(self: *Self, settings: P, env: anytype) void {
             self.io = di.get(env, Io);
             self.input = .init(&self.slots);
             self.join = .{};
             if (count > 1) self.wanting = .init(count);
-            for (&self.children) |*child| core.initState(child, child_pipe, env);
+            for (&self.children) |*child| core.initState(child, settings, env);
         }
 
         pub fn push(self: *Self, item: In, _: anytype) !Flow {
@@ -72,7 +64,7 @@ fn Buffered(In: type, P: type, comptime spec: struct { core.Execution, usize }) 
 
         pub fn Tasks(Down: type) type {
             const Out = Join.Port(Self, Down);
-            const jobs = di.types(core.Jobs(Child, Out)) ++ .{Worker(Out)};
+            const jobs = di.types(child_pipe.Jobs(Out)) ++ .{Worker(Out)};
             var all: []const type = &.{};
             for (0..count) |_| all = all ++ jobs;
             return @Tuple(all);
@@ -86,7 +78,7 @@ fn Buffered(In: type, P: type, comptime spec: struct { core.Execution, usize }) 
             comptime var at = 0;
             inline for (&self.children, 0..) |*child, i| {
                 const need = if (nested) &self.fork.paths[i] else demand;
-                inline for (core.connect(child, out, need)) |job| {
+                inline for (child_pipe.connect(child, out, need)) |job| {
                     jobs[at] = job;
                     at += 1;
                 }
@@ -116,7 +108,7 @@ fn Buffered(In: type, P: type, comptime spec: struct { core.Execution, usize }) 
                             error.Canceled => return error.Canceled,
                         };
                         if (owner.join.stopped()) break;
-                        if (try worker.child.push(item, worker.down) == .done) {
+                        if (try child_pipe.push(worker.child, item, worker.down) == .done) {
                             if (nested) worker.need.withdraw(owner.io);
                             if (count == 1 or owner.wanting.fetchSub(1, .acq_rel) == 1) owner.stopInput();
                             break;
@@ -128,4 +120,5 @@ fn Buffered(In: type, P: type, comptime spec: struct { core.Execution, usize }) 
             };
         }
     };
+    return .{ .name = @tagName(mode), .Output = child_pipe.Output, .threaded = true, .State = State };
 }

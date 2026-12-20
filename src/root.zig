@@ -1,11 +1,9 @@
-//! Pipe definitions are values. Each occurrence gets fresh state at run.
-//! program(source, pipe).run(deps) binds dependencies by type. Only a pipe
-//! ending in End can run. Every operator is a pipe. A tuple of pipes
-//! stands for their sequential composition.
+//! const total = z.pipe(.{ z.filter(even), z.fold(0, add), z.forEach(store) });
+//! try total.run(z.fromSlice(items), .{&result});
 //!
-//! To name a pipe and check both ends at compile time, write
-//! `const total: z.Pipe(u32, u64) = .init(.{ z.filter(even), z.fold(0, add) });`
-//! For runtime settings such as take(limit), let the input infer the pipe.
+//! Every operator is a pipe. A tuple composes pipes in order. A pipe
+//! ending in a sink can run with a source and dependencies keyed by type.
+//! Each run starts fresh, including when the same pipe appears twice.
 //!
 //! pipe(ops) runs inline. queue(n, ops) buffers n items for one consumer.
 //! concurrent(n, ops) has n workers with private state and one serialized
@@ -23,13 +21,9 @@ const split = @import("split.zig");
 const work = @import("work.zig");
 const source = @import("source.zig");
 
-pub const Pipe = core.Pipe;
-pub const Metadata = core.Metadata;
-pub const Execution = core.Execution;
 pub const Flow = core.Flow;
 pub const End = core.End;
 pub const pipe = core.pipe;
-pub const program = core.program;
 
 pub const fromSlice = source.fromSlice;
 pub const fromProducer = source.fromProducer;

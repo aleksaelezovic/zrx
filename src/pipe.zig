@@ -1,95 +1,139 @@
-//! A definition binds to Pipe(In, Out) once the upstream type is known.
-//! Only the settings and the per-run state need runtime storage.
+//! One compile-time description for every pipe. Settings are ordinary
+//! values. Each run creates fresh state for each occurrence.
 const std = @import("std");
 const di = @import("di.zig");
 const runtime = @import("scope.zig");
 
-pub const Execution = enum { sync, queue, concurrent };
 pub const Flow = enum { more, done };
 pub const End = opaque {};
-pub const Closed = struct {};
+pub const Closed = struct {
+    pub fn finish(_: Closed) !void {}
+};
 pub const Connection = @import("join.zig").Input;
 
-pub const Metadata = struct {
+pub const Pipe = struct {
     name: []const u8,
-    execution: Execution = .sync,
-    capacity: usize = 0,
-    workers: usize = 1,
-    /// Includes tasks started inside nested pipes.
+    Output: type,
+    State: type,
     threaded: bool = false,
-    /// A fold flushes a final value. A composite or worker owns completion.
-    finish: enum { forward, flush, delegate } = .forward,
+
+    pub fn step(comptime name: []const u8, Out: type, State: type) Pipe {
+        return .{ .name = name, .Output = Out, .State = State };
+    }
+
+    // A step returns at most one item. Pipes such as flatten drive
+    // the downstream input directly and can push any number of items.
+    pub fn push(comptime p: Pipe, state: *p.State, item: anytype, down: anytype) !Flow {
+        if (@hasDecl(p.State, "push")) return state.push(item, down);
+        const next = try state.step(item);
+        if (p.Output != End) {
+            if (next.output) |value| if (try down.push(value) == .done) return .done;
+        }
+        return next.flow;
+    }
+
+    pub fn bind(P: type, In: type) Pipe {
+        if (@typeInfo(P) == .@"struct") {
+            if (@typeInfo(P).@"struct".is_tuple) return sequence(In, P, {});
+            if (@hasDecl(P, "bind")) return P.bind(In);
+            if (@hasDecl(P, "Stage")) {
+                const S = P.Stage(In);
+                return step(P.name, S.Output, S);
+            }
+        }
+        @compileError("expected a pipe or a tuple of pipes");
+    }
+
+    pub fn sequence(In: type, Ops: type, _: void) Pipe {
+        if (@typeInfo(Ops) != .@"struct" or !@typeInfo(Ops).@"struct".is_tuple or di.types(Ops).len == 0)
+            @compileError("pipe expects a nonempty tuple of pipes");
+        var pipes: [di.types(Ops).len]Pipe = undefined;
+        var T = In;
+        for (di.types(Ops), &pipes) |Op, *p| {
+            if (T == End) @compileError("nothing can follow a terminal pipe");
+            p.* = bind(Op, T);
+            T = p.Output;
+        }
+        return .{ .name = "pipe", .Output = T, .State = Chain(In, Ops, pipes), .threaded = anyThreaded(&pipes) };
+    }
+
+    pub fn anyThreaded(pipes: []const Pipe) bool {
+        for (pipes) |p| if (p.threaded) return true;
+        return false;
+    }
+
+    pub fn States(pipes: []const Pipe) type {
+        var list: [pipes.len]type = undefined;
+        for (pipes, &list) |p, *S| S.* = p.State;
+        return @Tuple(&list);
+    }
+
+    pub fn Jobs(comptime p: Pipe, Down: type) type {
+        return if (p.threaded) p.State.Tasks(Down) else @Tuple(&.{});
+    }
+
+    pub fn connect(comptime p: Pipe, state: *p.State, down: anytype, demand: *runtime.Demand) p.Jobs(@TypeOf(down)) {
+        if (p.threaded) return state.tasks(down, demand);
+        return .{};
+    }
+
+    fn run(comptime p: Pipe, op: anytype, source: anytype, deps: anytype) !void {
+        if (p.Output != End) @compileError("end the pipe with a sink");
+        comptime di.check(@TypeOf(deps));
+        const Source = @TypeOf(source.*);
+        var state: p.State = undefined;
+        initState(&state, op, deps);
+        var demand: runtime.Demand = .{};
+        const stop: runtime.Stop = .{ .event = &demand.event };
+        const env = if (comptime @hasDecl(Source, "stoppable") and Source.stoppable) deps ++ .{stop} else deps;
+        const Feed = struct {
+            source: *const Source,
+            env: @TypeOf(env),
+            state: *p.State,
+            stop: if (p.threaded) runtime.Stop else void,
+
+            pub fn push(self: *const @This(), item: Source.Item) !Flow {
+                if (p.threaded and self.stop.requested()) return .done;
+                return p.push(self.state, item, Closed{});
+            }
+
+            pub fn run(self: @This(), scope: *runtime.Scope) !void {
+                try self.source.run(self.env, &self);
+                if (scope.active()) try finishState(self.state, Closed{});
+            }
+        };
+        const feed: Feed = .{ .source = source, .env = env, .state = &state, .stop = if (p.threaded) stop else {} };
+        if (!p.threaded) {
+            try source.run(env, &feed);
+            return finishState(&state, Closed{});
+        }
+        var scope: runtime.Scope = .{ .io = di.get(deps, std.Io) };
+        try scope.run(p.connect(&state, Closed{}, &demand) ++ .{feed});
+    }
 };
 
-/// A pipe is a comptime value. Its concrete state lives in the run.
-/// A named definition can be passed anywhere an inferred pipe can.
-pub fn Pipe(In: type, Out: type) type {
-    return struct {
-        pub const Input = In;
-        pub const Output = Out;
-        meta: Metadata,
-        State: type,
-        Definition: type,
-
-        pub fn init(comptime ops: anytype) @This() {
-            @setEvalBranchQuota(100_000);
-            const op = normalize(ops);
-            const plan = bind(@TypeOf(op), In);
-            if (@TypeOf(plan).Output != Out) @compileError("pipe output must be " ++ @typeName(Out));
-            const config = if (@hasField(@TypeOf(op), "settings")) op.settings else op;
-            const Fixed = struct {
-                comptime settings: @TypeOf(config) = config,
-
-                pub fn Stage(Item: type) type {
-                    if (Item != In) @compileError("pipe input must be " ++ @typeName(In));
-                    return plan.State;
-                }
-            };
-            return .{ .meta = plan.meta, .State = plan.State, .Definition = Fixed };
-        }
-    };
-}
-
-/// All inferred definitions store just their settings. The compiler
-/// specializes the state factory once the upstream type is known.
+/// The input comes from the source or the previous pipe. Only the
+/// settings need storage before then.
 pub fn Define(Config: type, comptime factory: anytype, comptime options: anytype) type {
     return struct {
-        pub const spec = options;
         settings: Config,
 
-        pub fn Stage(In: type) type {
+        pub fn bind(In: type) Pipe {
             return factory(In, Config, options);
+        }
+
+        pub fn run(self: *const @This(), source: anytype, deps: anytype) !void {
+            @setEvalBranchQuota(100_000);
+            const p = comptime bind(@TypeOf(source).Item);
+            return p.run(self.*, &source, deps);
         }
     };
 }
 
-pub fn bind(P: type, In: type) Pipe(In, P.Stage(In).Output) {
-    const S = P.Stage(In);
-    return .{ .meta = S.meta, .State = S, .Definition = P };
+pub fn pipe(ops: anytype) Define(@TypeOf(ops), Pipe.sequence, {}) {
+    return .{ .settings = ops };
 }
 
-fn typed(T: type) bool {
-    return @typeInfo(T) == .@"struct" and @hasDecl(T, "Input") and @hasDecl(T, "Output") and T == Pipe(T.Input, T.Output);
-}
-
-pub fn normalize(op: anytype) if (typed(@TypeOf(op))) op.Definition else Of(@TypeOf(op)) {
-    if (comptime typed(@TypeOf(op))) return .{};
-    return if (comptime @typeInfo(@TypeOf(op)).@"struct".is_tuple) pipe(op) else op;
-}
-
-fn Of(T: type) type {
-    if (@typeInfo(T) == .@"struct") {
-        if (@typeInfo(T).@"struct".is_tuple) return @TypeOf(pipe(@as(T, undefined)));
-        if (@hasDecl(T, "Stage")) return T;
-    }
-    @compileError("expected a pipe or a tuple of pipes");
-}
-
-pub fn pipe(ops: anytype) Define(Children(@TypeOf(ops), normalize), Sequence, {}) {
-    return .{ .settings = children(ops, normalize) };
-}
-
-// Defaults for a pipe that only needs push.
 pub fn initState(state: anytype, op: anytype, env: anytype) void {
     if (@hasDecl(@TypeOf(state.*), "init")) {
         state.init(if (@hasField(@TypeOf(op), "settings")) op.settings else op, env);
@@ -97,58 +141,14 @@ pub fn initState(state: anytype, op: anytype, env: anytype) void {
 }
 
 pub fn finishState(state: anytype, down: anytype) !void {
-    const S = @TypeOf(state.*);
-    if (S.meta.finish != .forward) try state.finish(down);
-    if (S.meta.finish != .delegate) try end(down);
+    if (@hasDecl(@TypeOf(state.*), "finish")) return state.finish(down);
+    return down.finish();
 }
 
-pub fn Jobs(S: type, Down: type) type {
-    return if (S.meta.threaded) S.Tasks(Down) else @Tuple(&.{});
-}
-
-pub fn connect(state: anytype, down: anytype, demand: *runtime.Demand) Jobs(@TypeOf(state.*), @TypeOf(down)) {
-    if (@TypeOf(state.*).meta.threaded) return state.tasks(down, demand);
-    return .{};
-}
-
-// Preserve comptime fields when a tuple mixes named pipes and runtime settings.
-pub fn Children(Tuple: type, comptime convert: anytype) type {
-    if (@typeInfo(Tuple) != .@"struct" or !@typeInfo(Tuple).@"struct".is_tuple or di.types(Tuple).len == 0)
-        @compileError("pipe expects a nonempty tuple of pipes");
-    var list: [di.types(Tuple).len]type = undefined;
-    for (&list, 0..) |*P, i| P.* = @TypeOf(convert(@as(Tuple, undefined)[i]));
-    return @Tuple(&list);
-}
-
-pub fn children(ops: anytype, comptime convert: anytype) Children(@TypeOf(ops), convert) {
-    var tuple: Children(@TypeOf(ops), convert) = undefined;
-    inline for (ops, 0..) |op, i| tuple[i] = convert(op);
-    return tuple;
-}
-
-fn Sequence(In: type, Ops: type, _: void) type {
-    @setEvalBranchQuota(100_000);
-    const stages = blk: {
-        var list: [di.types(Ops).len]type = undefined;
-        var T = In;
-        for (di.types(Ops), &list) |Op, *S| {
-            if (T == End) @compileError("nothing can follow a terminal pipe");
-            S.* = bind(Op, T).State;
-            T = S.*.Output;
-        }
-        break :blk list;
-    };
+fn Chain(In: type, Ops: type, comptime pipes: [di.types(Ops).len]Pipe) type {
     return struct {
         const Self = @This();
-        pub const Output = stages[stages.len - 1].Output;
-        pub const meta: Metadata = .{
-            .name = "pipe",
-            .finish = .delegate,
-            .threaded = for (stages) |S| {
-                if (S.meta.threaded) break true;
-            } else false,
-        };
-        states: @Tuple(&stages),
+        states: Pipe.States(&pipes),
 
         pub fn init(self: *Self, ops: Ops, env: anytype) void {
             inline for (&self.states, ops) |*state, def| initState(state, def, env);
@@ -157,13 +157,13 @@ fn Sequence(In: type, Ops: type, _: void) type {
         // Each forward link knows its successor by type. Advancing
         // the link needs neither a runtime index nor a lookup.
         fn Forward(comptime i: usize, Tail: type) type {
-            if (i == stages.len) return Tail;
+            if (i == pipes.len) return Tail;
             return struct {
                 owner: *Self,
                 tail: Tail,
 
-                pub fn push(link: @This(), item: if (i == 0) In else stages[i - 1].Output) !Flow {
-                    return link.owner.states[i].push(item, link.owner.at(i + 1, link.tail));
+                pub fn push(link: @This(), item: if (i == 0) In else pipes[i - 1].Output) !Flow {
+                    return pipes[i].push(&link.owner.states[i], item, link.owner.at(i + 1, link.tail));
                 }
 
                 pub fn finish(link: @This()) !void {
@@ -173,7 +173,7 @@ fn Sequence(In: type, Ops: type, _: void) type {
         }
 
         fn at(self: *Self, comptime i: usize, tail: anytype) Forward(i, @TypeOf(tail)) {
-            return if (i == stages.len) tail else .{ .owner = self, .tail = tail };
+            return if (i == pipes.len) tail else .{ .owner = self, .tail = tail };
         }
 
         pub fn push(self: *Self, item: In, tail: anytype) !Flow {
@@ -186,8 +186,8 @@ fn Sequence(In: type, Ops: type, _: void) type {
 
         pub fn Tasks(Tail: type) type {
             var jobs: []const type = &.{};
-            for (stages, 0..) |S, i| {
-                jobs = jobs ++ di.types(Jobs(S, Forward(i + 1, Tail)));
+            for (pipes, 0..) |p, i| {
+                jobs = jobs ++ di.types(p.Jobs(Forward(i + 1, Tail)));
             }
             return @Tuple(jobs);
         }
@@ -196,75 +196,12 @@ fn Sequence(In: type, Ops: type, _: void) type {
             var jobs: Tasks(@TypeOf(tail)) = undefined;
             comptime var index = 0;
             inline for (&self.states, 0..) |*state, i| {
-                inline for (connect(state, self.at(i + 1, tail), demand)) |job| {
+                inline for (pipes[i].connect(state, self.at(i + 1, tail), demand)) |job| {
                     jobs[index] = job;
                     index += 1;
                 }
             }
             return jobs;
-        }
-    };
-}
-
-// An unconnected output has nothing to finish.
-pub fn end(out: anytype) !void {
-    if (@hasDecl(@TypeOf(out), "finish")) try out.finish();
-}
-
-pub fn program(source: anytype, ops: anytype) Program(@TypeOf(source), @TypeOf(normalize(ops))) {
-    return .{ .source = source, .pipeline = normalize(ops) };
-}
-
-fn Program(Source: type, P: type) type {
-    return struct {
-        source: Source,
-        pipeline: P,
-
-        pub fn run(self: *const @This(), deps: anytype) !void {
-            @setEvalBranchQuota(100_000);
-            const Env = @TypeOf(deps);
-            comptime di.check(Env);
-            const plan = comptime bind(P, Source.Item);
-            const Chain = plan.State;
-            if (Chain.Output != End) @compileError("end the program with a sink");
-            var chain: Chain = undefined;
-            initState(&chain, self.pipeline, deps);
-            const threaded = plan.meta.threaded;
-            const Inlet = struct {
-                state: *Chain,
-                stop: if (threaded) runtime.Stop else void,
-
-                pub fn push(in: @This(), item: Source.Item) !Flow {
-                    // A retired path may never be selected again.
-                    if (threaded and in.stop.requested()) return .done;
-                    return in.state.push(item, Closed{});
-                }
-            };
-            var demand: runtime.Demand = .{};
-            const stop: runtime.Stop = .{ .event = &demand.event };
-            const entry: Inlet = .{ .state = &chain, .stop = if (threaded) stop else {} };
-            const env = if (comptime @hasDecl(Source, "stoppable") and Source.stoppable) deps ++ .{stop} else deps;
-            if (!threaded) {
-                try self.source.run(env, entry);
-                return finishState(&chain, Closed{});
-            }
-
-            const io = di.get(deps, std.Io);
-            const jobs = connect(&chain, Closed{}, &demand);
-            const Feed = struct {
-                source: *const Source,
-                env: @TypeOf(env),
-                out: Inlet,
-
-                pub fn run(feed: @This(), scope: *runtime.Scope) !void {
-                    try feed.source.run(feed.env, feed.out);
-                    if (scope.active()) try finishState(feed.out.state, Closed{});
-                }
-            };
-            const feed: Feed = .{ .source = &self.source, .env = env, .out = entry };
-            var scope: runtime.Scope = .{ .io = io };
-            // Start the consumers before the first push.
-            try scope.run(jobs ++ .{feed});
         }
     };
 }

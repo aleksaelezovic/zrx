@@ -47,7 +47,7 @@ pub fn Fork(comptime n: usize) type {
 }
 
 pub const Scope = struct {
-    const Outcome = union(enum) { running, done, failed: usize, unlaunched, cancelled };
+    const Outcome = enum { running, done, failed, unlaunched, cancelled };
     mutex: Io.Mutex = .init,
     outcome: Outcome = .running,
     changed: Io.Event = .unset,
@@ -72,18 +72,17 @@ pub const Scope = struct {
         self.changed.set(self.io);
     }
 
-    fn Result(Task: type) type {
-        return @typeInfo(@TypeOf(Task.run)).@"fn".return_type.?;
-    }
-
-    fn Runner(Task: type) type {
+    fn Runner(Task: type, Errors: type) type {
         return struct {
-            fn start(scope: *Scope, task: Task, index: usize, result: *Result(Task)) void {
-                result.* = task.run(scope);
+            fn start(scope: *Scope, task: Task, failure: *Errors) void {
+                const result = task.run(scope);
                 scope.mutex.lockUncancelable(scope.io);
                 defer scope.mutex.unlock(scope.io);
-                if (result.*) |_| {} else |_| {
-                    if (scope.outcome == .running) scope.outcome = .{ .failed = index };
+                if (result) |_| {} else |err| {
+                    if (scope.outcome == .running) {
+                        scope.outcome = .failed;
+                        failure.* = err;
+                    }
                 }
                 scope.remaining -= 1;
                 if (scope.remaining == 0 or scope.outcome != .running) scope.changed.set(scope.io);
@@ -92,19 +91,21 @@ pub const Scope = struct {
     }
 
     pub fn run(self: *Scope, tasks: anytype) !void {
-        const types = comptime di.types(@TypeOf(tasks));
-        const Results = comptime blk: {
-            var list: [types.len]type = undefined;
-            for (types, &list) |T, *R| R.* = Result(T);
-            break :blk @Tuple(&list);
+        const Errors = comptime blk: {
+            var E: type = error{};
+            for (di.types(@TypeOf(tasks))) |Task| {
+                const R = @typeInfo(@TypeOf(Task.run)).@"fn".return_type.?;
+                E = E || @typeInfo(R).error_union.error_set;
+            }
+            break :blk E;
         };
-        var results: Results = undefined;
+        var failure: Errors = undefined;
         var group: Io.Group = .init;
-        self.remaining = types.len;
+        self.remaining = tasks.len;
         // Keep the caller's cancellation pending through task creation.
         const previous = self.io.swapCancelProtection(.blocked);
-        inline for (types, 0..) |T, i| {
-            if (self.active()) group.concurrent(self.io, Runner(T).start, .{ self, tasks[i], i, &results[i] }) catch {
+        inline for (tasks) |task| {
+            if (self.active()) group.concurrent(self.io, Runner(@TypeOf(task), Errors).start, .{ self, task, &failure }) catch {
                 self.settle(.unlaunched);
             };
         }
@@ -119,9 +120,7 @@ pub const Scope = struct {
             .running, .done => {},
             .cancelled => return error.Canceled,
             .unlaunched => return error.ConcurrencyUnavailable,
-            .failed => |index| inline for (types, 0..) |_, i| {
-                if (index == i) return results[i];
-            },
+            .failed => return failure,
         }
     }
 };

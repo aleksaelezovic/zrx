@@ -42,7 +42,7 @@ pub fn Input(comptime n: usize, comptime threaded: bool) type {
 
                 pub fn finish(port: @This()) !void {
                     if (shared and port.owner.join.remaining.fetchSub(1, .acq_rel) == 1)
-                        try core.end(port.down);
+                        try port.down.finish();
                 }
             };
         }
@@ -50,7 +50,7 @@ pub fn Input(comptime n: usize, comptime threaded: bool) type {
         pub fn finishPaths(owner: anytype, paths: anytype, down: anytype) !void {
             const out = connect(owner, down);
             inline for (paths) |*path| try core.finishState(path, out);
-            if (!threaded and n > 1) try core.end(down);
+            if (!threaded and n > 1) try down.finish();
         }
 
         pub fn connect(owner: anytype, down: anytype) Port(@TypeOf(owner.*), @TypeOf(down)) {
