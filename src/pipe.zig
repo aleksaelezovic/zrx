@@ -1,5 +1,5 @@
-//! A pipe is itself an operator. Its input and environment specialize
-//! the tuple once. Only state lives in the instance.
+//! Every pipe specializes to a stage with an input, an output and push.
+//! Connections and optional lifecycle hooks are resolved at compile time.
 const std = @import("std");
 const di = @import("di.zig");
 const runtime = @import("scope.zig");
@@ -8,27 +8,59 @@ pub const Execution = enum { sync, queue, concurrent };
 pub const Flow = enum { more, done };
 pub const End = opaque {};
 pub const Closed = struct {};
+pub const Connection = @import("join.zig").Input;
 
-pub fn pipe(ops: anytype) Pipe(@TypeOf(ops)) {
-    return .{ .ops = ops };
-}
-
+/// A definition supplies Stage(Env, In). Tuples are shorthand for a sequence.
 pub fn Of(T: type) type {
-    if (@typeInfo(T) == .@"struct" and @hasDecl(T, "execution") and @TypeOf(T.execution) == Execution) return T;
-    return Pipe(T);
+    if (@typeInfo(T) == .@"struct") {
+        if (@typeInfo(T).@"struct".is_tuple) return Sequence(T);
+        if (@hasDecl(T, "Stage")) return T;
+    }
+    @compileError("expected a pipe or a tuple of pipes");
 }
 
 pub fn normalize(ops: anytype) Of(@TypeOf(ops)) {
     return if (comptime @TypeOf(ops) == Of(@TypeOf(ops))) ops else pipe(ops);
 }
 
-fn Pipe(Ops: type) type {
-    if (@typeInfo(Ops) != .@"struct" or !@typeInfo(Ops).@"struct".is_tuple or di.types(Ops).len == 0)
-        @compileError("pipe expects a nonempty tuple of operators");
+pub fn pipe(ops: anytype) Sequence(@TypeOf(ops)) {
+    var result: Sequence(@TypeOf(ops)) = undefined;
+    inline for (ops, 0..) |op, i| result.ops[i] = normalize(op);
+    return result;
+}
+
+// Defaults for a pipe that only needs push.
+pub fn initState(state: anytype, op: anytype, env: anytype) void {
+    if (@hasDecl(@TypeOf(state.*), "init")) state.init(op, env) else state.* = .{};
+}
+
+pub fn finishState(state: anytype, down: anytype) !void {
+    const S = @TypeOf(state.*);
+    if (@hasDecl(S, "finish")) try state.finish(down);
+    if (!@hasDecl(S, "owns_tail")) try end(down);
+}
+
+pub fn Jobs(S: type, Down: type) type {
+    return if (@hasDecl(S, "Tasks")) S.Tasks(Down) else @Tuple(&.{});
+}
+
+pub fn connect(state: anytype, down: anytype, demand: *runtime.Demand) Jobs(@TypeOf(state.*), @TypeOf(down)) {
+    if (@hasDecl(@TypeOf(state.*), "tasks")) return state.tasks(down, demand);
+    return .{};
+}
+
+fn Sequence(Tuple: type) type {
+    if (@typeInfo(Tuple) != .@"struct" or !@typeInfo(Tuple).@"struct".is_tuple or di.types(Tuple).len == 0)
+        @compileError("pipe expects a nonempty tuple of pipes");
+    const Ops = blk: {
+        var list: [di.types(Tuple).len]type = undefined;
+        for (di.types(Tuple), &list) |T, *P| P.* = Of(T);
+        break :blk @Tuple(&list);
+    };
     return struct {
         pub const execution: Execution = .sync;
         pub const name = "pipe";
-        ops: @Tuple(di.types(Ops)),
+        ops: Ops,
 
         pub fn Stage(Env: type, In: type) type {
             @setEvalBranchQuota(100_000);
@@ -49,10 +81,8 @@ fn Pipe(Ops: type) type {
                 pub const owns_tail = true;
                 states: @Tuple(&stages),
 
-                pub fn init(self: *Self, op: *const Pipe(Ops), env: Env) void {
-                    inline for (stages, 0..) |S, i| {
-                        if (@hasDecl(S, "init")) self.states[i].init(&op.ops[i], env) else self.states[i] = .{};
-                    }
+                pub fn init(self: *Self, op: *const Sequence(Tuple), env: Env) void {
+                    inline for (&self.states, &op.ops) |*state, *def| initState(state, def, env);
                 }
 
                 // Each forward link knows its successor by type. Advancing
@@ -60,7 +90,6 @@ fn Pipe(Ops: type) type {
                 fn Forward(comptime i: usize, Tail: type) type {
                     if (i == stages.len) return Tail;
                     const Next = Forward(i + 1, Tail);
-                    const S = stages[i];
                     return struct {
                         owner: *Self,
                         tail: Tail,
@@ -74,8 +103,7 @@ fn Pipe(Ops: type) type {
                         }
 
                         pub fn finish(link: @This()) !void {
-                            if (@hasDecl(S, "finish")) try link.owner.states[i].finish(link.next());
-                            if (!@hasDecl(S, "owns_tail")) try end(link.next());
+                            try finishState(&link.owner.states[i], link.next());
                         }
                     };
                 }
@@ -95,7 +123,7 @@ fn Pipe(Ops: type) type {
                 pub fn Tasks(Tail: type) type {
                     var jobs: []const type = &.{};
                     for (stages, 0..) |S, i| {
-                        if (@hasDecl(S, "Tasks")) jobs = jobs ++ di.types(S.Tasks(Forward(i + 1, Tail)));
+                        jobs = jobs ++ di.types(Jobs(S, Forward(i + 1, Tail)));
                     }
                     return @Tuple(jobs);
                 }
@@ -103,10 +131,9 @@ fn Pipe(Ops: type) type {
                 pub fn tasks(self: *Self, tail: anytype, demand: *runtime.Demand) Tasks(@TypeOf(tail)) {
                     var jobs: Tasks(@TypeOf(tail)) = undefined;
                     comptime var at = 0;
-                    inline for (stages, 0..) |S, i| {
-                        if (!@hasDecl(S, "Tasks")) continue;
+                    inline for (&self.states, 0..) |*state, i| {
                         const link: Forward(i, @TypeOf(tail)) = .{ .owner = self, .tail = tail };
-                        inline for (self.states[i].tasks(link.next(), demand)) |job| {
+                        inline for (connect(state, link.next(), demand)) |job| {
                             jobs[at] = job;
                             at += 1;
                         }
@@ -118,7 +145,7 @@ fn Pipe(Ops: type) type {
     };
 }
 
-// A shared join has push only. The last producer's owner ends the tail.
+// An unconnected output has nothing to finish.
 pub fn end(out: anytype) !void {
     if (@hasDecl(@TypeOf(out), "finish")) try out.finish();
 }
@@ -139,27 +166,29 @@ fn Program(Source: type, P: type) type {
             const Chain = P.Stage(Env, Source.Item);
             if (Chain.Output != End) @compileError("end the program with a sink");
             var chain: Chain = undefined;
-            chain.init(&self.pipeline, deps);
+            initState(&chain, &self.pipeline, deps);
+            const threaded = comptime di.types(Jobs(Chain, Closed)).len != 0;
             const Inlet = struct {
                 state: *Chain,
+                stop: if (threaded) runtime.Stop else void,
 
                 pub fn push(in: @This(), item: Source.Item) !Flow {
+                    // A retired path may never be selected again.
+                    if (threaded and in.stop.requested()) return .done;
                     return in.state.push(item, Closed{});
                 }
             };
-            const entry: Inlet = .{ .state = &chain };
             var demand: runtime.Demand = .{};
-            const env = if (comptime @hasDecl(Source, "stoppable") and Source.stoppable)
-                deps ++ .{runtime.Stop{ .event = &demand.event }}
-            else
-                deps;
-            if (comptime di.types(Chain.Tasks(Closed)).len == 0) {
+            const stop: runtime.Stop = .{ .event = &demand.event };
+            const entry: Inlet = .{ .state = &chain, .stop = if (threaded) stop else {} };
+            const env = if (comptime @hasDecl(Source, "stoppable") and Source.stoppable) deps ++ .{stop} else deps;
+            if (!threaded) {
                 try self.source.run(env, entry);
-                return chain.finish(Closed{});
+                return finishState(&chain, Closed{});
             }
 
             const io = di.get(deps, std.Io);
-            const children = chain.tasks(Closed{}, &demand);
+            const children = connect(&chain, Closed{}, &demand);
             const Feed = struct {
                 source: *const Source,
                 env: @TypeOf(env),
@@ -167,7 +196,7 @@ fn Program(Source: type, P: type) type {
 
                 pub fn run(feed: @This(), scope: *runtime.Scope) !void {
                     try feed.source.run(feed.env, feed.out);
-                    if (scope.active()) try feed.out.state.finish(Closed{});
+                    if (scope.active()) try finishState(feed.out.state, Closed{});
                 }
             };
             const feed: Feed = .{ .source = &self.source, .env = env, .out = entry };

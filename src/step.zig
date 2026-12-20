@@ -61,6 +61,7 @@ fn Unary(comptime label: []const u8, comptime f: anytype, comptime action: enum 
                 .keep, .consume => if (Call.Output != void) @compileError(name ++ " expects a void handler"),
             }
             return struct {
+                pub const Input = In;
                 pub const Output = switch (action) {
                     .replace => Call.Output,
                     .consume => End,
@@ -111,6 +112,7 @@ fn Prefix(comptime mode: enum { take, skip }) type {
 
         pub fn Stage(_: type, In: type) type {
             return struct {
+                pub const Input = In;
                 pub const Output = In;
                 const Next = Step(In, In);
                 pub const push = Next.push;
@@ -153,6 +155,7 @@ fn Reduce(comptime mode: enum { scan, fold }, Seed: type, comptime f: anytype) t
             const Call = di.Bound(f, &.{ A, In });
             if (Call.Output != A) @compileError(name ++ " expects the reducer to return its state type");
             return struct {
+                pub const Input = In;
                 pub const Output = A;
                 const Next = Step(In, A);
                 pub const push = Next.push;
@@ -185,6 +188,7 @@ const Flatten = struct {
     pub const name = "flatten";
     pub fn Stage(_: type, In: type) type {
         return struct {
+            pub const Input = In;
             pub const Output = @import("std").meta.Elem(In);
             pub fn push(_: *@This(), items: In, out: anytype) !Flow {
                 for (items) |item| if (try out.push(item) == .done) return .done;

@@ -1,14 +1,18 @@
 //! Pipe definitions are values. Each occurrence gets fresh state at run.
 //! program(source, pipe).run(deps) binds dependencies by type. Only a pipe
-//! ending in End can run. Any pipe argument can be an operator tuple.
+//! ending in End can run. Every operator is a pipe. A tuple of pipes
+//! stands for their sequential composition.
 //!
 //! pipe(ops) runs inline. queue(n, ops) buffers n items for one consumer.
 //! concurrent(n, ops) has n workers with private state and one serialized
 //! output. Buffered items must stay valid until consumed.
 //!
-//! A push returns !Flow. A producer stops on .done. On success each pipe
-//! finishes in order, including any final pushes. Join owners finish their
-//! shared output once.
+//! branch broadcasts and route selects the first match. Sinks consume
+//! their items. Other paths join at the next pipe in emission order.
+//! Inline paths push directly. Independent producers serialize pushes.
+//!
+//! A push returns !Flow. A producer stops on .done. On success a shared
+//! input finishes once, after all producers have sent their final items.
 const core = @import("pipe.zig");
 const ops = @import("step.zig");
 const split = @import("split.zig");

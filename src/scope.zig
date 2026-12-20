@@ -18,7 +18,7 @@ pub const Stop = struct {
 /// Each fan-out path withdraws once. A chain of queues shares one demand.
 pub const Demand = struct {
     parent: ?*Demand = null,
-    remaining: std.atomic.Value(usize) = .init(0),
+    siblings: *std.atomic.Value(usize) = undefined,
     completed: std.atomic.Value(bool) = .init(false),
     event: Io.Event = .unset,
 
@@ -26,11 +26,25 @@ pub const Demand = struct {
         var node = self;
         while (true) {
             if (node.completed.swap(true, .acq_rel)) return;
-            node = node.parent orelse return node.event.set(io);
-            if (node.remaining.fetchSub(1, .acq_rel) != 1) return;
+            const parent = node.parent orelse return node.event.set(io);
+            if (node.siblings.fetchSub(1, .acq_rel) != 1) return;
+            node = parent;
         }
     }
 };
+
+/// Splits in series can share upstream demand, but each counts its own paths.
+pub fn Fork(comptime n: usize) type {
+    return struct {
+        remaining: std.atomic.Value(usize),
+        paths: [n]Demand,
+
+        pub fn init(self: *@This(), parent: *Demand) void {
+            self.remaining = .init(n);
+            for (&self.paths) |*path| path.* = .{ .parent = parent, .siblings = &self.remaining };
+        }
+    };
+}
 
 pub const Scope = struct {
     const Outcome = union(enum) { running, done, failed: usize, unlaunched, cancelled };

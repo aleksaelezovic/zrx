@@ -2,7 +2,7 @@ const std = @import("std");
 const Io = std.Io;
 const di = @import("di.zig");
 const runtime = @import("scope.zig");
-const Join = @import("join.zig").Join;
+const Connection = @import("pipe.zig").Connection;
 
 pub fn fromSlice(items: anytype) Slice(std.meta.Elem(@TypeOf(items))) {
     return .{ .items = items };
@@ -61,8 +61,18 @@ fn Merge(Sources: type) type {
             if (inputs.len == 1) return self.sources[0].run(env, out);
             const io = di.get(env, Io);
             var scope: runtime.Scope = .{ .io = io };
+            const Join = Connection(inputs.len, true);
+            const Turn = struct {
+                io: Io,
+                scope: *runtime.Scope,
+                join: Join = .{},
+
+                pub fn stopInput(owner: *@This()) void {
+                    owner.scope.stop();
+                }
+            };
             var turn: Turn = .{ .io = io, .scope = &scope };
-            const Gate = Join(Turn, Item, @TypeOf(out), .serialized);
+            const Gate = Join.Port(Turn, @TypeOf(out));
             const Jobs = comptime blk: {
                 var list: [inputs.len]type = undefined;
                 for (inputs, &list) |S, *T| T.* = Feed(S, @TypeOf(env), Gate);
@@ -72,30 +82,12 @@ fn Merge(Sources: type) type {
             inline for (0..inputs.len) |i| jobs[i] = .{
                 .source = &self.sources[i],
                 .env = env,
-                .gate = .{ .owner = &turn, .down = out },
+                .gate = Join.connect(&turn, out),
             };
             try scope.run(jobs);
         }
     };
 }
-
-const Turn = struct {
-    io: Io,
-    scope: *runtime.Scope,
-    output_mutex: Io.Mutex = .init,
-    stopped: bool = false,
-
-    pub fn outputStopped(self: *Turn) bool {
-        return self.stopped;
-    }
-    pub fn outputFailed(self: *Turn) void {
-        self.stopped = true;
-    }
-    pub fn outputDone(self: *Turn) void {
-        self.stopped = true;
-        self.scope.stop();
-    }
-};
 
 fn Feed(S: type, Env: type, Gate: type) type {
     return struct {
