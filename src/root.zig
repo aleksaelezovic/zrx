@@ -3,6 +3,10 @@
 //! ending in End can run. Every operator is a pipe. A tuple of pipes
 //! stands for their sequential composition.
 //!
+//! To name a pipe and check both ends at compile time, write
+//! `const total: z.Pipe(u32, u64) = .init(.{ z.filter(even), z.fold(0, add) });`
+//! For runtime settings such as take(limit), let the input infer the pipe.
+//!
 //! pipe(ops) runs inline. queue(n, ops) buffers n items for one consumer.
 //! concurrent(n, ops) has n workers with private state and one serialized
 //! output. Buffered items must stay valid until consumed.
@@ -19,6 +23,8 @@ const split = @import("split.zig");
 const work = @import("work.zig");
 const source = @import("source.zig");
 
+pub const Pipe = core.Pipe;
+pub const Metadata = core.Metadata;
 pub const Execution = core.Execution;
 pub const Flow = core.Flow;
 pub const End = core.End;
