@@ -14,8 +14,8 @@
 //! Pipe.step(initial, f) calls f(&state, item, ctx) for each input.
 //! A step returns Step(T) to emit T or Step(void) to end the pipe.
 //! Pipe.custom(State) uses push(self, item, ctx) !Flow and optional finish.
-//! Declare Output if push changes the item type. State.init(ctx) can read
-//! dependencies once at setup. State.For(In) can specialize storage.
+//! Declare Output if push changes the item type. State.For(In) can specialize
+//! storage. Optional init(self, tasks, ctx) sets it up in its final location.
 //! Definitions are comptime values. Use ctx.get(T) or ctx.call(f, .{item})
 //! for run-specific values. Each occurrence and worker gets fresh state.
 //!
@@ -44,7 +44,6 @@ pub fn map(comptime f: anytype) Pipe {
             return .{ .item = ctx.call(f, .{item}) };
         }
     }.step);
-
     return op.withMetadata("name", "map");
 }
 
@@ -56,7 +55,6 @@ pub fn filter(comptime predicate: anytype) Pipe {
             return if (pass) .{ .item = item } else .{};
         }
     }.step);
-
     return op.withMetadata("name", "filter");
 }
 
@@ -68,7 +66,6 @@ pub fn tap(comptime f: anytype) Pipe {
             return .{ .item = item };
         }
     }.step);
-
     return op.withMetadata("name", "tap");
 }
 
@@ -80,7 +77,6 @@ pub fn takeWhile(comptime predicate: anytype) Pipe {
             return if (pass) .{ .item = item } else .{ .flow = .done };
         }
     }.step);
-
     return op.withMetadata("name", "takeWhile");
 }
 
@@ -92,7 +88,6 @@ pub fn forEach(comptime f: anytype) Pipe {
             return .{};
         }
     }.step);
-
     return op.withMetadata("name", "forEach");
 }
 
@@ -102,7 +97,6 @@ pub fn drain() Pipe {
             return .{};
         }
     }.step);
-
     return op.withMetadata("name", "drain");
 }
 
@@ -114,7 +108,6 @@ pub fn take(comptime n: usize) Pipe {
             return .{ .item = item, .flow = if (remaining.* == 0) .done else .more };
         }
     }.step);
-
     return op.withMetadata("name", "take");
 }
 
@@ -126,7 +119,6 @@ pub fn skip(comptime n: usize) Pipe {
             return .{};
         }
     }.step);
-
     return op.withMetadata("name", "skip");
 }
 
@@ -139,7 +131,6 @@ pub fn flatten() Pipe {
             return .more;
         }
     });
-
     return op.withMetadata("name", "flatten");
 }
 
@@ -153,7 +144,6 @@ pub fn scan(comptime seed: anytype, comptime f: anytype) Pipe {
             return .{ .item = next };
         }
     }.step);
-
     return op.withMetadata("name", "scan");
 }
 
@@ -174,25 +164,16 @@ pub fn fold(comptime seed: anytype, comptime f: anytype) Pipe {
             _ = try ctx.push(self.value);
         }
     });
-
     return op.withMetadata("name", "fold");
 }
 
 /// A route chooses the first matching case, even if the case has stopped.
-pub fn when(comptime predicate: anytype, comptime ops: anytype) Case(predicate, @TypeOf(ops)) {
-    return .{ .pipe = ops };
+pub fn when(comptime f: anytype, comptime ops: anytype) struct { predicate: @TypeOf(f), pipe: @TypeOf(ops) } {
+    return .{ .predicate = f, .pipe = ops };
 }
 
-pub fn otherwise(comptime ops: anytype) Case(null, @TypeOf(ops)) {
-    return .{ .pipe = ops };
-}
-
-fn Case(comptime f: anytype, P: type) type {
-    return struct {
-        pub const predicate = f;
-        pub const always = @TypeOf(f) == @TypeOf(null);
-        pipe: P,
-    };
+pub fn otherwise(comptime ops: anytype) @TypeOf(when(null, ops)) {
+    return when(null, ops);
 }
 
 pub fn branch(comptime paths: anytype) Pipe {
@@ -210,15 +191,15 @@ fn fanOut(comptime mode: enum { branch, route }, comptime paths: anytype) Pipe {
             const layout = types.paths(mode, In, paths);
             return struct {
                 pub const Output = layout.Output;
-                pub const threaded = types.threaded(layout.Tuple);
+                pub const threaded = layout.threaded;
                 pipes: layout.Tuple = undefined,
                 open: std.StaticBitSet(paths.len) = .full,
-                join: core.Join(paths.len, threaded),
+                join: core.Join(paths.len, threaded) = .{},
 
-                pub fn initInPlace(self: *@This(), tasks: anytype, ctx: anytype) !void {
-                    self.* = .{ .join = .init(ctx) };
+                pub fn init(self: *@This(), tasks: anytype, ctx: anytype) !void {
+                    self.* = .{};
                     inline for (&self.pipes, 0..) |*child, i|
-                        try core.create(child, tasks, self.join.to(i, ctx));
+                        try core.initState(child, tasks, self.join.to(i, ctx));
                 }
 
                 fn done(self: *@This()) bool {
@@ -228,13 +209,13 @@ fn fanOut(comptime mode: enum { branch, route }, comptime paths: anytype) Pipe {
                 pub fn push(self: *@This(), item: In, ctx: anytype) !Flow {
                     if (self.done()) return .done;
                     inline for (paths, 0..) |path, i| {
-                        const C = @TypeOf(path);
-                        if (mode == .branch or C.always or ctx.call(C.predicate, .{item})) {
+                        const always = mode == .branch or @TypeOf(path.predicate) == @TypeOf(null);
+                        if (always or ctx.call(path.predicate, .{item})) {
                             const out = self.join.to(i, ctx);
                             if (self.open.isSet(i) and try self.pipes[i].push(item, out) == .done) {
                                 self.open.unset(i);
-                                if (threaded) out.stop(self.join.io);
-                                try core.finishChild(&self.pipes[i], out);
+                                if (threaded) out.stop(ctx.get(Io));
+                                try core.finishState(&self.pipes[i], out);
                                 if (self.done()) return .done;
                             }
                             if (mode == .route) return .more;
@@ -245,13 +226,12 @@ fn fanOut(comptime mode: enum { branch, route }, comptime paths: anytype) Pipe {
 
                 pub fn finish(self: *@This(), ctx: anytype) !void {
                     inline for (&self.pipes, 0..) |*path, i| {
-                        if (self.open.isSet(i)) try core.finishChild(path, self.join.to(i, ctx));
+                        if (self.open.isSet(i)) try core.finishState(path, self.join.to(i, ctx));
                     }
                 }
             };
         }
     });
-
     return op.withMetadata("name", @tagName(mode));
 }
 
@@ -276,34 +256,35 @@ fn workers(comptime name: []const u8, comptime capacity: usize, comptime count: 
                 pub const threaded = true;
                 slots: [capacity]In = undefined,
                 input: Io.Queue(In) = undefined,
-                children: [count]Child,
-                join: core.Join(count, true),
+                children: [count]Child = undefined,
+                join: core.Join(count, true) = .{},
                 remaining: std.atomic.Value(usize) = .init(count),
                 drained: Io.Event = .unset,
-                aborted: *Io.Event = undefined,
+                aborted: *Io.Event,
 
-                pub fn initInPlace(s: *@This(), tasks: anytype, ctx: anytype) !void {
-                    s.* = .{ .children = undefined, .join = .init(ctx), .aborted = &tasks.aborted };
+                pub fn init(s: *@This(), tasks: anytype, ctx: anytype) !void {
+                    // The queue borrows its slots and workers keep pointers into this state.
+                    s.* = .{ .aborted = &tasks.aborted };
                     s.input = .init(&s.slots);
                     for (&s.children, 0..) |*child, i| {
                         const out = s.join.to(i, ctx);
-                        try core.create(child, tasks, out);
+                        try core.initState(child, tasks, out);
                         try tasks.spawn(work, .{ s, child, out });
                     }
                 }
 
-                pub fn push(s: *@This(), item: In, _: anytype) !Flow {
+                pub fn push(s: *@This(), item: In, ctx: anytype) !Flow {
                     // A handler may have consumed cancellation before this push.
                     if (s.aborted.isSet()) return error.Canceled;
-                    s.input.putOne(s.join.io, item) catch |err| switch (err) {
+                    s.input.putOne(ctx.get(Io), item) catch |err| switch (err) {
                         error.Closed => return .done,
                         error.Canceled => return error.Canceled,
                     };
                     return .more;
                 }
 
-                fn work(s: anytype, child: anytype, out: anytype) !void {
-                    const io = s.join.io;
+                fn work(s: *@This(), child: *Child, out: anytype) !void {
+                    const io = out.get(Io);
                     // A producer in a nested merge can already be waiting for space.
                     errdefer s.input.close(io);
                     while (!s.aborted.isSet() and !s.join.stopped()) {
@@ -320,17 +301,18 @@ fn workers(comptime name: []const u8, comptime capacity: usize, comptime count: 
                     if (s.aborted.isSet()) return error.Canceled;
                     // A failed worker never marks its queue drained. The group
                     // cancels the waiting parent before it can finish the next pipe.
-                    try core.finishChild(child, out);
+                    try core.finishState(child, out);
                     if (count == 1 or s.remaining.fetchSub(1, .acq_rel) == 1) {
                         s.input.close(io);
                         s.drained.set(io);
                     }
                 }
 
-                pub fn finish(s: *@This(), _: anytype) !void {
-                    s.input.close(s.join.io);
+                pub fn finish(s: *@This(), ctx: anytype) !void {
+                    const io = ctx.get(Io);
+                    s.input.close(io);
                     if (s.aborted.isSet()) return error.Canceled;
-                    try s.drained.wait(s.join.io);
+                    try s.drained.wait(io);
                 }
             };
         }

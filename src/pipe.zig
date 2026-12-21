@@ -35,8 +35,8 @@ pub const Pipe = struct {
                 if (self.stopped) return .done;
                 const result = f(&self.state, item, ctx);
                 self.stopped = result.flow == .done;
-                if (@TypeOf(result).Output != End) {
-                    if (result.item) |value| if (try ctx.push(value) == .done) return .done;
+                if (result.item) |value| {
+                    if (@TypeOf(value) != void and try ctx.push(value) == .done) return .done;
                 }
                 return result.flow;
             }
@@ -45,6 +45,7 @@ pub const Pipe = struct {
 
     /// A custom state supplies push and optionally init and finish.
     pub fn custom(Implementation: type) Pipe {
+        @setEvalBranchQuota(100_000);
         return .{ .implementation = Implementation };
     }
 
@@ -56,18 +57,17 @@ pub const Pipe = struct {
         @setEvalBranchQuota(100_000);
         const Target = types.Target(self, @TypeOf(src), @TypeOf(deps));
         var event: Io.Event = .unset;
-        const signal = Stop{ .event = &event };
-        const env = deps ++ .{signal};
+        const env = deps ++ .{Stop{ .event = &event }};
         comptime di.assertDependencies(@TypeOf(env));
 
-        const Context = Run(@TypeOf(src), Target, @TypeOf(env));
-        var ctx = Context{ .source = &src, .deps = &env };
-        if (comptime types.threaded(Target)) return runTasks(ctx.get(Io), signal, Context.launch, .{&ctx});
+        const Runner = Run(@TypeOf(src), Target, @TypeOf(env));
+        var ctx = Runner{ .deps = env };
+        if (comptime types.threaded(Target)) return runTasks(&ctx, Runner.launch, .{&src});
 
-        const end: *const Context = &ctx;
-        try create(&ctx.state, {}, end);
+        const end: *const Runner = &ctx;
+        try initState(&ctx.state, {}, end);
         try src.run(&ctx);
-        try finishChild(&ctx.state, end);
+        try finishState(&ctx.state, end);
     }
 };
 
@@ -78,9 +78,8 @@ fn Run(Source: type, Target: type, Env: type) type {
         const Self = @This();
         const check_stop = types.threaded(Target) or types.threaded(Source);
 
-        source: *const Source,
         state: Target = undefined,
-        deps: *const Env,
+        deps: Env,
 
         pub const get = di.get;
         pub const call = di.call;
@@ -94,26 +93,25 @@ fn Run(Source: type, Target: type, Env: type) type {
             ctx.get(Stop).stop(io);
         }
 
-        fn launch(tasks: anytype, ctx: *Self) !void {
-            try create(&ctx.state, tasks, @as(*const Self, ctx));
-            try tasks.spawn(produce, .{ ctx, &tasks.aborted });
+        fn launch(tasks: anytype, ctx: *Self, src: *const Source) !void {
+            try initState(&ctx.state, tasks, @as(*const Self, ctx));
+            try tasks.spawn(produce, .{ ctx, src, &tasks.aborted });
         }
 
-        fn produce(ctx: *Self, aborted: *Io.Event) !void {
-            try ctx.source.run(ctx);
-            if (!aborted.isSet()) try finishChild(&ctx.state, @as(*const Self, ctx));
+        fn produce(ctx: *Self, src: *const Source, aborted: *Io.Event) !void {
+            try src.run(ctx);
+            if (!aborted.isSet()) try finishState(&ctx.state, @as(*const Self, ctx));
         }
     };
 }
 
-/// Queues and their workers need stable addresses throughout the run.
-pub fn create(target: anytype, tasks: anytype, ctx: anytype) !void {
-    const S = @TypeOf(target.*);
-    if (@hasDecl(S, "initInPlace")) return target.initInPlace(tasks, ctx);
-    target.* = if (@hasDecl(S, "init")) S.init(ctx) else .{};
+/// Initialize each state once in the storage it keeps for the run.
+pub fn initState(target: anytype, tasks: anytype, ctx: anytype) !void {
+    if (@hasDecl(@TypeOf(target.*), "init")) return target.init(tasks, ctx);
+    target.* = .{};
 }
 
-pub fn finishChild(target: anytype, ctx: anytype) !void {
+pub fn finishState(target: anytype, ctx: anytype) !void {
     if (@hasDecl(@TypeOf(target.*), "finish")) try target.finish(ctx);
 }
 
@@ -123,71 +121,69 @@ pub fn pipe(comptime ops: anytype) Pipe {
             const layout = types.chain(In, ops);
             return struct {
                 pub const Output = layout.Output;
-                pub const threaded = types.threaded(layout.Tuple);
+                pub const threaded = layout.threaded;
                 children: layout.Tuple,
 
-                pub fn initInPlace(self: *@This(), tasks: anytype, ctx: anytype) !void {
+                pub fn init(self: *@This(), tasks: anytype, ctx: anytype) !void {
                     inline for (&self.children, 0..) |*child, i|
-                        try create(child, tasks, next(&self.children, i + 1, ctx));
+                        try initState(child, tasks, at(&self.children, i + 1, ctx));
                 }
 
                 pub fn push(self: *@This(), item: In, ctx: anytype) !Flow {
-                    return next(&self.children, 0, ctx).push(item);
+                    return at(&self.children, 0, ctx).push(item);
                 }
 
                 pub fn finish(self: *@This(), ctx: anytype) !void {
                     inline for (&self.children, 0..) |*child, i|
-                        try finishChild(child, next(&self.children, i + 1, ctx));
+                        try finishState(child, at(&self.children, i + 1, ctx));
                 }
             };
         }
     });
-
     return op.withMetadata("name", "pipe");
 }
 
-// The remaining children form the context for the current operator.
-fn next(children: anytype, comptime i: usize, parent: anytype) if (i == children.len) @TypeOf(parent) else struct {
-    ops: @TypeOf(children),
-    tail: @TypeOf(parent),
-
-    pub const call = di.call;
-
-    pub fn get(ctx: @This(), T: type) T {
-        return ctx.tail.get(T);
-    }
-
-    pub fn stop(ctx: @This(), io: Io) void {
-        ctx.tail.stop(io);
-    }
-
-    pub fn push(ctx: @This(), item: anytype) !Flow {
-        return ctx.ops[i].push(item, next(ctx.ops, i + 1, ctx.tail));
-    }
-} {
-    if (i == children.len) return parent;
-    return .{ .ops = children, .tail = parent };
+// A position in a pipe. The last position sends to the enclosing pipe.
+fn at(children: anytype, comptime i: usize, parent: anytype) Context(@TypeOf(children), i, @TypeOf(parent)) {
+    return .{ .children = children, .parent = parent };
 }
 
-// Typed compile-time entries. Replacing a key can also change its value type.
+fn Context(Children: type, comptime i: usize, Parent: type) type {
+    return struct {
+        children: Children,
+        parent: Parent,
+
+        pub fn push(ctx: @This(), item: anytype) !Flow {
+            if (i == ctx.children.len) return ctx.parent.push(item);
+            return ctx.children[i].push(item, at(ctx.children, i + 1, ctx.parent));
+        }
+
+        pub const call = di.call;
+
+        pub fn get(ctx: @This(), T: type) T {
+            return ctx.parent.get(T);
+        }
+
+        pub fn stop(ctx: @This(), io: Io) void {
+            ctx.parent.stop(io);
+        }
+    };
+}
+
+// Newest first so replacing a key can also change its value type.
 const Metadata = struct {
-    const Entry = struct { key: []const u8, Value: type };
-    entries: []const Entry = &.{},
+    entries: []const type = &.{},
 
     fn put(comptime self: Metadata, comptime key: []const u8, comptime value: anytype) Metadata {
-        @setEvalBranchQuota(100_000);
-        const item: Entry = .{ .key = key, .Value = struct {
+        const Entry = struct {
+            const name = key;
             const data = value;
-        } };
-        for (self.entries, 0..) |entry, i| {
-            if (std.mem.eql(u8, entry.key, key))
-                return .{ .entries = self.entries[0..i] ++ .{item} ++ self.entries[i + 1 ..] };
-        }
-        return .{ .entries = self.entries ++ .{item} };
+        };
+        return .{ .entries = &[_]type{Entry} ++ self.entries };
     }
 
     fn lookup(comptime self: Metadata, comptime key: []const u8) type {
-        for (self.entries) |entry| if (std.mem.eql(u8, entry.key, key)) return entry.Value;
+        for (self.entries) |Entry| if (std.mem.eql(u8, Entry.name, key)) return Entry;
         return struct {
             const data = null;
         };
@@ -217,8 +213,9 @@ pub const Stop = struct {
 
 /// Workers and merged sources report their results through std.Io.Select.
 /// The first error cancels and joins the group before any pipe state goes away.
-pub fn runTasks(io: Io, stop: Stop, comptime launch: anytype, args: anytype) !void {
-    const E = types.TaskErrors(launch, @TypeOf(args));
+pub fn runTasks(ctx: anytype, comptime launch: anytype, args: anytype) !void {
+    const io = ctx.get(Io);
+    const E = types.TaskErrors(launch, @TypeOf(.{ctx} ++ args));
     const Result = union(enum) { result: E!void };
     const Tasks = struct {
         jobs: Io.Select(Result),
@@ -239,14 +236,14 @@ pub fn runTasks(io: Io, stop: Stop, comptime launch: anytype, args: anytype) !vo
     defer tasks.jobs.cancelDiscard();
     errdefer {
         tasks.aborted.set(io);
-        stop.stop(io);
+        ctx.get(Stop).stop(io);
     }
     // A running child may trigger cancellation while its siblings are
     // still being started. Keep the request pending until the first await.
     {
         const protection = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(protection);
-        try @call(.auto, launch, .{&tasks} ++ args);
+        try @call(.auto, launch, .{ &tasks, ctx } ++ args);
     }
     for (0..tasks.count) |_| try (try tasks.jobs.await()).result;
     try io.checkCancel();
@@ -256,17 +253,15 @@ pub fn runTasks(io: Io, stop: Stop, comptime launch: anytype, args: anytype) !vo
 /// answer. A single child stopping ends only that child's input.
 pub fn Join(comptime n: usize, comptime threaded: bool) type {
     const shared = threaded and n > 1;
+    const Guard = struct {
+        mutex: Io.Mutex = .init,
+        active: std.atomic.Value(usize) = .init(n),
+        ended: [n]std.atomic.Value(bool) = @splat(.init(false)),
+    };
     return struct {
         const Self = @This();
-        io: if (threaded) Io else void,
-        mutex: if (shared) Io.Mutex else void = if (shared) .init else {},
+        guard: if (shared) Guard else void = if (shared) .{} else {},
         closed: if (shared) std.atomic.Value(bool) else bool = if (shared) .init(false) else false,
-        active: if (shared) std.atomic.Value(usize) else void = if (shared) .init(n) else {},
-        ended: if (shared) [n]std.atomic.Value(bool) else void = if (shared) @splat(.init(false)) else {},
-
-        pub fn init(ctx: anytype) Self {
-            return .{ .io = if (threaded) ctx.get(Io) else {} };
-        }
 
         pub fn stopped(self: *Self) bool {
             return if (shared) self.closed.load(.acquire) else self.closed;
@@ -274,45 +269,44 @@ pub fn Join(comptime n: usize, comptime threaded: bool) type {
 
         pub fn to(self: *Self, i: usize, parent: anytype) Output(@TypeOf(parent)) {
             if (n == 1) return parent;
-            return .{ .join = self, .i = i, .tail = parent };
+            return .{ .join = self, .i = i, .parent = parent };
         }
 
-        fn Output(Down: type) type {
-            if (n == 1) return Down;
+        fn Output(Parent: type) type {
+            if (n == 1) return Parent;
             return struct {
                 join: *Self,
                 i: usize,
-                tail: Down,
+                parent: Parent,
 
-                pub fn push(out: @This(), item: anytype) !Flow {
-                    const j = out.join;
-                    if (shared) try j.mutex.lock(j.io);
-                    defer if (shared) j.mutex.unlock(j.io);
+                pub fn push(ctx: @This(), item: anytype) !Flow {
+                    const j = ctx.join;
+                    const io = if (shared) ctx.get(Io) else {};
+                    if (shared) try j.guard.mutex.lock(io);
+                    defer if (shared) j.guard.mutex.unlock(io);
                     if (j.stopped()) return .done;
                     errdefer if (shared) j.closed.store(true, .release);
-                    const flow = try out.tail.push(item);
-                    if (flow == .done) {
-                        if (shared) {
-                            j.closed.store(true, .release);
-                            out.tail.stop(j.io);
-                        } else j.closed = true;
-                    }
-                    return flow;
+                    if (try ctx.parent.push(item) == .more) return .more;
+                    if (shared) {
+                        j.closed.store(true, .release);
+                        ctx.parent.stop(io);
+                    } else j.closed = true;
+                    return .done;
                 }
 
                 pub const call = di.call;
 
-                pub fn get(out: @This(), T: type) T {
-                    return out.tail.get(T);
+                pub fn get(ctx: @This(), T: type) T {
+                    return ctx.parent.get(T);
                 }
 
-                pub fn stop(out: @This(), io: Io) void {
-                    const j = out.join;
+                pub fn stop(ctx: @This(), io: Io) void {
                     if (shared) {
-                        if (j.ended[out.i].swap(true, .acq_rel)) return;
-                        if (j.active.fetchSub(1, .acq_rel) != 1) return;
+                        const guard = &ctx.join.guard;
+                        if (guard.ended[ctx.i].swap(true, .acq_rel)) return;
+                        if (guard.active.fetchSub(1, .acq_rel) != 1) return;
                     }
-                    out.tail.stop(io);
+                    ctx.parent.stop(io);
                 }
             };
         }

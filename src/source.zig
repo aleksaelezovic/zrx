@@ -14,6 +14,7 @@ fn Slice(T: type) type {
         pub const Item = T;
         items: []const T,
 
+        // Inlining the slice loop keeps take(5) as one loop on Zig 0.17.0.
         pub inline fn run(self: *const @This(), ctx: anytype) !void {
             for (self.items) |item| if (try ctx.push(item) == .done) return;
         }
@@ -57,11 +58,11 @@ fn Merge(Sources: type) type {
 
         pub fn run(self: *const @This(), ctx: anytype) !void {
             if (inputs.len == 1) return self.sources[0].run(ctx);
-            var join = core.Join(inputs.len, true).init(ctx);
-            try core.runTasks(join.io, ctx.get(core.Stop), launch, .{ self, &join, ctx });
+            var join: core.Join(inputs.len, true) = .{};
+            try core.runTasks(ctx, launch, .{ self, &join });
         }
 
-        fn launch(tasks: anytype, self: *const @This(), join: anytype, ctx: anytype) !void {
+        fn launch(tasks: anytype, ctx: anytype, self: *const @This(), join: anytype) !void {
             inline for (0..inputs.len) |i|
                 try tasks.spawn(produce, .{ &self.sources[i], join.to(i, ctx) });
         }

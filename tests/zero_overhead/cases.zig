@@ -388,8 +388,8 @@ fn Total(T: type) type {
         pub const Output = T;
         sum: T,
 
-        pub fn init(ctx: anytype) @This() {
-            return .{ .sum = ctx.get(T) };
+        pub fn init(self: *@This(), _: anytype, ctx: anytype) !void {
+            self.* = .{ .sum = ctx.get(T) };
         }
 
         pub fn push(self: *@This(), item: u32, _: anytype) !z.Flow {

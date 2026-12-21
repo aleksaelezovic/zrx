@@ -58,23 +58,24 @@ pub fn output(S: type, In: type) type {
     return if (@TypeOf(S.Output) == type) S.Output else S.Output(In);
 }
 
-const Layout = struct { Tuple: type, Output: type };
+const Layout = struct { Tuple: type, Output: type, threaded: bool };
 
 pub fn chain(In: type, comptime ops: anytype) Layout {
     if (!isTuple(@TypeOf(ops)) or ops.len == 0) @compileError("pipe expects a tuple of at least one pipe, found " ++ @typeName(@TypeOf(ops)));
     var children: [ops.len]type = undefined;
+    var has_tasks = false;
     var T = In;
     for (ops, 0..) |op, i| {
-        if (T == End) {
-            const prev = ops[i - 1];
-            const name = if (@TypeOf(prev) == core.Pipe) prev.metadata.get("name") else null;
+        children[i] = Instance(op, T);
+        has_tasks = has_tasks or threaded(children[i]);
+        T = output(children[i], T);
+        if (T == End and i + 1 < ops.len) {
+            const name = if (@TypeOf(op) == core.Pipe) op.metadata.get("name") else null;
             const label: []const u8 = if (@typeInfo(@TypeOf(name)) == .pointer) name else "this pipe";
             @compileError("nothing can follow " ++ label ++ ": it is a sink");
         }
-        children[i] = Instance(op, T);
-        T = output(children[i], T);
     }
-    return .{ .Tuple = @Tuple(&children), .Output = T };
+    return .{ .Tuple = @Tuple(&children), .Output = T, .threaded = has_tasks };
 }
 
 pub fn mapOutput(comptime f: anytype, In: type) type {
@@ -117,36 +118,32 @@ pub fn Accumulator(comptime name: []const u8, Seed: type, comptime f: anytype) t
 pub fn paths(comptime mode: anytype, In: type, comptime ops: anytype) Layout {
     const route = mode == .route;
     const name = @tagName(mode);
-    if (!isTuple(@TypeOf(ops)) or ops.len == 0) {
-        if (route) @compileError("route expects a tuple of at least one case, found " ++ @typeName(@TypeOf(ops)));
-        @compileError("branch expects a tuple of at least one pipe, found " ++ @typeName(@TypeOf(ops)));
-    }
+    if (!isTuple(@TypeOf(ops)) or ops.len == 0)
+        @compileError(name ++ " expects a tuple of at least one " ++ (if (route) "case" else "pipe") ++ ", found " ++ @typeName(@TypeOf(ops)));
     var children: [ops.len]type = undefined;
+    var has_tasks = false;
     var Out: type = End;
     for (ops, 0..) |op, i| {
-        const C = @TypeOf(op);
+        const is_case = @typeInfo(@TypeOf(op)) == .@"struct" and @hasField(@TypeOf(op), "predicate");
         if (route) {
-            if (!decl(C, "predicate")) @compileError("route expects cases: wrap each pipe in when(predicate, pipe) or otherwise(pipe)");
-            if (C.always and i + 1 < ops.len) @compileError("otherwise takes every item, so no case after it is reached: put it last");
-            if (!C.always) assertPredicate("when", di.Output(C.predicate, &.{In}));
-        } else if (decl(C, "predicate")) @compileError("branch gives every path each item: use route for when and otherwise");
+            if (!is_case) @compileError("route expects cases: wrap each pipe in when(predicate, pipe) or otherwise(pipe)");
+            const fallback = @TypeOf(op.predicate) == @TypeOf(null);
+            if (fallback and i + 1 < ops.len) @compileError("otherwise takes every item, so no case after it is reached: put it last");
+            if (!fallback) assertPredicate("when", di.Output(op.predicate, &.{In}));
+        } else if (is_case) @compileError("branch gives every path each item: use route for when and otherwise");
         children[i] = Instance(if (route) op.pipe else op, In);
+        has_tasks = has_tasks or threaded(children[i]);
         const T = output(children[i], In);
         if (T == End) continue;
         if (Out != End and Out != T)
             @compileError(name ++ " expects its paths to emit one type, found " ++ @typeName(Out) ++ " and " ++ @typeName(T));
         Out = T;
     }
-    return .{ .Tuple = @Tuple(&children), .Output = Out };
+    return .{ .Tuple = @Tuple(&children), .Output = Out, .threaded = has_tasks };
 }
 
-/// Only composite states own tasks. Plain user data is never inspected.
 pub fn threaded(T: type) bool {
-    if (isTuple(T)) {
-        for (fields(T)) |P| if (threaded(P)) return true;
-        return false;
-    }
-    return decl(T, "threaded") and T.threaded;
+    return @hasDecl(T, "threaded") and T.threaded;
 }
 
 /// Zig infers the error set for a whole group by type-checking the same

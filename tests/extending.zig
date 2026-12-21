@@ -280,15 +280,22 @@ test "comptime settings and metadata survive routing, workers and a join" {
     }
 }
 
-test "state is created once per occurrence and worker, even on empty input" {
+test "each occurrence and worker initializes once at its final address, even on empty input" {
     const Probe = struct {
-        pub fn init(ctx: anytype) @This() {
+        address: *@This(),
+
+        pub fn init(self: *@This(), _: anytype, ctx: anytype) !void {
             support.count(ctx.get(*support.Count), 0);
-            return .{};
+            self.* = .{ .address = self };
         }
 
-        pub fn push(_: *@This(), item: u32, ctx: anytype) !z.Flow {
+        pub fn push(self: *@This(), item: u32, ctx: anytype) !z.Flow {
+            try std.testing.expect(self.address == self);
             return ctx.push(item);
+        }
+
+        pub fn finish(self: *@This(), _: anytype) !void {
+            try std.testing.expect(self.address == self);
         }
     };
     const probe: z.Pipe = .custom(Probe);
@@ -299,6 +306,27 @@ test "state is created once per occurrence and worker, even on empty input" {
         try p.run(z.fromSlice(input), .{ std.testing.io, &calls });
         try std.testing.expectEqual(4, calls.get());
     }
+}
+
+test "failed initialization stops setup before the source runs, even with a worker waiting" {
+    const reject: z.Pipe = .custom(struct {
+        pub const Output = z.End;
+
+        pub fn init(_: *@This(), _: anytype, _: anytype) !void {
+            return error.SetupFailed;
+        }
+
+        pub fn push(_: *@This(), _: u32, _: anytype) !z.Flow {
+            unreachable;
+        }
+    });
+    const src = z.fromSlice(&[_]u32{1});
+    var seen: support.Count = .{};
+    const record = z.tap(support.count);
+    try std.testing.expectError(error.SetupFailed, z.pipe(.{ record, reject }).run(src, .{&seen}));
+    const queued = z.pipe(.{ record, z.queue(1, z.map(support.pass)), reject });
+    try std.testing.expectError(error.SetupFailed, queued.run(src, .{ std.testing.io, &seen }));
+    try std.testing.expectEqual(0, seen.get());
 }
 
 test "a step controls emission and stopping independently, including late pushes" {
