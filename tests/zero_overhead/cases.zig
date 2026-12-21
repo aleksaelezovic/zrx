@@ -85,10 +85,12 @@ export fn same_sum_scaled(ptr: [*]const u32, len: usize, by: u32, out: *u64) voi
 
 // --- a seed that is known only when the pipe runs ---------------------------
 
+const seededTotal: z.Pipe = .custom(Total(u64));
+
 pub fn seeded(comptime with_zrx: bool, items: []const u32, seed: u64, out: *u64) void {
     if (with_zrx) {
         const total = z.pipe(.{
-            z.Pipe.custom(Total(u64)),
+            seededTotal,
             z.forEach(store),
         });
         run(total, z.fromSlice(items), .{ seed, Result{ .out = out } });
@@ -322,7 +324,7 @@ export fn same_flatten(ptr: [*]const []const u32, len: usize, out: *u64) void {
 
 // --- a pipe that explicitly raises an error item -----------------------------
 
-const requireValue = z.Pipe.custom(struct {
+const requireValue: z.Pipe = .custom(struct {
     pub const Output = u32;
 
     pub fn push(_: *@This(), item: error{TooLarge}!u32, ctx: anytype) !z.Flow {
@@ -361,9 +363,11 @@ pub fn annotated(comptime with_zrx: bool, items: []const u32, seed: u64, out: *u
         const total = z.pipe(.{
             z.filter(isEven).withMetadata("predicate", "even"),
             z.map(triple).withMetadata("factor", @as(u32, 3)),
-            z.Pipe.custom(Total(u64)).withMetadata("name", "total"),
+            seededTotal.withMetadata("name", "total"),
             z.forEach(store),
-        }).withMetadata("revision", "draft").withMetadata("revision", 2);
+        })
+            .withMetadata("revision", "draft")
+            .withMetadata("revision", 2);
         run(total, z.fromSlice(items), .{ seed, Result{ .out = out } });
     } else {
         var sum = seed;
@@ -405,7 +409,7 @@ fn storeSmall(result: Result, item: u32) void {
 
 pub fn custom(comptime with_zrx: bool, items: []const u32, seed: u32, out: *u64) void {
     if (with_zrx) {
-        const total = z.Pipe.custom(Total(u32));
+        const total: z.Pipe = .custom(Total(u32));
         run(z.pipe(.{ total, z.forEach(storeSmall) }), z.fromSlice(items), .{ seed, Result{ .out = out } });
     } else {
         var sum = seed;

@@ -58,7 +58,7 @@ pub fn pass(item: u32) u32 {
 }
 
 /// These tests deliberately turn an error item into a failed push.
-pub const raise = z.Pipe.custom(struct {
+pub const raise: z.Pipe = .custom(struct {
     pub fn Output(In: type) type {
         return @typeInfo(In).error_union.payload;
     }

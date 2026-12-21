@@ -39,107 +39,127 @@ pub const End = core.End;
 pub const Step = core.Step;
 
 pub fn map(comptime f: anytype) Pipe {
-    return Pipe.step({}, struct {
+    const op: Pipe = .step({}, struct {
         fn step(_: *void, item: anytype, ctx: anytype) Step(types.mapOutput(f, @TypeOf(item))) {
             return .{ .item = ctx.call(f, .{item}) };
         }
-    }.step).withMetadata("name", "map");
+    }.step);
+
+    return op.withMetadata("name", "map");
 }
 
 pub fn filter(comptime predicate: anytype) Pipe {
-    return Pipe.step({}, struct {
+    const op: Pipe = .step({}, struct {
         fn step(_: *void, item: anytype, ctx: anytype) Step(@TypeOf(item)) {
             const pass = ctx.call(predicate, .{item});
             comptime types.assertPredicate("filter", @TypeOf(pass));
             return if (pass) .{ .item = item } else .{};
         }
-    }.step).withMetadata("name", "filter");
+    }.step);
+
+    return op.withMetadata("name", "filter");
 }
 
 pub fn tap(comptime f: anytype) Pipe {
-    return Pipe.step({}, struct {
+    const op: Pipe = .step({}, struct {
         fn step(_: *void, item: anytype, ctx: anytype) Step(@TypeOf(item)) {
             const result = ctx.call(f, .{item});
             comptime types.assertEffect("tap", @TypeOf(result));
             return .{ .item = item };
         }
-    }.step).withMetadata("name", "tap");
+    }.step);
+
+    return op.withMetadata("name", "tap");
 }
 
 pub fn takeWhile(comptime predicate: anytype) Pipe {
-    return Pipe.step({}, struct {
+    const op: Pipe = .step({}, struct {
         fn step(_: *void, item: anytype, ctx: anytype) Step(@TypeOf(item)) {
             const pass = ctx.call(predicate, .{item});
             comptime types.assertPredicate("takeWhile", @TypeOf(pass));
             return if (pass) .{ .item = item } else .{ .flow = .done };
         }
-    }.step).withMetadata("name", "takeWhile");
+    }.step);
+
+    return op.withMetadata("name", "takeWhile");
 }
 
 pub fn forEach(comptime f: anytype) Pipe {
-    return Pipe.step({}, struct {
+    const op: Pipe = .step({}, struct {
         fn step(_: *void, item: anytype, ctx: anytype) Step(void) {
             const result = ctx.call(f, .{item});
             comptime types.assertEffect("forEach", @TypeOf(result));
             return .{};
         }
-    }.step).withMetadata("name", "forEach");
+    }.step);
+
+    return op.withMetadata("name", "forEach");
 }
 
 pub fn drain() Pipe {
-    return Pipe.step({}, struct {
+    const op: Pipe = .step({}, struct {
         fn step(_: *void, _: anytype, _: anytype) Step(void) {
             return .{};
         }
-    }.step).withMetadata("name", "drain");
+    }.step);
+
+    return op.withMetadata("name", "drain");
 }
 
 pub fn take(comptime n: usize) Pipe {
-    return Pipe.step(n, struct {
+    const op: Pipe = .step(n, struct {
         fn step(remaining: *usize, item: anytype, _: anytype) Step(@TypeOf(item)) {
             if (n == 0) return .{ .flow = .done };
             remaining.* -= 1;
             return .{ .item = item, .flow = if (remaining.* == 0) .done else .more };
         }
-    }.step).withMetadata("name", "take");
+    }.step);
+
+    return op.withMetadata("name", "take");
 }
 
 pub fn skip(comptime n: usize) Pipe {
-    return Pipe.step(n, struct {
+    const op: Pipe = .step(n, struct {
         fn step(remaining: *usize, item: anytype, _: anytype) Step(@TypeOf(item)) {
             if (remaining.* == 0) return .{ .item = item };
             remaining.* -= 1;
             return .{};
         }
-    }.step).withMetadata("name", "skip");
+    }.step);
+
+    return op.withMetadata("name", "skip");
 }
 
 pub fn flatten() Pipe {
-    return Pipe.custom(struct {
+    const op: Pipe = .custom(struct {
         pub const Output = types.element;
 
         pub fn push(_: *@This(), items: anytype, ctx: anytype) !Flow {
             for (items) |item| if (try ctx.push(item) == .done) return .done;
             return .more;
         }
-    }).withMetadata("name", "flatten");
+    });
+
+    return op.withMetadata("name", "flatten");
 }
 
 pub fn scan(comptime seed: anytype, comptime f: anytype) Pipe {
     const A = types.Accumulator("scan", @TypeOf(seed), f);
-    return Pipe.step(@as(A, seed), struct {
+    const op: Pipe = .step(@as(A, seed), struct {
         fn step(value: *A, item: anytype, ctx: anytype) Step(A) {
             const next = ctx.call(f, .{ value.*, item });
             comptime types.assertReducer("scan", A, @TypeOf(next));
             value.* = next;
             return .{ .item = next };
         }
-    }.step).withMetadata("name", "scan");
+    }.step);
+
+    return op.withMetadata("name", "scan");
 }
 
 pub fn fold(comptime seed: anytype, comptime f: anytype) Pipe {
     const A = types.Accumulator("fold", @TypeOf(seed), f);
-    return Pipe.custom(struct {
+    const op: Pipe = .custom(struct {
         pub const Output = A;
         value: A = seed,
 
@@ -153,7 +173,9 @@ pub fn fold(comptime seed: anytype, comptime f: anytype) Pipe {
         pub fn finish(self: *@This(), ctx: anytype) !void {
             _ = try ctx.push(self.value);
         }
-    }).withMetadata("name", "fold");
+    });
+
+    return op.withMetadata("name", "fold");
 }
 
 /// A route chooses the first matching case, even if the case has stopped.
@@ -183,7 +205,7 @@ pub fn route(comptime cases: anytype) Pipe {
 
 /// Branch visits every path. Route stops at the first match, even if closed.
 fn fanOut(comptime mode: enum { branch, route }, comptime paths: anytype) Pipe {
-    return Pipe.custom(struct {
+    const op: Pipe = .custom(struct {
         pub fn For(In: type) type {
             const layout = types.paths(mode, In, paths);
             return struct {
@@ -228,7 +250,9 @@ fn fanOut(comptime mode: enum { branch, route }, comptime paths: anytype) Pipe {
                 }
             };
         }
-    }).withMetadata("name", @tagName(mode));
+    });
+
+    return op.withMetadata("name", @tagName(mode));
 }
 
 /// One consumer, up to capacity items waiting.
@@ -243,7 +267,7 @@ pub fn concurrent(comptime count: usize, comptime ops: anytype) Pipe {
 
 fn workers(comptime name: []const u8, comptime capacity: usize, comptime count: usize, comptime ops: anytype) Pipe {
     if (capacity == 0) @compileError(name ++ " expects a count of at least 1");
-    return Pipe.custom(struct {
+    const op: Pipe = .custom(struct {
         pub fn For(In: type) type {
             if (@sizeOf(In) == 0) @compileError(name ++ " buffers its items, and a " ++ @typeName(In) ++ " has no size");
             const Child = types.Instance(ops, In);
@@ -310,5 +334,10 @@ fn workers(comptime name: []const u8, comptime capacity: usize, comptime count: 
                 }
             };
         }
-    }).withMetadata("name", name).withMetadata("capacity", capacity).withMetadata("workers", count);
+    });
+
+    return op
+        .withMetadata("name", name)
+        .withMetadata("capacity", capacity)
+        .withMetadata("workers", count);
 }

@@ -10,7 +10,7 @@ const even = support.even;
 
 /// A step returns the item to emit, or skips it.
 fn every(comptime n: usize) z.Pipe {
-    return z.Pipe.step(@as(usize, 0), struct {
+    return .step(@as(usize, 0), struct {
         fn step(seen: *usize, item: anytype, _: anytype) z.Step(@TypeOf(item)) {
             seen.* += 1;
             return if (seen.* % n == 0) .{ .item = item } else .{};
@@ -20,7 +20,7 @@ fn every(comptime n: usize) z.Pipe {
 
 /// This pipe needs the input type for its held item.
 /// If it ends on an odd item, it pairs that item with itself.
-const pairwise = z.Pipe.custom(Pair);
+const pairwise: z.Pipe = .custom(Pair);
 
 const Pair = struct {
     pub fn For(In: type) type {
@@ -62,7 +62,7 @@ const Counter = struct {
 
 /// Passes every item on and, when its input has ended, pushes one more
 /// and records the answer.
-const late = z.Pipe.custom(Late);
+const late: z.Pipe = .custom(Late);
 
 const Late = struct {
     last: u32 = 3,
@@ -179,7 +179,8 @@ test "a step infers a new output type from an injected handler" {
             return .{ .item = ctx.call(scale, .{item}) };
         }
     };
-    const scaled = z.Pipe.step({}, H.step).withMetadata("name", "scaled");
+    const op: z.Pipe = .step({}, H.step);
+    const scaled = op.withMetadata("name", "scaled");
     const p = z.pipe(.{ scaled, z.queue(1, z.forEach(store)) });
     var log: Log = .{};
     try p.run(z.fromSlice(&[_]u8{ 1, 2 }), .{ std.testing.io, Scale{ .by = 1000 }, &log });
@@ -188,7 +189,9 @@ test "a step infers a new output type from an injected handler" {
 
 test "metadata is typed, persistent, and separate from execution" {
     const original = z.queue(2, .{z.map(support.pass)}).withMetadata("purpose", "log");
-    const changed = original.withMetadata("purpose", .{ .level = 3 }).withMetadata("capacity", 0);
+    const changed = original
+        .withMetadata("purpose", .{ .level = 3 })
+        .withMetadata("capacity", 0);
     try std.testing.expectEqualStrings("queue", original.metadata.get("name"));
     try std.testing.expectEqualStrings("log", original.metadata.get("purpose"));
     try std.testing.expectEqual(2, original.metadata.get("capacity"));
@@ -217,7 +220,7 @@ test "metadata preserves the configured count and seed" {
 
 test "a custom step reads a runtime setting from each run" {
     const items = z.fromSlice(&[_]u32{ 1, 2, 3, 4 });
-    const byN = z.Pipe.step(@as(usize, 0), struct {
+    const byN: z.Pipe = .step(@as(usize, 0), struct {
         fn step(seen: *usize, item: u32, ctx: anytype) z.Step(u32) {
             seen.* += 1;
             return if (seen.* % ctx.get(usize) == 0) .{ .item = item } else .{};
@@ -237,12 +240,14 @@ test "comptime settings and metadata survive routing, workers and a join" {
         const limited = z.route(.{
             z.when(even, z.queue(2, z.take(n).withMetadata("group", .even))),
             z.otherwise(.{ z.take(n), z.concurrent(2, z.map(support.pass)) }),
-        }).withMetadata("name", "limited by parity");
+        })
+            .withMetadata("name", "limited by parity");
         const total = z.pipe(.{
             z.branch(.{ limited, z.take(n) }),
             z.fold(0, add),
             z.forEach(store),
-        }).withMetadata("purpose", "sum");
+        })
+            .withMetadata("purpose", "sum");
         var log: Log = .{};
         try total.run(items, .{ std.testing.io, &log });
         try log.expect(&.{expected});
@@ -260,7 +265,7 @@ test "state is created once per occurrence and worker, even on empty input" {
             return down.push(item);
         }
     };
-    const probe = z.Pipe.custom(Probe);
+    const probe: z.Pipe = .custom(Probe);
     const p = z.pipe(.{ probe, z.branch(.{ z.queue(1, probe), z.concurrent(2, probe) }), z.drain() });
     const items = [_]u32{ 1, 2, 3, 4 };
     for ([_][]const u32{ items[0..0], &items }) |input| {
@@ -282,7 +287,8 @@ test "a step controls emission and stopping independently, including late pushes
             };
         }
     };
-    const select = z.Pipe.step({}, Select.step).withMetadata("name", "select");
+    const op: z.Pipe = .step({}, Select.step);
+    const select = op.withMetadata("name", "select");
     try std.testing.expectEqualStrings("select", select.metadata.get("name"));
     const p = z.pipe(.{ late, select, z.forEach(store) });
     for ([_]u32{ 2, 3 }) |last| {

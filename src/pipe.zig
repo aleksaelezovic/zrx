@@ -24,7 +24,7 @@ pub const Pipe = struct {
     /// Each occurrence starts with its own mutable copy of initial.
     pub fn step(comptime initial: anytype, comptime f: anytype) Pipe {
         const State = @TypeOf(initial);
-        return custom(struct {
+        return .custom(struct {
             state: State = initial,
             stopped: bool = false,
 
@@ -84,7 +84,7 @@ pub fn finishChild(target: anytype, ctx: anytype) !void {
 }
 
 pub fn pipe(comptime ops: anytype) Pipe {
-    return Pipe.custom(struct {
+    const op: Pipe = .custom(struct {
         pub fn For(In: type) type {
             const layout = types.chain(In, ops);
             return struct {
@@ -107,7 +107,9 @@ pub fn pipe(comptime ops: anytype) Pipe {
                 }
             };
         }
-    }).withMetadata("name", "pipe");
+    });
+
+    return op.withMetadata("name", "pipe");
 }
 
 // Each operator sees the rest of its tuple as a single push.
