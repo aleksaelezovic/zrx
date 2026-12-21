@@ -76,3 +76,7 @@ test "custom step with runtime state and a local finish" {
         try expectSame(cases.custom, .{ items, seed });
     };
 }
+
+test "sumRecovered" {
+    for (inputs) |items| try expectSame(cases.sumRecovered, .{items});
+}

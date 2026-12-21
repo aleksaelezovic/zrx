@@ -1,5 +1,6 @@
 //! Shared test helpers.
 const std = @import("std");
+const z = @import("zrx");
 
 /// What a sink was given, in order. A sink after a join is pushed to by
 /// one producer at a time, so this needs no lock.
@@ -55,3 +56,14 @@ pub fn double(item: u32) u32 {
 pub fn pass(item: u32) u32 {
     return item;
 }
+
+/// These tests deliberately turn an error item into a failed push.
+pub const raise = z.Pipe(struct {
+    pub fn Output(In: type) type {
+        return @typeInfo(In).error_union.payload;
+    }
+
+    pub fn push(_: *@This(), item: anytype, ctx: anytype) !z.Flow {
+        return ctx.push(try item);
+    }
+}).init(.{});

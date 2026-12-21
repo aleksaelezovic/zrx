@@ -26,17 +26,13 @@ fn Dependencies(comptime f: anytype, arity: usize) type {
     return @Tuple(&keys);
 }
 
-fn Result(comptime f: anytype, Args: []const type) type {
-    const D = Dependencies(f, Args.len);
-    const R = @TypeOf(@call(.auto, f, @as(@Tuple(types(D) ++ Args), undefined)));
-    return if (@typeInfo(R) == .error_union) R else error{}!R;
-}
-
+/// Preserve the complete result, including any error union.
 pub fn Output(comptime f: anytype, Args: []const type) type {
-    return @typeInfo(Result(f, Args)).error_union.payload;
+    const D = Dependencies(f, Args.len);
+    return @TypeOf(@call(.auto, f, @as(@Tuple(types(D) ++ Args), undefined)));
 }
 
-pub inline fn call(ctx: anytype, comptime f: anytype, args: anytype) Result(f, types(@TypeOf(args))) {
+pub inline fn call(ctx: anytype, comptime f: anytype, args: anytype) Output(f, types(@TypeOf(args))) {
     var leading: Dependencies(f, args.len) = undefined;
     inline for (comptime types(@TypeOf(leading)), 0..) |T, i| leading[i] = ctx.get(T);
     return @call(.auto, f, leading ++ args);

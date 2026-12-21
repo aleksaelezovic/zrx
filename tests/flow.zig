@@ -34,7 +34,7 @@ fn tripAfter(where: After, item: u32) error{TrippedAfter}!u32 {
     return item;
 }
 
-const inner = z.map(trip);
+const inner = z.pipe(.{ z.map(trip), support.raise });
 
 /// Every shape emits each item it is given `copies` times, unchanged.
 const shapes = .{
@@ -185,7 +185,7 @@ test "a failure after it is the run's" {
     inline for (shapes) |shape| for (0..rounds) |_| {
         errdefer std.debug.print("shape: {s}\n", .{shape.name});
         var log: Log = .{};
-        const total = z.pipe(.{ shape.pipe, z.map(tripAfter), z.fold(@as(u32, 0), add), z.forEach(store) });
+        const total = z.pipe(.{ shape.pipe, z.map(tripAfter), support.raise, z.fold(@as(u32, 0), add), z.forEach(store) });
         try std.testing.expectError(error.TrippedAfter, total.run(z.fromSlice(&items), .{ io, &log, Trip{}, After{ .at = 5 } }));
         try log.expect(&.{});
     };
@@ -284,7 +284,7 @@ test "a source that waits is told when workers are done in different ways" {
         var woke: Woke = .{};
         var pace: Pace = .{};
         const p = z.pipe(.{
-            z.concurrent(2, .{ z.map(meet), z.takeWhile(notTwo), z.queue(1, .{z.take(1)}) }),
+            z.concurrent(2, .{ z.map(meet), support.raise, z.takeWhile(notTwo), z.queue(1, .{z.take(1)}) }),
             z.forEach(store),
         });
         try p.run(z.fromProducer(u32, twoThenWait), .{ io, &log, &woke, &pace });
@@ -365,7 +365,7 @@ fn pauseWorker(task_io: Io, started: *Started, _: u32) !void {
 }
 
 fn runBlockedMerge(started: *Started) !void {
-    const p = z.pipe(.{ z.queue(1, z.map(pass)), z.concurrent(2, z.tap(pauseWorker)), z.drain() });
+    const p = z.pipe(.{ z.queue(1, z.map(pass)), z.concurrent(2, .{ z.map(pauseWorker), support.raise }), z.drain() });
     try p.run(z.merge(.{ Endless{}, Endless{} }), .{ io, started });
 }
 
@@ -409,7 +409,7 @@ test "a task that has used up its request to cancel is still not waited for" {
         const p = z.pipe(.{
             z.branch(.{
                 z.queue(4, .{z.map(swallow)}),
-                z.queue(4, .{z.map(failOnceBoth)}),
+                z.queue(4, .{ z.map(failOnceBoth), support.raise }),
             }),
             z.forEach(store),
         });
@@ -453,7 +453,7 @@ test "after a failure the end does not arrive on a path that did not fail" {
     for (0..rounds) |_| {
         var log: Log = .{};
         const p = z.branch(.{
-            z.queue(1, .{ z.map(trip), z.drain() }),
+            z.queue(1, .{ inner, z.drain() }),
             .{ z.fold(@as(u32, 0), add), z.forEach(store) },
         });
         try std.testing.expectError(error.Tripped, p.run(z.fromProducer(u32, oneThenWait), .{ io, &log, Trip{ .at = 1 } }));
@@ -503,7 +503,7 @@ test "a worker that is done leaves the buffer open for the others" {
     for (0..rounds) |_| {
         var log: Log = .{};
         var pace: Pace = .{};
-        const p = z.pipe(.{ z.concurrent(2, .{ z.map(meet), z.take(2) }), z.forEach(storePaced) });
+        const p = z.pipe(.{ z.concurrent(2, .{ z.map(meet), support.raise, z.take(2) }), z.forEach(storePaced) });
         try p.run(z.fromProducer(u32, paced), .{ io, &log, &pace });
         try log.expectUnordered(&.{ 1, 2, 3, 4 });
     }
@@ -525,8 +525,8 @@ test "a handler that consumed cancellation cannot block on a full downstream que
     for (0..rounds) |_| {
         var meeting: Meeting = .{};
         const p = z.branch(.{
-            z.queue(4, .{ z.map(swallowThird), z.queue(1, .{ z.map(block), z.drain() }) }),
-            z.queue(4, .{ z.map(failOnceBoth), z.drain() }),
+            z.queue(4, .{ z.map(swallowThird), z.queue(1, .{ z.map(block), support.raise, z.drain() }) }),
+            z.queue(4, .{ z.map(failOnceBoth), support.raise, z.drain() }),
         });
         try std.testing.expectError(error.Tripped, p.run(z.fromSlice(items[0..3]), .{ io, &meeting }));
         try std.testing.expect(meeting.swallowed.load(.acquire));
@@ -534,7 +534,7 @@ test "a handler that consumed cancellation cannot block on a full downstream que
 }
 
 test "queued and merged tasks preserve precise source and handler errors" {
-    const p = z.pipe(.{ z.queue(1, z.map(trip)), z.concurrent(2, z.map(tripAfter)), z.drain() });
+    const p = z.pipe(.{ z.queue(1, inner), z.concurrent(2, .{ z.map(tripAfter), support.raise }), z.drain() });
     const src = z.merge(.{ z.fromSlice(&items), z.fromProducer(u32, failing) });
     const result: error{ ConcurrencyUnavailable, Canceled, Tripped, TrippedAfter, SourceFailed }!void = p.run(src, .{ io, Trip{}, After{} });
     try std.testing.expectError(error.SourceFailed, result);
@@ -544,7 +544,7 @@ test "failure while flushing a worker prevents the downstream fold from finishin
     const subtotal = z.fold(0, add);
     inline for (.{ z.queue(1, subtotal), z.concurrent(2, subtotal) }) |workers| {
         var log: Log = .{};
-        const p = z.pipe(.{ workers, z.map(trip), z.fold(0, add), z.forEach(store) });
+        const p = z.pipe(.{ workers, inner, z.fold(0, add), z.forEach(store) });
         try std.testing.expectError(error.Tripped, p.run(z.fromSlice(items[0..0]), .{ io, Trip{ .at = 0 }, &log }));
         try log.expect(&.{});
     }

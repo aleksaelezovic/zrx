@@ -17,7 +17,7 @@ const Period = struct {
     n: usize,
     seen: usize = 0,
 
-    pub fn step(self: *Period, item: anytype, _: anytype) !z.Step(@TypeOf(item)) {
+    pub fn step(self: *Period, item: anytype, _: anytype) z.Step(@TypeOf(item)) {
         self.seen += 1;
         return if (self.seen % self.n == 0) .{ .item = item } else .{};
     }
@@ -43,11 +43,11 @@ const Pair = struct {
                     return .more;
                 };
                 s.held = null;
-                return down.push(try down.call(scaledSum, .{ first, item }));
+                return down.push(down.call(scaledSum, .{ first, item }));
             }
 
             pub fn finish(s: *@This(), down: anytype) !void {
-                if (s.held) |last| _ = try down.push(try down.call(scaledSum, .{ last, last }));
+                if (s.held) |last| _ = try down.push(down.call(scaledSum, .{ last, last }));
             }
         };
     }
@@ -81,7 +81,7 @@ const Late = struct {
     }
 
     pub fn finish(self: *Late, down: anytype) !void {
-        try down.call(note, .{try down.push(self.last)});
+        down.call(note, .{try down.push(self.last)});
     }
 };
 
@@ -261,8 +261,8 @@ test "a step controls emission and stopping independently, including late pushes
     const Select = struct {
         pub const metadata = .{ .name = "select" };
 
-        pub fn step(_: *@This(), item: u32, ctx: anytype) !z.Step(u32) {
-            try ctx.call(support.count, .{item});
+        pub fn step(_: *@This(), item: u32, ctx: anytype) z.Step(u32) {
+            ctx.call(support.count, .{item});
             return switch (item) {
                 0 => .{},
                 1 => .{ .item = 10 },

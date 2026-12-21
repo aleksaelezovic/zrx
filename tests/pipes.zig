@@ -122,18 +122,18 @@ test "every run starts fresh, also for a pipe that appears twice" {
     try log.expect(&.{ 1, 1, 7, 7 });
 }
 
-test "a failure is the run's, and nothing is finished after it" {
+test "explicitly raising an error item fails the run before finish" {
     var log: Log = .{};
-    const p = z.pipe(.{ z.map(failOnThree), z.fold(@as(u32, 0), add), z.forEach(store) });
+    const p = z.pipe(.{ z.map(failOnThree), support.raise, z.fold(@as(u32, 0), add), z.forEach(store) });
     try std.testing.expectError(error.Three, p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log}));
     try log.expect(&.{});
 }
 
-test "a run fails with the errors of its handlers and no others" {
+test "only explicit push errors reach the run" {
     var log: Log = .{};
     const plain = z.pipe(.{ z.map(double), z.forEach(store) });
     plain.run(z.fromSlice(&[_]u32{1}), .{&log}) catch |err| switch (err) {};
-    const failing = z.pipe(.{ z.map(failOnThree), z.forEach(store) });
+    const failing = z.pipe(.{ z.map(failOnThree), support.raise, z.forEach(store) });
     failing.run(z.fromSlice(&[_]u32{1}), .{&log}) catch |err| switch (err) {
         error.Three => {},
     };
@@ -315,4 +315,65 @@ test "one generic pipe infers different source and queue types on each run" {
     try p.run(z.fromSlice(&[_][2]u8{ .{ 1, 2 }, .{ 3, 4 } }), .{ std.testing.io, &log });
     try p.run(z.fromSlice(&[_][1]u16{ .{1000}, .{2000} }), .{ &log, std.testing.io });
     try log.expect(&.{ 10, 3000 });
+}
+
+test "an error is an item, distinct from null and from skipping" {
+    const H = struct {
+        const Result = error{Three}!?u32;
+        fn maybe(item: u32) Result {
+            return if (item == 0) null else try failOnThree(item);
+        }
+        fn record(log: *Log, item: Result) void {
+            store(log, (item catch 30) orelse 10);
+        }
+    };
+    var log: Log = .{};
+    const p = z.pipe(.{ z.map(H.maybe), z.skip(1), z.take(4), z.forEach(H.record) });
+    p.run(z.fromSlice(&[_]u32{ 9, 0, 2, 3, 4, 5 }), .{&log}) catch |err| switch (err) {};
+    try log.expect(&.{ 10, 2, 30, 4 });
+}
+
+test "an error union can be the accumulator and a later item can recover it" {
+    const H = struct {
+        const State = error{Three}!u32;
+        fn reduce(acc: State, item: u32) State {
+            return (acc catch 0) + try failOnThree(item);
+        }
+        fn record(log: *Log, item: State) void {
+            store(log, item catch 30);
+        }
+    };
+    var log: Log = .{};
+    const p = z.branch(.{
+        .{ z.scan(0, H.reduce), z.forEach(H.record) },
+        .{ z.fold(0, H.reduce), z.forEach(H.record) },
+    });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log});
+    try log.expect(&.{ 1, 3, 30, 4, 4 });
+}
+
+test "queue, workers and rejoining routes carry the same error union" {
+    const H = struct {
+        fn failed(item: error{Three}!u32) bool {
+            if (item) |_| return false else |_| return true;
+        }
+        fn recover(item: error{Three}!u32) u32 {
+            return item catch 30;
+        }
+        fn success(item: error{Three}!u32) u32 {
+            return item catch unreachable;
+        }
+    };
+    const p = z.pipe(.{
+        z.map(failOnThree),
+        z.queue(2, z.concurrent(2, z.route(.{
+            z.when(H.failed, z.map(H.recover)),
+            z.otherwise(z.map(H.success)),
+        }))),
+        z.forEach(store),
+    });
+    var log: Log = .{};
+    const result: error{ Canceled, ConcurrencyUnavailable }!void = p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{ std.testing.io, &log });
+    try result;
+    try log.expectUnordered(&.{ 1, 2, 30, 4 });
 }

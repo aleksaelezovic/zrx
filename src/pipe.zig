@@ -56,7 +56,7 @@ pub fn WithMetadata(State: type, comptime meta: Metadata, comptime remember_stop
             if (!@hasDecl(State, "step")) return self.state.push(item, ctx);
             if (remember_stop and self.stopped) return .done;
             const Out = comptime types.output(Self, @TypeOf(item));
-            const result: Step(if (Out == End) void else Out) = try self.state.step(item, ctx);
+            const result: Step(if (Out == End) void else Out) = self.state.step(item, ctx);
             if (remember_stop) self.stopped = result.flow == .done;
             if (Out != End) {
                 if (result.item) |value| if (try ctx.push(value) == .done) return .done;

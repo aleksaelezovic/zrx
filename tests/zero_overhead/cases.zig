@@ -320,12 +320,21 @@ export fn same_flatten(ptr: [*]const []const u32, len: usize, out: *u64) void {
     flattened(exported_with_zrx, ptr[0..len], out);
 }
 
-// --- a handler that fails ---------------------------------------------------
+// --- a pipe that explicitly raises an error item -----------------------------
+
+const requireValue = z.Pipe(struct {
+    pub const Output = u32;
+
+    pub fn push(_: *@This(), item: error{TooLarge}!u32, ctx: anytype) !z.Flow {
+        return ctx.push(try item);
+    }
+}).init(.{});
 
 pub fn sumChecked(comptime with_zrx: bool, items: []const u32, out: *u64) error{TooLarge}!void {
     if (with_zrx) {
         const total = z.pipe(.{
             z.map(checked),
+            requireValue,
             z.fold(@as(u64, 0), add),
             z.forEach(store),
         });
@@ -372,7 +381,7 @@ export fn same_annotated(ptr: [*]const u32, len: usize, seed: u64, out: *u64) vo
 // A custom step owns its state and flushes once. Its parent finishes the sink.
 const Total = struct {
     sum: u32,
-    pub fn step(self: *Total, item: u32, _: anytype) !z.Step(u32) {
+    pub fn step(self: *Total, item: u32, _: anytype) z.Step(u32) {
         self.sum +%= item;
         return .{};
     }
@@ -397,4 +406,24 @@ pub fn custom(comptime with_zrx: bool, items: []const u32, seed: u32, out: *u64)
 
 export fn same_custom(ptr: [*]const u32, len: usize, seed: u32, out: *u64) void {
     custom(exported_with_zrx, ptr[0..len], seed, out);
+}
+
+// Recover in the stream and keep processing after a bad item.
+fn recover(item: error{TooLarge}!u32) u32 {
+    return item catch 0;
+}
+
+pub fn sumRecovered(comptime with_zrx: bool, items: []const u32, out: *u64) void {
+    if (with_zrx) {
+        const total = z.pipe(.{ z.map(checked), z.map(recover), z.fold(@as(u64, 0), add), z.forEach(store) });
+        run(total, z.fromSlice(items), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        for (items) |value| sum +%= if (value <= 1000) value else 0;
+        out.* = sum;
+    }
+}
+
+export fn same_recovered(ptr: [*]const u32, len: usize, out: *u64) void {
+    sumRecovered(exported_with_zrx, ptr[0..len], out);
 }

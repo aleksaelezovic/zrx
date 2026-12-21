@@ -6,7 +6,12 @@
 //! Each occurrence gets fresh state. Use `p.metadata.get("purpose")` at compile
 //! time. A missing key yields null.
 //!
-//! .step(initial) turns step(self, item, ctx) !Step(T) into a pipe.
+//! map emits the exact handler result, including E!T. A downstream handler
+//! receives that union and decides how to handle it. Predicates return bool,
+//! effects return void, and reducers return their state type. Errors returned
+//! by a source, push or finish fail the run.
+//!
+//! .step(initial) turns step(self, item, ctx) Step(T) into a pipe.
 //! .init(initial) accepts a custom push(self, item, ctx) !Flow instead.
 //! Both can finish(ctx). Use ctx.get(T) or ctx.call(handler, .{item}) for DI.
 //! Output defaults to the input type. Declare Output as a type, a function
@@ -46,8 +51,8 @@ fn Map(comptime f: anytype) type {
             return Out;
         }
 
-        pub fn step(_: *@This(), item: anytype, ctx: anytype) !Step(Output(@TypeOf(item))) {
-            return .{ .item = try ctx.call(f, .{item}) };
+        pub fn step(_: *@This(), item: anytype, ctx: anytype) Step(Output(@TypeOf(item))) {
+            return .{ .item = ctx.call(f, .{item}) };
         }
     };
 }
@@ -60,8 +65,8 @@ fn Filter(comptime predicate: anytype) type {
     return struct {
         pub const metadata = .{ .name = "filter" };
 
-        pub fn step(_: *@This(), item: anytype, ctx: anytype) !Step(@TypeOf(item)) {
-            const pass = try ctx.call(predicate, .{item});
+        pub fn step(_: *@This(), item: anytype, ctx: anytype) Step(@TypeOf(item)) {
+            const pass = ctx.call(predicate, .{item});
             comptime types.assertPredicate("filter", @TypeOf(pass));
             return if (pass) .{ .item = item } else .{};
         }
@@ -76,8 +81,8 @@ fn Tap(comptime f: anytype) type {
     return struct {
         pub const metadata = .{ .name = "tap" };
 
-        pub fn step(_: *@This(), item: anytype, ctx: anytype) !Step(@TypeOf(item)) {
-            const result = try ctx.call(f, .{item});
+        pub fn step(_: *@This(), item: anytype, ctx: anytype) Step(@TypeOf(item)) {
+            const result = ctx.call(f, .{item});
             comptime types.assertEffect("tap", @TypeOf(result));
             return .{ .item = item };
         }
@@ -92,8 +97,8 @@ fn TakeWhile(comptime predicate: anytype) type {
     return struct {
         pub const metadata = .{ .name = "takeWhile" };
 
-        pub fn step(_: *@This(), item: anytype, ctx: anytype) !Step(@TypeOf(item)) {
-            const pass = try ctx.call(predicate, .{item});
+        pub fn step(_: *@This(), item: anytype, ctx: anytype) Step(@TypeOf(item)) {
+            const pass = ctx.call(predicate, .{item});
             comptime types.assertPredicate("takeWhile", @TypeOf(pass));
             return if (pass) .{ .item = item } else .{ .flow = .done };
         }
@@ -109,8 +114,8 @@ fn ForEach(comptime f: anytype) type {
         pub const metadata = .{ .name = "forEach" };
         pub const Output = End;
 
-        pub fn step(_: *@This(), item: anytype, ctx: anytype) !Step(void) {
-            const result = try ctx.call(f, .{item});
+        pub fn step(_: *@This(), item: anytype, ctx: anytype) Step(void) {
+            const result = ctx.call(f, .{item});
             comptime types.assertEffect("forEach", @TypeOf(result));
             return .{};
         }
@@ -125,7 +130,7 @@ const Drain = struct {
     pub const metadata = .{ .name = "drain" };
     pub const Output = End;
 
-    pub fn step(_: *Drain, _: anytype, _: anytype) !Step(void) {
+    pub fn step(_: *Drain, _: anytype, _: anytype) Step(void) {
         return .{};
     }
 };
@@ -138,7 +143,7 @@ const Take = struct {
     pub const metadata = .{ .name = "take" };
     remaining: usize,
 
-    pub fn step(self: *Take, item: anytype, _: anytype) !Step(@TypeOf(item)) {
+    pub fn step(self: *Take, item: anytype, _: anytype) Step(@TypeOf(item)) {
         if (self.remaining == 0) return .{ .flow = .done };
         self.remaining -= 1;
         return .{ .item = item, .flow = if (self.remaining == 0) .done else .more };
@@ -153,7 +158,7 @@ const Skip = struct {
     pub const metadata = .{ .name = "skip" };
     remaining: usize,
 
-    pub fn step(self: *Skip, item: anytype, _: anytype) !Step(@TypeOf(item)) {
+    pub fn step(self: *Skip, item: anytype, _: anytype) Step(@TypeOf(item)) {
         if (self.remaining == 0) return .{ .item = item };
         self.remaining -= 1;
         return .{};
@@ -185,8 +190,8 @@ fn Scan(Seed: type, comptime f: anytype) type {
         pub const Output = A;
         value: A,
 
-        pub fn step(self: *@This(), item: anytype, ctx: anytype) !Step(A) {
-            const next = try ctx.call(f, .{ self.value, item });
+        pub fn step(self: *@This(), item: anytype, ctx: anytype) Step(A) {
+            const next = ctx.call(f, .{ self.value, item });
             comptime types.assertReducer("scan", A, @TypeOf(next));
             self.value = next;
             return .{ .item = next };
@@ -206,7 +211,7 @@ fn Fold(Seed: type, comptime f: anytype) type {
         value: A,
 
         pub fn push(self: *@This(), item: anytype, ctx: anytype) !Flow {
-            const next = try ctx.call(f, .{ self.value, item });
+            const next = ctx.call(f, .{ self.value, item });
             comptime types.assertReducer("fold", A, @TypeOf(next));
             self.value = next;
             return .more;
@@ -298,7 +303,7 @@ fn Route(Cases: type) type {
                 pub fn push(self: *@This(), item: In, down: anytype) !Flow {
                     if (self.paths.done()) return .done;
                     inline for (comptime types.fields(Cases), 0..) |C, i| {
-                        if (C.always or try down.call(C.predicate, .{item}))
+                        if (C.always or down.call(C.predicate, .{item}))
                             return self.paths.push(i, item, down);
                     }
                     return .more;
