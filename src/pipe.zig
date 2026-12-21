@@ -2,6 +2,7 @@
 const std = @import("std");
 const Io = std.Io;
 const di = @import("di.zig");
+const sources = @import("source.zig");
 const types = @import("utils.zig");
 
 pub const Flow = enum { more, done };
@@ -20,30 +21,14 @@ pub const Pipe = struct {
     implementation: type,
     metadata: Metadata = .{},
 
-    /// Each occurrence starts with its own mutable copy of initial.
     pub fn step(comptime initial: anytype, comptime f: anytype) Pipe {
-        const State = @TypeOf(initial);
         return .custom(struct {
-            state: State = initial,
-            stopped: bool = false,
-
-            pub fn Output(In: type) type {
-                return types.stepOutput(f, State, In);
-            }
-
-            pub fn push(self: *@This(), item: anytype, ctx: anytype) !Flow {
-                if (self.stopped) return .done;
-                const result = f(&self.state, item, ctx);
-                self.stopped = result.flow == .done;
-                if (result.item) |value| {
-                    if (@TypeOf(value) != void and try ctx.push(value) == .done) return .done;
-                }
-                return result.flow;
-            }
+            pub const state = initial;
+            pub const apply = f;
         });
     }
 
-    /// A custom state supplies push and optionally init and finish.
+    /// A custom pipe declares push, and optionally state, Output and finish.
     pub fn custom(Implementation: type) Pipe {
         @setEvalBranchQuota(100_000);
         return .{ .implementation = Implementation };
@@ -53,32 +38,39 @@ pub const Pipe = struct {
         return .{ .implementation = self.implementation, .metadata = self.metadata.put(key, value) };
     }
 
-    pub fn run(comptime self: Pipe, src: anytype, deps: anytype) !void {
+    pub fn run(comptime self: Pipe, source: anytype, deps: anytype) !void {
         @setEvalBranchQuota(100_000);
-        const Target = types.Target(self, @TypeOf(src), @TypeOf(deps));
+        const Source = di.Value(@TypeOf(source));
+        const Target = types.Target(self, Source, @TypeOf(deps));
         var event: Io.Event = .unset;
-        const env = deps ++ .{Stop{ .event = &event }};
-        comptime di.assertDependencies(@TypeOf(env));
-
-        const Runner = Run(@TypeOf(src), Target, @TypeOf(env));
-        var ctx = Runner{ .deps = env };
-        if (comptime types.threaded(Target)) return runTasks(&ctx, Runner.launch, .{&src});
-
+        const bindings = deps ++ .{Stop{ .event = &event }};
+        const Plan = di.Plan(@TypeOf(bindings));
+        const Runner = Run(Source, Target, Plan.Tuple);
+        var ctx: Runner = undefined;
         const end: *const Runner = &ctx;
-        try initState(&ctx.state, {}, end);
+
+        var plan: Plan = .{};
+        defer plan.unwind(bindings, &ctx);
+        try plan.resolve(bindings, &ctx);
+
+        var src: Source = undefined;
+        try sources.acquire(source, &src, end);
+        defer sources.release(source, &src, end);
+        try ctx.pipe.acquire(end);
+        defer ctx.pipe.release(end);
+
+        if (comptime Target.threaded) return runTasks(&ctx, Runner.launch, .{&src});
         try src.run(&ctx);
-        try finishState(&ctx.state, end);
+        try ctx.pipe.finish(end);
     }
 };
 
-/// The source pushes through the mutable context. A read-only pointer to
-/// the same run gives sinks DI and stop control without a path back upstream.
+/// Sources push into the root pipe. The final sink only gets read access.
 fn Run(Source: type, Target: type, Env: type) type {
     return struct {
         const Self = @This();
-        const check_stop = types.threaded(Target) or types.threaded(Source);
-
-        state: Target = undefined,
+        const check_stop = Target.threaded or types.threaded(Source);
+        pipe: Target,
         deps: Env,
 
         pub const get = di.get;
@@ -86,56 +78,109 @@ fn Run(Source: type, Target: type, Env: type) type {
 
         pub fn push(ctx: *Self, item: Source.Item) !Flow {
             if (check_stop and ctx.get(Stop).requested()) return .done;
-            return ctx.state.push(item, @as(*const Self, ctx));
+            return ctx.pipe.push(item, @as(*const Self, ctx));
         }
 
-        pub fn stop(ctx: *const Self, io: Io) void {
+        fn stop(ctx: *const Self, io: Io) void {
             ctx.get(Stop).stop(io);
         }
 
-        fn launch(tasks: anytype, ctx: *Self, src: *const Source) !void {
-            try initState(&ctx.state, tasks, @as(*const Self, ctx));
+        fn launch(tasks: anytype, ctx: *Self, src: *Source) !void {
+            try ctx.pipe.launch(tasks, @as(*const Self, ctx));
             try tasks.spawn(produce, .{ ctx, src, &tasks.aborted });
         }
 
-        fn produce(ctx: *Self, src: *const Source, aborted: *Io.Event) !void {
+        fn produce(ctx: *Self, src: *Source, aborted: *Io.Event) !void {
             try src.run(ctx);
-            if (!aborted.isSet()) try finishState(&ctx.state, @as(*const Self, ctx));
+            if (!aborted.isSet()) try ctx.pipe.finish(@as(*const Self, ctx));
         }
     };
 }
 
-/// Initialize each state once in the storage it keeps for the run.
-pub fn initState(target: anytype, tasks: anytype, ctx: anytype) !void {
-    if (@hasDecl(@TypeOf(target.*), "init")) return target.init(tasks, ctx);
-    target.* = .{};
+/// One occurrence of a declaration. Only its data lives at runtime.
+pub fn Instance(Impl: type, In: type) type {
+    const is_step = @hasDecl(Impl, "apply");
+    const initial = if (@hasDecl(Impl, "state")) Impl.state else {};
+    const State = di.Value(@TypeOf(initial));
+    return struct {
+        const Self = @This();
+        pub const Output = if (is_step) types.stepOutput(Impl.apply, State, In) else types.output(Impl, In);
+        pub const threaded = types.threaded(Impl);
+
+        state: State,
+        stopped: if (is_step) bool else void,
+
+        pub fn acquire(self: *Self, ctx: anytype) !void {
+            if (is_step) self.stopped = false;
+            try di.acquire(initial, &self.state, ctx);
+        }
+
+        pub fn release(self: *Self, ctx: anytype) void {
+            di.release(initial, &self.state, ctx);
+        }
+
+        pub fn launch(self: *Self, tasks: anytype, ctx: anytype) !void {
+            if (threaded) try Impl.launch(&self.state, tasks, ctx);
+        }
+
+        pub fn push(self: *Self, item: In, ctx: anytype) !Flow {
+            if (!is_step) return Impl.push(&self.state, item, ctx);
+            if (self.stopped) return .done;
+            const result = Impl.apply(&self.state, item, ctx);
+            self.stopped = result.flow == .done;
+            if (result.item) |value| {
+                if (@TypeOf(value) != void and try ctx.push(value) == .done) return .done;
+            }
+            return result.flow;
+        }
+
+        pub fn finish(self: *Self, ctx: anytype) !void {
+            if (@hasDecl(Impl, "finish")) try Impl.finish(&self.state, ctx);
+        }
+    };
 }
 
-pub fn finishState(target: anytype, ctx: anytype) !void {
-    if (@hasDecl(@TypeOf(target.*), "finish")) try target.finish(ctx);
+pub fn acquireChildren(ctx: anytype, children: anytype) !void {
+    var ready: usize = 0;
+    errdefer inline for (0..children.len) |n| {
+        const i = children.len - 1 - n;
+        if (i < ready) children[i].release(ctx);
+    };
+    inline for (children) |*child| {
+        try child.acquire(ctx);
+        ready += 1;
+    }
+}
+
+pub fn releaseChildren(ctx: anytype, children: anytype) void {
+    inline for (0..children.len) |n| children[children.len - 1 - n].release(ctx);
 }
 
 pub fn pipe(comptime ops: anytype) Pipe {
     const op: Pipe = .custom(struct {
         pub fn For(In: type) type {
             const layout = types.chain(In, ops);
+            const Children = layout.Tuple;
             return struct {
+                pub const state = di.Resource(Children){ .callbacks = @This() };
                 pub const Output = layout.Output;
                 pub const threaded = layout.threaded;
-                children: layout.Tuple,
 
-                pub fn init(self: *@This(), tasks: anytype, ctx: anytype) !void {
-                    inline for (&self.children, 0..) |*child, i|
-                        try initState(child, tasks, at(&self.children, i + 1, ctx));
+                pub const acquire = acquireChildren;
+                pub const release = releaseChildren;
+
+                pub fn launch(children: *Children, tasks: anytype, ctx: anytype) !void {
+                    inline for (children, 0..) |*child, i|
+                        try child.launch(tasks, at(children, i + 1, ctx));
                 }
 
-                pub fn push(self: *@This(), item: In, ctx: anytype) !Flow {
-                    return at(&self.children, 0, ctx).push(item);
+                pub fn push(children: *Children, item: In, ctx: anytype) !Flow {
+                    return at(children, 0, ctx).push(item);
                 }
 
-                pub fn finish(self: *@This(), ctx: anytype) !void {
-                    inline for (&self.children, 0..) |*child, i|
-                        try finishState(child, at(&self.children, i + 1, ctx));
+                pub fn finish(children: *Children, ctx: anytype) !void {
+                    inline for (children, 0..) |*child, i|
+                        try child.finish(at(children, i + 1, ctx));
                 }
             };
         }
@@ -164,7 +209,7 @@ fn Context(Children: type, comptime i: usize, Parent: type) type {
             return ctx.parent.get(T);
         }
 
-        pub fn stop(ctx: @This(), io: Io) void {
+        fn stop(ctx: @This(), io: Io) void {
             ctx.parent.stop(io);
         }
     };
@@ -193,6 +238,10 @@ const Metadata = struct {
         return self.lookup(key).data;
     }
 };
+
+pub fn stopInput(ctx: anytype, io: Io) void {
+    ctx.stop(io);
+}
 
 /// A producer may wait on this signal between pushes.
 pub const Stop = struct {
@@ -300,7 +349,7 @@ pub fn Join(comptime n: usize, comptime threaded: bool) type {
                     return ctx.parent.get(T);
                 }
 
-                pub fn stop(ctx: @This(), io: Io) void {
+                fn stop(ctx: @This(), io: Io) void {
                     if (shared) {
                         const guard = &ctx.join.guard;
                         if (guard.ended[ctx.i].swap(true, .acq_rel)) return;

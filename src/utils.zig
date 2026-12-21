@@ -21,7 +21,7 @@ pub fn Target(comptime P: core.Pipe, S: type, Env: type) type {
         @compileError("run expects a source first, such as fromSlice(items), found " ++ @typeName(S));
     if (!isTuple(Env)) @compileError("run expects a tuple of dependencies, found " ++ @typeName(Env));
     const T = Instance(P, S.Item);
-    const Out = output(T, S.Item);
+    const Out = T.Output;
     if (Out != End)
         @compileError("run needs a pipe that ends in a sink, and this one emits " ++ @typeName(Out) ++ ": end it with forEach(handler) or drain()");
     return T;
@@ -47,10 +47,8 @@ pub fn Instance(comptime op: anytype, In: type) type {
     const p = if (isTuple(@TypeOf(op))) core.pipe(op) else op;
     if (@TypeOf(p) != core.Pipe)
         @compileError("expected a pipe or a tuple of pipes, found " ++ @typeName(@TypeOf(op)));
-    const S = p.implementation;
-    const State = if (decl(S, "For")) S.For(In) else S;
-    if (!decl(State, "push")) @compileError("a custom pipe needs push(self, item, ctx)");
-    return State;
+    const impl = p.implementation;
+    return core.Instance(if (decl(impl, "For")) impl.For(In) else impl, In);
 }
 
 pub fn output(S: type, In: type) type {
@@ -68,7 +66,7 @@ pub fn chain(In: type, comptime ops: anytype) Layout {
     for (ops, 0..) |op, i| {
         children[i] = Instance(op, T);
         has_tasks = has_tasks or threaded(children[i]);
-        T = output(children[i], T);
+        T = children[i].Output;
         if (T == End and i + 1 < ops.len) {
             const name = if (@TypeOf(op) == core.Pipe) op.metadata.get("name") else null;
             const label: []const u8 = if (@typeInfo(@TypeOf(name)) == .pointer) name else "this pipe";
@@ -133,7 +131,7 @@ pub fn paths(comptime mode: anytype, In: type, comptime ops: anytype) Layout {
         } else if (is_case) @compileError("branch gives every path each item: use route for when and otherwise");
         children[i] = Instance(if (route) op.pipe else op, In);
         has_tasks = has_tasks or threaded(children[i]);
-        const T = output(children[i], In);
+        const T = children[i].Output;
         if (T == End) continue;
         if (Out != End and Out != T)
             @compileError(name ++ " expects its paths to emit one type, found " ++ @typeName(Out) ++ " and " ++ @typeName(T));
