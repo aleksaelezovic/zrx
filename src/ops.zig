@@ -13,15 +13,9 @@
 //!
 //! Pipe.step(initial, f) calls f(&state, item, ctx) for each input.
 //! A step returns Step(T) to emit T or Step(void) to end the pipe.
-//! Pipe.custom(Implementation) calls push(&state, item, ctx) and optionally
-//! finish(&state, ctx). Declare state for an initial value (default void)
-//! and Output if the pipe changes types or ends the stream (End).
-//! resource(T, acquire, release) provides T as a dependency, source or state.
-//! Acquire returns T or initializes *T in place. Release takes *T and returns
-//! void, or may be null. Both receive injected dependencies first.
-//! A run acquires dependencies, source and state in that order. It releases
-//! them in reverse after all tasks exit, including on failure or cancellation.
-//! finish is for final emissions on normal completion (including early stop).
+//! Pipe.custom(State) uses push(self, item, ctx) !Flow and optional finish.
+//! Declare Output if push changes the item type. State.For(In) can specialize
+//! storage. Optional init(self, tasks, ctx) sets it up in its final location.
 //! Definitions are comptime values. Use ctx.get(T) or ctx.call(f, .{item})
 //! for run-specific values. Each occurrence and worker gets fresh state.
 //!
@@ -31,12 +25,9 @@
 const std = @import("std");
 const Io = std.Io;
 const core = @import("pipe.zig");
-const di = @import("di.zig");
 const types = @import("utils.zig");
 const sources = @import("source.zig");
 
-pub const Resource = di.Resource;
-pub const resource = di.resource;
 pub const Pipe = core.Pipe;
 pub const pipe = core.pipe;
 pub const fromSlice = sources.fromSlice;
@@ -135,7 +126,7 @@ pub fn flatten() Pipe {
     const op: Pipe = .custom(struct {
         pub const Output = types.element;
 
-        pub fn push(_: *void, items: anytype, ctx: anytype) !Flow {
+        pub fn push(_: *@This(), items: anytype, ctx: anytype) !Flow {
             for (items) |item| if (try ctx.push(item) == .done) return .done;
             return .more;
         }
@@ -144,8 +135,8 @@ pub fn flatten() Pipe {
 }
 
 pub fn scan(comptime seed: anytype, comptime f: anytype) Pipe {
-    const A = types.Accumulator("scan", di.Value(@TypeOf(seed)), f);
-    const op: Pipe = .step(if (di.isResource(@TypeOf(seed))) seed else @as(A, seed), struct {
+    const A = types.Accumulator("scan", @TypeOf(seed), f);
+    const op: Pipe = .step(@as(A, seed), struct {
         fn step(value: *A, item: anytype, ctx: anytype) Step(A) {
             const next = ctx.call(f, .{ value.*, item });
             comptime types.assertReducer("scan", A, @TypeOf(next));
@@ -157,20 +148,20 @@ pub fn scan(comptime seed: anytype, comptime f: anytype) Pipe {
 }
 
 pub fn fold(comptime seed: anytype, comptime f: anytype) Pipe {
-    const A = types.Accumulator("fold", di.Value(@TypeOf(seed)), f);
+    const A = types.Accumulator("fold", @TypeOf(seed), f);
     const op: Pipe = .custom(struct {
-        pub const state = if (di.isResource(@TypeOf(seed))) seed else @as(A, seed);
         pub const Output = A;
+        value: A = seed,
 
-        pub fn push(value: *A, item: anytype, ctx: anytype) !Flow {
-            const next = ctx.call(f, .{ value.*, item });
+        pub fn push(self: *@This(), item: anytype, ctx: anytype) !Flow {
+            const next = ctx.call(f, .{ self.value, item });
             comptime types.assertReducer("fold", A, @TypeOf(next));
-            value.* = next;
+            self.value = next;
             return .more;
         }
 
-        pub fn finish(value: *A, ctx: anytype) !void {
-            _ = try ctx.push(value.*);
+        pub fn finish(self: *@This(), ctx: anytype) !void {
+            _ = try ctx.push(self.value);
         }
     });
     return op.withMetadata("name", "fold");
@@ -198,45 +189,34 @@ fn fanOut(comptime mode: enum { branch, route }, comptime paths: anytype) Pipe {
     const op: Pipe = .custom(struct {
         pub fn For(In: type) type {
             const layout = types.paths(mode, In, paths);
-            const State = struct {
-                pipes: layout.Tuple = undefined,
-                open: std.StaticBitSet(paths.len) = .full,
-                join: core.Join(paths.len, layout.threaded) = .{},
-
-                pub fn acquire(ctx: anytype, self: *@This()) !void {
-                    self.* = .{};
-                    try core.acquireChildren(ctx, &self.pipes);
-                }
-
-                pub fn release(ctx: anytype, self: *@This()) void {
-                    core.releaseChildren(ctx, &self.pipes);
-                }
-            };
             return struct {
-                pub const state = Resource(State){ .callbacks = State };
                 pub const Output = layout.Output;
                 pub const threaded = layout.threaded;
+                pipes: layout.Tuple = undefined,
+                open: std.StaticBitSet(paths.len) = .full,
+                join: core.Join(paths.len, threaded) = .{},
 
-                pub fn launch(self: *State, tasks: anytype, ctx: anytype) !void {
+                pub fn init(self: *@This(), tasks: anytype, ctx: anytype) !void {
+                    self.* = .{};
                     inline for (&self.pipes, 0..) |*child, i|
-                        try child.launch(tasks, self.join.to(i, ctx));
+                        try core.initState(child, tasks, self.join.to(i, ctx));
                 }
 
-                fn done(self: *State) bool {
+                fn done(self: *@This()) bool {
                     return self.open.eql(.empty) or self.join.stopped();
                 }
 
-                pub fn push(self: *State, item: In, ctx: anytype) !Flow {
-                    if (done(self)) return .done;
+                pub fn push(self: *@This(), item: In, ctx: anytype) !Flow {
+                    if (self.done()) return .done;
                     inline for (paths, 0..) |path, i| {
                         const always = mode == .branch or @TypeOf(path.predicate) == @TypeOf(null);
                         if (always or ctx.call(path.predicate, .{item})) {
                             const out = self.join.to(i, ctx);
                             if (self.open.isSet(i) and try self.pipes[i].push(item, out) == .done) {
                                 self.open.unset(i);
-                                if (threaded) core.stopInput(out, ctx.get(Io));
-                                try self.pipes[i].finish(out);
-                                if (done(self)) return .done;
+                                if (threaded) out.stop(ctx.get(Io));
+                                try core.finishState(&self.pipes[i], out);
+                                if (self.done()) return .done;
                             }
                             if (mode == .route) return .more;
                         }
@@ -244,9 +224,9 @@ fn fanOut(comptime mode: enum { branch, route }, comptime paths: anytype) Pipe {
                     return .more;
                 }
 
-                pub fn finish(self: *State, ctx: anytype) !void {
+                pub fn finish(self: *@This(), ctx: anytype) !void {
                     inline for (&self.pipes, 0..) |*path, i| {
-                        if (self.open.isSet(i)) try path.finish(self.join.to(i, ctx));
+                        if (self.open.isSet(i)) try core.finishState(path, self.join.to(i, ctx));
                     }
                 }
             };
@@ -271,53 +251,29 @@ fn workers(comptime name: []const u8, comptime capacity: usize, comptime count: 
         pub fn For(In: type) type {
             if (@sizeOf(In) == 0) @compileError(name ++ " buffers its items, and a " ++ @typeName(In) ++ " has no size");
             const Child = types.Instance(ops, In);
-            const State = struct {
+            return struct {
+                pub const Output = types.output(Child, In);
+                pub const threaded = true;
                 slots: [capacity]In = undefined,
                 input: Io.Queue(In) = undefined,
                 children: [count]Child = undefined,
                 join: core.Join(count, true) = .{},
                 remaining: std.atomic.Value(usize) = .init(count),
                 drained: Io.Event = .unset,
-                aborted: *Io.Event = undefined,
+                aborted: *Io.Event,
 
-                pub fn acquire(ctx: anytype, s: *@This()) !void {
-                    s.* = .{};
+                pub fn init(s: *@This(), tasks: anytype, ctx: anytype) !void {
+                    // The queue borrows its slots and workers keep pointers into this state.
+                    s.* = .{ .aborted = &tasks.aborted };
                     s.input = .init(&s.slots);
-                    var ready: usize = 0;
-                    errdefer releaseWorkers(ctx, s.children[0..ready]);
-                    for (&s.children) |*child| {
-                        try child.acquire(ctx);
-                        ready += 1;
-                    }
-                }
-
-                pub fn release(ctx: anytype, s: *@This()) void {
-                    releaseWorkers(ctx, &s.children);
-                }
-
-                fn releaseWorkers(ctx: anytype, children: []Child) void {
-                    var i = children.len;
-                    while (i > 0) {
-                        i -= 1;
-                        children[i].release(ctx);
-                    }
-                }
-            };
-            return struct {
-                pub const state = Resource(State){ .callbacks = State };
-                pub const Output = Child.Output;
-                pub const threaded = true;
-
-                pub fn launch(s: *State, tasks: anytype, ctx: anytype) !void {
-                    s.aborted = &tasks.aborted;
                     for (&s.children, 0..) |*child, i| {
                         const out = s.join.to(i, ctx);
-                        try child.launch(tasks, out);
+                        try core.initState(child, tasks, out);
                         try tasks.spawn(work, .{ s, child, out });
                     }
                 }
 
-                pub fn push(s: *State, item: In, ctx: anytype) !Flow {
+                pub fn push(s: *@This(), item: In, ctx: anytype) !Flow {
                     // A handler may have consumed cancellation before this push.
                     if (s.aborted.isSet()) return error.Canceled;
                     s.input.putOne(ctx.get(Io), item) catch |err| switch (err) {
@@ -327,7 +283,7 @@ fn workers(comptime name: []const u8, comptime capacity: usize, comptime count: 
                     return .more;
                 }
 
-                fn work(s: *State, child: *Child, out: anytype) !void {
+                fn work(s: *@This(), child: *Child, out: anytype) !void {
                     const io = out.get(Io);
                     // A producer in a nested merge can already be waiting for space.
                     errdefer s.input.close(io);
@@ -338,21 +294,21 @@ fn workers(comptime name: []const u8, comptime capacity: usize, comptime count: 
                         };
                         if (s.join.stopped()) break;
                         if (try child.push(item, out) == .done) {
-                            core.stopInput(out, io);
+                            out.stop(io);
                             break;
                         }
                     }
                     if (s.aborted.isSet()) return error.Canceled;
                     // A failed worker never marks its queue drained. The group
                     // cancels the waiting parent before it can finish the next pipe.
-                    try child.finish(out);
+                    try core.finishState(child, out);
                     if (count == 1 or s.remaining.fetchSub(1, .acq_rel) == 1) {
                         s.input.close(io);
                         s.drained.set(io);
                     }
                 }
 
-                pub fn finish(s: *State, ctx: anytype) !void {
+                pub fn finish(s: *@This(), ctx: anytype) !void {
                     const io = ctx.get(Io);
                     s.input.close(io);
                     if (s.aborted.isSet()) return error.Canceled;

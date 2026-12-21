@@ -335,20 +335,7 @@ test "a source that waits is told when the pipe is done with another source" {
 
 // --- the caller's cancellation ---------------------------------------------------
 
-const Started = struct {
-    event: Io.Event = .unset,
-    active: std.atomic.Value(u32) = .init(0),
-    released: u32 = 0,
-
-    fn seed() u32 {
-        return 0;
-    }
-
-    fn release(self: *Started, _: *u32) void {
-        std.debug.assert(self.active.load(.acquire) == 0);
-        self.released += 1;
-    }
-};
+const Started = struct { event: Io.Event = .unset };
 
 fn waitForever(task_io: Io, stop: z.Stop, started: *Started, out: anytype) !void {
     _ = try out.push(1);
@@ -372,16 +359,13 @@ test "a run that is cancelled returns error.Canceled with its tasks joined" {
 }
 
 fn pauseWorker(task_io: Io, started: *Started, _: u32) !void {
-    _ = started.active.fetchAdd(1, .acq_rel);
-    defer _ = started.active.fetchSub(1, .acq_rel);
     started.event.set(task_io);
     var never: Io.Event = .unset;
     try never.wait(task_io);
 }
 
 fn runBlockedMerge(started: *Started) !void {
-    const seed = z.resource(u32, Started.seed, Started.release);
-    const p = z.pipe(.{ z.queue(1, z.map(pass)), z.concurrent(2, .{ z.scan(seed, addWrapping), z.map(pauseWorker), support.raise }), z.drain() });
+    const p = z.pipe(.{ z.queue(1, z.map(pass)), z.concurrent(2, .{ z.map(pauseWorker), support.raise }), z.drain() });
     try p.run(z.merge(.{ Endless{}, Endless{} }), .{ io, started });
 }
 
@@ -391,7 +375,6 @@ test "cancelling the first busy worker also releases blocked merged producers" {
         var run = try io.concurrent(runBlockedMerge, .{&started});
         try started.event.wait(io);
         try std.testing.expectError(error.Canceled, run.cancel(io));
-        try std.testing.expectEqual(2, started.released);
     }
 }
 
@@ -558,13 +541,11 @@ test "queued and merged tasks preserve precise source and handler errors" {
 }
 
 test "failure while flushing a worker prevents the downstream fold from finishing" {
-    const subtotal = z.fold(z.resource(u32, Started.seed, Started.release), add);
+    const subtotal = z.fold(0, add);
     inline for (.{ z.queue(1, subtotal), z.concurrent(2, subtotal) }) |workers| {
         var log: Log = .{};
-        var state: Started = .{};
         const p = z.pipe(.{ workers, inner, z.fold(0, add), z.forEach(store) });
-        try std.testing.expectError(error.Tripped, p.run(z.fromSlice(items[0..0]), .{ io, Trip{ .at = 0 }, &log, &state }));
+        try std.testing.expectError(error.Tripped, p.run(z.fromSlice(items[0..0]), .{ io, Trip{ .at = 0 }, &log }));
         try log.expect(&.{});
-        try std.testing.expectEqual(workers.metadata.get("workers"), state.released);
     }
 }

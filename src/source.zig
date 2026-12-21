@@ -2,7 +2,6 @@
 //! `run(self, ctx) !void`. Use `ctx.get` and `ctx.call` for dependencies.
 //! Stop producing when `ctx.push(item)` answers `.done`.
 const std = @import("std");
-const di = @import("di.zig");
 const core = @import("pipe.zig");
 const types = @import("utils.zig");
 
@@ -39,48 +38,32 @@ fn Producer(T: type, comptime f: anytype) type {
 
 /// Runs every source on a task of its own. They take turns at the pipe.
 pub fn merge(sources: anytype) Merge(@TypeOf(sources)) {
-    var result: Merge(@TypeOf(sources)) = undefined;
-    inline for (sources, 0..) |source, i| {
-        if (comptime !di.isResource(@TypeOf(source))) result.sources[i] = source;
-    }
-    return result;
+    return .{ .sources = sources };
 }
-
-const Marker = opaque {};
 
 fn Merge(Sources: type) type {
     if (!types.isTuple(Sources) or types.fields(Sources).len == 0)
         @compileError("merge expects a tuple of at least one source, found " ++ @typeName(Sources));
-    var inputs: [types.fields(Sources).len]type = undefined;
-    for (types.fields(Sources), 0..) |provider, i| {
-        const S = di.Value(provider);
-        inputs[i] = S;
+    const inputs = types.fields(Sources);
+    for (inputs) |S| {
         if (!types.isSource(S)) @compileError("merge expects sources, found " ++ @typeName(S));
         if (S.Item != inputs[0].Item)
             @compileError("merge expects sources of one item type, found " ++ @typeName(inputs[0].Item) ++ " and " ++ @typeName(S.Item));
     }
-    const resolved = inputs;
     return struct {
-        pub const zrx_merge = Marker;
-
-        pub fn provider(comptime i: usize) ?di.Resource(resolved[i]) {
-            if (!di.isResource(types.fields(Sources)[i])) return null;
-            return @as(Sources, undefined)[i];
-        }
-
-        pub const Item = resolved[0].Item;
-        pub const threaded = resolved.len > 1 or types.threaded(resolved[0]);
+        pub const Item = inputs[0].Item;
+        pub const threaded = inputs.len > 1 or types.threaded(inputs[0]);
         // Give each task a stable address, even for comptime tuple fields.
-        sources: @Tuple(&resolved),
+        sources: @Tuple(inputs),
 
-        pub fn run(self: *@This(), ctx: anytype) !void {
-            if (resolved.len == 1) return self.sources[0].run(ctx);
-            var join: core.Join(resolved.len, true) = .{};
+        pub fn run(self: *const @This(), ctx: anytype) !void {
+            if (inputs.len == 1) return self.sources[0].run(ctx);
+            var join: core.Join(inputs.len, true) = .{};
             try core.runTasks(ctx, launch, .{ self, &join });
         }
 
-        fn launch(tasks: anytype, ctx: anytype, self: *@This(), join: anytype) !void {
-            inline for (0..resolved.len) |i|
+        fn launch(tasks: anytype, ctx: anytype, self: *const @This(), join: anytype) !void {
+            inline for (0..inputs.len) |i|
                 try tasks.spawn(produce, .{ &self.sources[i], join.to(i, ctx) });
         }
 
@@ -88,47 +71,4 @@ fn Merge(Sources: type) type {
             try source.run(ctx);
         }
     };
-}
-
-// Keep every input alive until the whole pipe has drained. A queued item
-// can borrow from its source even after that source has returned from run.
-pub fn acquire(source: anytype, dest: anytype, ctx: anytype) !void {
-    try di.acquire(source, dest, ctx);
-    errdefer di.release(source, dest, ctx);
-    try acquireInputs(dest, ctx);
-}
-
-pub fn release(source: anytype, dest: anytype, ctx: anytype) void {
-    releaseInputs(dest, ctx, null);
-    di.release(source, dest, ctx);
-}
-
-fn isMerge(S: type) bool {
-    return @hasDecl(S, "zrx_merge") and @TypeOf(S.zrx_merge) == type and S.zrx_merge == Marker;
-}
-
-fn acquireInputs(src: anytype, ctx: anytype) !void {
-    const S = @TypeOf(src.*);
-    if (comptime !isMerge(S)) return;
-    var count: usize = 0;
-    errdefer releaseInputs(src, ctx, count);
-    inline for (&src.sources, 0..) |*child, i| {
-        if (comptime S.provider(i)) |r|
-            try acquire(r, child, ctx)
-        else
-            try acquireInputs(child, ctx);
-        count += 1;
-    }
-}
-
-fn releaseInputs(src: anytype, ctx: anytype, count: ?usize) void {
-    const S = @TypeOf(src.*);
-    if (comptime !isMerge(S)) return;
-    inline for (0..src.sources.len) |n| {
-        const i = src.sources.len - 1 - n;
-        if (i < (count orelse src.sources.len)) {
-            releaseInputs(&src.sources[i], ctx, null);
-            if (comptime S.provider(i)) |r| di.release(r, &src.sources[i], ctx);
-        }
-    }
 }
