@@ -23,6 +23,8 @@ pub const cases = .{
     .{ "route_of_pipes", "route expects cases: wrap each pipe in when(predicate, pipe) or otherwise(pipe)" },
     .{ "otherwise_not_last", "otherwise takes every item, so no case after it is reached: put it last" },
     .{ "when_not_bool", "when expects a predicate that returns bool, found one that returns u32" },
+    .{ "queue_wrong_input", "expected type '[]const u8', found 'u32'" },
+    .{ "route_output_types", "route expects its paths to emit one type, found u32 and u64" },
     .{ "queue_zero", "queue expects a count of at least 1" },
     .{ "concurrent_zero_size", "concurrent buffers its items, and a concurrent_zero_size.Nothing has no size" },
     .{ "merge_item_types", "merge expects sources of one item type, found u32 and u8" },

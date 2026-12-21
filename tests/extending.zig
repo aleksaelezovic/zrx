@@ -8,50 +8,53 @@ const store = support.store;
 const add = support.add;
 const even = support.even;
 
-/// A custom step can be just a value and a push function.
-const Period = struct { n: usize, seen: usize = 0 };
-fn every(n: usize) @TypeOf(z.step("every", Period{ .n = n }, .{ .push = everyNth })) {
-    return z.step("every", Period{ .n = n }, .{ .push = everyNth });
+/// A custom step is just a state struct with a push method.
+fn every(n: usize) z.Pipe(Period) {
+    return .step(.{ .n = n });
 }
 
-fn everyNth(period: *Period, item: anytype, down: anytype) !z.Flow {
-    period.seen += 1;
-    if (period.seen % period.n != 0) return .more;
-    return down.push(item);
-}
+const Period = struct {
+    n: usize,
+    seen: usize = 0,
+
+    pub fn push(self: *Period, item: anytype, down: anytype) !z.Flow {
+        self.seen += 1;
+        if (self.seen % self.n != 0) return .more;
+        return down.push(item);
+    }
+};
 
 /// This step needs the input type for its held item and a bound handler.
 /// If it ends on an odd item, it pairs that item with itself.
-const pairwise = z.step("pairwise", {}, .{
-    .bind = Pair,
-    .push = pair,
-    .finish = lastPair,
-});
+const pairwise = z.Pipe(Pair).step(.{});
 
-fn Pair(In: type, _: type) type {
-    const Call = z.Bound(scaledSum, &.{ In, In });
-    return struct {
-        pub const Output = Call.Output;
-        call: Call,
-        held: ?In = null,
-        pub fn init(_: void, env: anytype) @This() {
-            return .{ .call = .init(env) };
-        }
-    };
-}
+const Pair = struct {
+    pub fn For(In: type) type {
+        const Call = z.Bound(scaledSum, &.{ In, In });
+        return struct {
+            pub const Output = Call.Output;
+            call: Call,
+            held: ?In = null,
 
-fn pair(s: anytype, item: anytype, down: anytype) !z.Flow {
-    const first = s.held orelse {
-        s.held = item;
-        return .more;
-    };
-    s.held = null;
-    return down.push(try s.call.call(.{ first, item }));
-}
+            pub fn init(_: Pair, env: anytype) @This() {
+                return .{ .call = .init(env) };
+            }
 
-fn lastPair(s: anytype, down: anytype) !void {
-    if (s.held) |last| _ = try down.push(try s.call.call(.{ last, last }));
-}
+            pub fn push(s: *@This(), item: In, down: anytype) !z.Flow {
+                const first = s.held orelse {
+                    s.held = item;
+                    return .more;
+                };
+                s.held = null;
+                return down.push(try s.call.call(.{ first, item }));
+            }
+
+            pub fn finish(s: *@This(), down: anytype) !void {
+                if (s.held) |last| _ = try down.push(try s.call.call(.{ last, last }));
+            }
+        };
+    }
+};
 
 const Scale = struct { by: u32 };
 fn scaledSum(scale: Scale, a: u32, b: u32) u32 {
@@ -71,23 +74,24 @@ const Counter = struct {
 
 /// Passes every item on and, when its input has ended, pushes one more
 /// and records the answer.
-const late = z.step("late", @as(u32, 3), .{ .bind = Late, .push = forward, .finish = pushLast });
+const late = z.Pipe(Late).step(.{ .last = 3 });
 
-fn Late(In: type, _: type) type {
-    return struct {
-        last: In,
-        call: z.Bound(note, &.{z.Flow}),
-        pub fn init(last: In, env: anytype) @This() {
-            return .{ .last = last, .call = .init(env) };
-        }
-    };
-}
-fn forward(_: anytype, item: anytype, down: anytype) !z.Flow {
-    return down.push(item);
-}
-fn pushLast(s: anytype, down: anytype) !void {
-    try s.call.call(.{try down.push(s.last)});
-}
+const Late = struct {
+    last: u32,
+    call: z.Bound(note, &.{z.Flow}) = undefined,
+
+    pub fn init(initial: Late, env: anytype) Late {
+        return .{ .last = initial.last, .call = .init(env) };
+    }
+
+    pub fn push(_: *Late, item: u32, down: anytype) !z.Flow {
+        return down.push(item);
+    }
+
+    pub fn finish(self: *Late, down: anytype) !void {
+        try self.call.call(.{try down.push(self.last)});
+    }
+};
 
 const Answer = struct { flow: ?z.Flow = null };
 fn note(answer: *Answer, flow: z.Flow) void {
@@ -172,7 +176,7 @@ test "all operators and compositions have the same pipe methods" {
         inline for (.{ "push", "finish", "withMetadata", "run" }) |method| {
             try std.testing.expect(@hasDecl(@TypeOf(named), method));
         }
-        inline for (.{ "bind", "start", "Bound", "Output" }) |method| {
+        inline for (.{ "bind", "start", "Bound", "Output", "Operator" }) |method| {
             try std.testing.expect(!@hasDecl(@TypeOf(named), method));
         }
         try std.testing.expect(p.metadata.get("purpose") == null);
@@ -242,16 +246,17 @@ test "runtime settings and metadata survive routing, workers and a join" {
 
 test "state is created once per occurrence and worker, even on empty input" {
     const Probe = struct {
-        fn State(_: type, Initial: type) type {
-            return Initial;
-        }
         pub fn init(initial: @This(), env: anytype) @This() {
             const call = z.Bound(support.count, &.{u32}).init(env);
             call.call(.{0}) catch unreachable;
             return initial;
         }
+
+        pub fn push(_: *@This(), item: u32, down: anytype) !z.Flow {
+            return down.push(item);
+        }
     };
-    const probe = z.step("probe", Probe{}, .{ .bind = Probe.State, .push = forward });
+    const probe = z.Pipe(Probe).step(.{});
     const p = z.pipe(.{ probe, z.branch(.{ z.queue(1, probe), z.concurrent(2, probe) }), z.drain() });
     const items = [_]u32{ 1, 2, 3, 4 };
     for ([_][]const u32{ items[0..0], &items }) |input| {

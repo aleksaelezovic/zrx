@@ -370,20 +370,23 @@ export fn same_annotated(ptr: [*]const u32, len: usize, seed: u64, out: *u64) vo
 }
 
 // A custom step owns its state and flushes once. Its parent finishes the sink.
-fn sumItem(total: *u32, item: u32, _: anytype) !z.Flow {
-    total.* +%= item;
-    return .more;
-}
-fn emitSum(total: *u32, down: anytype) !void {
-    _ = try down.push(total.*);
-}
+const Total = struct {
+    sum: u32,
+    pub fn push(self: *Total, item: u32, _: anytype) !z.Flow {
+        self.sum +%= item;
+        return .more;
+    }
+    pub fn finish(self: *Total, down: anytype) !void {
+        _ = try down.push(self.sum);
+    }
+};
 fn storeSmall(result: Result, item: u32) void {
     result.out.* = item;
 }
 
 pub fn custom(comptime with_zrx: bool, items: []const u32, seed: u32, out: *u64) void {
     if (with_zrx) {
-        const total = z.step("total", seed, .{ .push = sumItem, .finish = emitSum });
+        const total = z.Pipe(Total).step(.{ .sum = seed });
         run(z.pipe(.{ total, z.forEach(storeSmall) }), z.fromSlice(items), .{Result{ .out = out }});
     } else {
         var sum = seed;

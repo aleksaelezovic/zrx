@@ -295,3 +295,24 @@ test "cases fold apart and meet in one fold" {
     try p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log});
     try log.expect(&.{ 6, 1010 });
 }
+
+test "one generic pipe infers different source and queue types on each run" {
+    const Handlers = struct {
+        fn identity(item: anytype) @TypeOf(item) {
+            return item;
+        }
+        fn widen(item: anytype) u32 {
+            return item;
+        }
+    };
+    const p = z.pipe(.{
+        z.queue(1, .{ z.flatten(), z.map(Handlers.identity) }),
+        z.concurrent(2, z.map(Handlers.widen)),
+        z.fold(0, add),
+        z.forEach(store),
+    });
+    var log: Log = .{};
+    try p.run(z.fromSlice(&[_][2]u8{ .{ 1, 2 }, .{ 3, 4 } }), .{ std.testing.io, &log });
+    try p.run(z.fromSlice(&[_][1]u16{ .{1000}, .{2000} }), .{ &log, std.testing.io });
+    try log.expect(&.{ 10, 3000 });
+}

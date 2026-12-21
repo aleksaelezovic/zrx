@@ -6,7 +6,7 @@ const utils = @import("utils.zig");
 const isTuple = utils.isTuple;
 const types = utils.fields;
 
-pub fn check(Env: type) void {
+pub fn assertDependencies(Env: type) void {
     if (!isTuple(Env)) @compileError("run expects a tuple of dependencies, found " ++ @typeName(Env));
     for (types(Env), 0..) |T, i| {
         if (std.mem.indexOfScalar(type, types(Env)[0..i], T) != null)

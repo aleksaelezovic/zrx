@@ -8,34 +8,39 @@ const source = @import("source.zig");
 pub const Flow = enum { more, done };
 pub const End = opaque {};
 
-/// A custom operator. Give it an initial state and .{ .push = f }.
-/// push(&state, item, down) returns !Flow. finish(&state, down) may
-/// emit final values. The parent finishes the downstream pipe.
-/// An optional .bind selects the state type at compile time. Its init
-/// receives the initial value and dependencies once per run.
-pub fn step(comptime name: []const u8, initial: anytype, comptime callbacks: anytype) Step(name, @TypeOf(initial), callbacks) {
-    return .{ .state = initial };
-}
-
-pub fn Step(comptime name: []const u8, Initial: type, comptime callbacks: anytype) type {
-    return init(.{ .name = name }, Initial, types.Callbacks(callbacks));
-}
-
-pub fn init(comptime info: anytype, Initial: type, Op: type) type {
+/// The state owns push and optionally finish. A state that needs the
+/// input type supplies For(In), resolved once when run is compiled.
+pub fn Pipe(State: type) type {
     var meta: Metadata = .{};
-    for (std.meta.fieldNames(@TypeOf(info))) |key| meta = meta.put(key, @field(info, key));
-    return Pipe(Initial, Op, meta);
+    if (@hasDecl(State, "info")) {
+        for (std.meta.fieldNames(@TypeOf(State.info))) |key| {
+            const value = @field(State.info, key);
+            meta = meta.put(key, if (std.mem.eql(u8, key, "name")) @as([]const u8, value) else value);
+        }
+    }
+    return WithMetadata(State, meta);
 }
 
-pub fn Pipe(State: type, Op: type, comptime meta: Metadata) type {
+pub fn WithMetadata(State: type, comptime meta: Metadata) type {
     return struct {
         const Self = @This();
-        pub const Operator = Op;
         state: State,
         comptime metadata: Metadata = meta,
 
-        pub fn withMetadata(self: Self, comptime key: []const u8, comptime value: anytype) Pipe(State, Op, meta.put(key, value)) {
-            return .{ .state = self.state };
+        pub fn step(initial: State) Self {
+            return .{ .state = initial };
+        }
+
+        pub fn withMetadata(self: Self, comptime key: []const u8, comptime value: anytype) WithMetadata(State, meta.put(key, value)) {
+            return .step(self.state);
+        }
+
+        pub fn push(self: *Self, item: anytype, down: anytype) !Flow {
+            return self.state.push(item, down);
+        }
+
+        pub fn finish(self: *Self, down: anytype) !void {
+            if (@hasDecl(State, "finish")) try self.state.finish(down);
         }
 
         pub fn run(self: Self, src: anytype, deps: anytype) !void {
@@ -46,7 +51,7 @@ pub fn Pipe(State: type, Op: type, comptime meta: Metadata) type {
             var event: Io.Event = .unset;
             const stop = Stop{ .event = &event };
             const env = deps ++ .{stop};
-            comptime di.check(@TypeOf(env));
+            comptime di.assertDependencies(@TypeOf(env));
 
             const Feed = source.Feed(Source, Target, @TypeOf(env));
             const feed = Feed{ .src = &src, .target = &p, .env = env, .signal = stop };
@@ -55,61 +60,56 @@ pub fn Pipe(State: type, Op: type, comptime meta: Metadata) type {
             try src.run(env, &feed);
             try p.finish(stop);
         }
-
-        pub fn push(self: *Self, item: anytype, down: anytype) !Flow {
-            return Op.push(&self.state, item, down);
-        }
-
-        /// Finish only this pipe. Its parent owns the next pipe.
-        pub fn finish(self: *Self, down: anytype) !void {
-            if (@hasDecl(Op, "finish")) try Op.finish(&self.state, down);
-        }
     };
 }
 
-/// Construct the state once at its final address. Workers can keep pointers
-/// to their own queue and to the next pipe for the lifetime of the run.
+/// Construct children in place. A queue and its consumers keep their
+/// addresses until the run has joined every worker.
 pub fn create(target: anytype, op: anytype, env: anytype, tasks: anytype, down: anytype) !void {
-    const p = if (comptime types.isTuple(@TypeOf(op))) pipe(op) else op;
+    const initial = if (comptime types.isTuple(@TypeOf(op))) pipe(op).state else op.state;
     const S = @TypeOf(target.state);
-    if (comptime !types.needsInit(@TypeOf(p))) {
-        target.* = p;
-    } else if (@hasDecl(S, "initInPlace")) {
-        try target.state.initInPlace(p.state, env, tasks, down);
+    if (@hasDecl(S, "initInPlace")) {
+        try target.state.initInPlace(initial, env, tasks, down);
+    } else if (@hasDecl(S, "init")) {
+        target.state = S.init(initial, env);
     } else {
-        target.state = S.init(p.state, env);
+        target.state = initial;
     }
 }
 
 /// Each tuple element pushes into the next. Finish in the same order.
-pub fn pipe(ops: anytype) init(.{ .name = "pipe" }, @TypeOf(ops), Chain) {
-    return .{ .state = ops };
+pub fn pipe(ops: anytype) Pipe(Chain(@TypeOf(ops))) {
+    return .step(.{ .ops = ops });
 }
 
-const Chain = struct {
-    pub fn State(In: type, Ops: type) type {
-        const layout = types.chain(In, Ops);
-        return struct {
-            pub const Output = layout.Output;
-            pub const threaded = types.threaded(layout.Tuple);
-            ops: layout.Tuple,
+fn Chain(Ops: type) type {
+    return struct {
+        pub const info = .{ .name = "pipe" };
+        ops: Ops,
 
-            pub fn initInPlace(self: *@This(), ops: Ops, env: anytype, tasks: anytype, down: anytype) !void {
-                inline for (&self.ops, ops, 0..) |*child, op, i| {
-                    try create(child, op, env, tasks, next(&self.ops, i + 1, down));
+        pub fn For(In: type) type {
+            const layout = types.chain(In, Ops);
+            return struct {
+                pub const Output = layout.Output;
+                pub const threaded = types.threaded(layout.Tuple);
+                ops: layout.Tuple,
+
+                pub fn initInPlace(self: *@This(), initial: Chain(Ops), env: anytype, tasks: anytype, down: anytype) !void {
+                    inline for (&self.ops, initial.ops, 0..) |*child, op, i|
+                        try create(child, op, env, tasks, next(&self.ops, i + 1, down));
                 }
-            }
-        };
-    }
 
-    pub fn push(chain: anytype, item: anytype, down: anytype) !Flow {
-        return next(&chain.ops, 0, down).push(item);
-    }
+                pub fn push(self: *@This(), item: In, down: anytype) !Flow {
+                    return next(&self.ops, 0, down).push(item);
+                }
 
-    pub fn finish(chain: anytype, down: anytype) !void {
-        inline for (&chain.ops, 0..) |*op, i| try op.finish(next(&chain.ops, i + 1, down));
-    }
-};
+                pub fn finish(self: *@This(), down: anytype) !void {
+                    inline for (&self.ops, 0..) |*op, i| try op.finish(next(&self.ops, i + 1, down));
+                }
+            };
+        }
+    };
+}
 
 // Each operator sees the rest of its tuple as a single push.
 fn next(ops: anytype, comptime i: usize, down: anytype) Next(@TypeOf(ops), i, @TypeOf(down)) {

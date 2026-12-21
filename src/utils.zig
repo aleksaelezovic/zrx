@@ -19,7 +19,7 @@ pub fn fields(T: type) []const type {
 pub fn Target(P: type, S: type, Env: type) type {
     if (!isSource(S))
         @compileError("run expects a source first, such as fromSlice(items), found " ++ @typeName(S));
-    di.check(Env);
+    di.assertDependencies(Env);
     const T = Instance(P, S.Item);
     const Out = output(T, S.Item);
     if (Out != End)
@@ -31,42 +31,21 @@ pub fn isSource(S: type) bool {
     return decl(S, "Item") and decl(S, "run");
 }
 
-/// Normalize callback literals at compile time so a step has the same type
-/// wherever it's constructed. Only push and finish run on the stream.
-pub fn Callbacks(comptime f: anytype) type {
-    const F = @TypeOf(f);
-    if (@hasField(F, "start")) @compileError("step has no start hook: set up state in init");
-    const emit = f.push;
-    const end = if (@hasField(F, "finish")) f.finish else {};
-    const state = if (@hasField(F, "bind")) f.bind else {};
-    const out = if (@hasField(F, "output")) f.output else null;
-    return struct {
-        pub const push = emit;
-        pub fn finish(s: anytype, down: anytype) !void {
-            if (@TypeOf(end) != void) try end(s, down);
-        }
-        pub const State = state;
-        pub const Output: ?fn (type) type = out;
-    };
-}
-
-pub fn needsInit(P: type) bool {
-    return @TypeOf(P.Operator.State) != void;
-}
-
+/// Only specialize a state when its storage or handler depends on In.
 pub fn Instance(Op: type, In: type) type {
     const P = if (isTuple(Op)) @TypeOf(core.pipe(@as(Op, undefined))) else Op;
-    if (!decl(P, "Operator")) @compileError("expected a pipe or a tuple of pipes, found " ++ @typeName(Op));
-    if (!needsInit(P)) return P;
-    return core.Pipe(P.Operator.State(In, @FieldType(P, "state")), P.Operator, @as(P, undefined).metadata);
+    if (!decl(P, "step") or !@hasField(P, "state"))
+        @compileError("expected a pipe or a tuple of pipes, found " ++ @typeName(Op));
+    const S = @FieldType(P, "state");
+    const State = if (@hasDecl(S, "For")) S.For(In) else S;
+    if (!decl(State, "push")) @compileError("a pipe state needs pub fn push(self, item, down), missing on " ++ @typeName(State));
+    return core.WithMetadata(State, @as(P, undefined).metadata);
 }
 
 pub fn output(P: type, In: type) type {
-    if (@hasDecl(P.Operator, "Output")) {
-        if (P.Operator.Output) |result| return result(In);
-    }
     const S = @FieldType(P, "state");
-    return if (decl(S, "Output")) S.Output else In;
+    if (!@hasDecl(S, "Output")) return In;
+    return if (@TypeOf(S.Output) == type) S.Output else S.Output(In);
 }
 
 pub fn chain(In: type, Ops: type) struct { Tuple: type, Output: type } {
@@ -85,19 +64,20 @@ pub fn chain(In: type, Ops: type) struct { Tuple: type, Output: type } {
     return .{ .Tuple = @Tuple(&children), .Output = T };
 }
 
-pub fn stepOutput(comptime action: anytype, In: type, Out: type) type {
-    const name = @tagName(action);
-    const found = ", found one that returns " ++ @typeName(Out);
-    switch (action) {
-        .map => if (Out == void) @compileError("map expects a handler that returns a value: use tap or forEach for an effect"),
-        .filter, .takeWhile => if (Out != bool) @compileError(name ++ " expects a predicate that returns bool" ++ found),
-        .tap, .forEach, .drain => if (Out != void) @compileError(name ++ " expects a handler that returns nothing" ++ found ++ ": use map to emit it"),
-    }
-    return switch (action) {
-        .map => Out,
-        .forEach, .drain => End,
-        else => In,
-    };
+pub fn assertMap(T: type) void {
+    if (T == void) @compileError("map expects a handler that returns a value: use tap or forEach for an effect");
+}
+
+pub fn assertPredicate(comptime name: []const u8, T: type) void {
+    if (T != bool) @compileError(name ++ " expects a predicate that returns bool, found one that returns " ++ @typeName(T));
+}
+
+pub fn assertEffect(comptime name: []const u8, T: type) void {
+    if (T != void) @compileError(name ++ " expects a handler that returns nothing, found one that returns " ++ @typeName(T) ++ ": use map to emit it");
+}
+
+pub fn assertReducer(comptime name: []const u8, A: type, T: type) void {
+    if (A != T) @compileError(name ++ " expects a reducer that returns its state, a " ++ @typeName(A) ++ ", found one that returns " ++ @typeName(T));
 }
 
 pub fn element(In: type) type {
@@ -119,24 +99,13 @@ pub fn Accumulator(comptime name: []const u8, Seed: type, comptime f: anytype) t
     return A;
 }
 
-pub fn paths(In: type, Cases: type, comptime route: bool) struct { Tuple: type, Tests: type, Output: type } {
-    const name = if (route) "route" else "branch";
-    if (!isTuple(Cases) or fields(Cases).len == 0)
-        @compileError(name ++ " expects a tuple of at least one " ++ (if (route) "case" else "pipe") ++ ", found " ++ @typeName(Cases));
-    const cases = fields(Cases);
-    var children: [cases.len]type = undefined;
-    var checks: [cases.len]type = undefined;
+pub fn paths(comptime name: []const u8, In: type, Ops: type) struct { Tuple: type, Output: type } {
+    if (!isTuple(Ops) or fields(Ops).len == 0)
+        @compileError("branch expects a tuple of at least one pipe, found " ++ @typeName(Ops));
+    var children: [fields(Ops).len]type = undefined;
     var Out: type = End;
-    for (cases, 0..) |C, i| {
-        const is_case = decl(C, "predicate");
-        if (route and !is_case) @compileError("route expects cases: wrap each pipe in when(predicate, pipe) or otherwise(pipe)");
-        if (!route and is_case) @compileError("branch gives every path each item: use route for when and otherwise");
-        const always = !route or C.always;
-        if (route and always and i + 1 < cases.len) @compileError("otherwise takes every item, so no case after it is reached: put it last");
-        checks[i] = if (always) void else di.Bound(C.predicate, &.{In});
-        if (!always and checks[i].Output != bool)
-            @compileError("when expects a predicate that returns bool, found one that returns " ++ @typeName(checks[i].Output));
-        const P = if (route) @FieldType(C, "pipe") else C;
+    for (fields(Ops), 0..) |P, i| {
+        if (decl(P, "predicate")) @compileError("branch gives every path each item: use route for when and otherwise");
         children[i] = Instance(P, In);
         const T = output(children[i], In);
         if (T == End) continue;
@@ -144,7 +113,24 @@ pub fn paths(In: type, Cases: type, comptime route: bool) struct { Tuple: type, 
             @compileError(name ++ " expects its paths to emit one type, found " ++ @typeName(Out) ++ " and " ++ @typeName(T));
         Out = T;
     }
-    return .{ .Tuple = @Tuple(&children), .Tests = @Tuple(&checks), .Output = Out };
+    return .{ .Tuple = @Tuple(&children), .Output = Out };
+}
+
+pub fn route(In: type, Cases: type) struct { Tuple: type, Tests: type, Output: type } {
+    if (!isTuple(Cases) or fields(Cases).len == 0)
+        @compileError("route expects a tuple of at least one case, found " ++ @typeName(Cases));
+    const cases = fields(Cases);
+    var pipes: [cases.len]type = undefined;
+    var predicates: [cases.len]type = undefined;
+    for (cases, 0..) |C, i| {
+        if (!decl(C, "predicate")) @compileError("route expects cases: wrap each pipe in when(predicate, pipe) or otherwise(pipe)");
+        if (C.always and i + 1 < cases.len) @compileError("otherwise takes every item, so no case after it is reached: put it last");
+        predicates[i] = if (C.always) void else di.Bound(C.predicate, &.{In});
+        if (!C.always) assertPredicate("when", predicates[i].Output);
+        pipes[i] = @FieldType(C, "pipe");
+    }
+    const arms = paths("route", In, @Tuple(&pipes));
+    return .{ .Tuple = arms.Tuple, .Tests = @Tuple(&predicates), .Output = arms.Output };
 }
 
 /// Only composite states own tasks. Plain user data is never inspected.
@@ -155,7 +141,7 @@ pub fn threaded(T: type) bool {
     }
     if (isSource(T)) return decl(T, "threaded") and T.threaded;
     const S = @FieldType(T, "state");
-    return needsInit(T) and decl(S, "initInPlace") and S.threaded;
+    return decl(S, "initInPlace") and decl(S, "threaded") and S.threaded;
 }
 
 /// Zig infers the error set for a whole group by type-checking the same
