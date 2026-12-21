@@ -104,14 +104,14 @@ pub fn Feed(Source: type, Target: type, Env: type) type {
             self.ctx.stop(io);
         }
 
-        pub fn launch(tasks: anytype, self: *const Self, p: anytype) !void {
-            try core.create(self.target, p, tasks, self.ctx);
+        pub fn launch(tasks: anytype, self: *const Self) !void {
+            try core.create(self.target, tasks, self.ctx);
             try tasks.spawn(run, .{ self, &tasks.aborted });
         }
 
         fn run(self: *const Self, aborted: *Io.Event) !void {
             try self.src.run(self.ctx, self);
-            if (!aborted.isSet()) try self.target.finish(self.ctx);
+            if (!aborted.isSet()) try core.finishChild(self.target, self.ctx);
         }
     };
 }

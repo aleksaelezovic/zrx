@@ -49,9 +49,14 @@ test "routed, branched, branchedFolds" {
 }
 
 test "firstLarge, afterSmall" {
-    for (inputs) |items| for ([_]usize{ 0, 1, 2, 100 }) |n| {
-        try expectSame(cases.firstLarge, .{ items, n });
-        try expectSame(cases.afterSmall, .{ items, n });
+    for (inputs) |items| inline for (.{ 0, 1, 2, 5, 100 }) |n| {
+        inline for (.{ cases.firstLarge, cases.afterSmall }) |case| {
+            var with: u64 = 99;
+            var without: u64 = 99;
+            case(true, items, n, &with);
+            case(false, items, n, &without);
+            try std.testing.expectEqual(without, with);
+        }
     };
 }
 
@@ -71,7 +76,7 @@ test "sumChecked" {
     }
 }
 
-test "custom step with runtime state and a local finish" {
+test "custom pipe with runtime state and a local finish" {
     for (inputs) |items| for ([_]u32{ 0, 13, std.math.maxInt(u32) }) |seed| {
         try expectSame(cases.custom, .{ items, seed });
     };

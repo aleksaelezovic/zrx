@@ -9,33 +9,24 @@ const add = support.add;
 const even = support.even;
 
 /// A step returns the item to emit, or skips it.
-fn every(n: usize) z.Pipe(Period) {
-    return .step(.{ .n = n });
+fn every(comptime n: usize) z.Pipe {
+    return z.Pipe.step(@as(usize, 0), struct {
+        fn step(seen: *usize, item: anytype, _: anytype) z.Step(@TypeOf(item)) {
+            seen.* += 1;
+            return if (seen.* % n == 0) .{ .item = item } else .{};
+        }
+    }.step);
 }
-
-const Period = struct {
-    n: usize,
-    seen: usize = 0,
-
-    pub fn step(self: *Period, item: anytype, _: anytype) z.Step(@TypeOf(item)) {
-        self.seen += 1;
-        return if (self.seen % self.n == 0) .{ .item = item } else .{};
-    }
-};
 
 /// This pipe needs the input type for its held item.
 /// If it ends on an odd item, it pairs that item with itself.
-const pairwise = z.Pipe(Pair).init(.{});
+const pairwise = z.Pipe.custom(Pair);
 
 const Pair = struct {
     pub fn For(In: type) type {
         return struct {
             pub const Output = u32;
             held: ?In = null,
-
-            pub fn init(_: Pair, _: anytype) @This() {
-                return .{};
-            }
 
             pub fn push(s: *@This(), item: In, down: anytype) !z.Flow {
                 const first = s.held orelse {
@@ -71,10 +62,10 @@ const Counter = struct {
 
 /// Passes every item on and, when its input has ended, pushes one more
 /// and records the answer.
-const late = z.Pipe(Late).init(.{ .last = 3 });
+const late = z.Pipe.custom(Late);
 
 const Late = struct {
-    last: u32,
+    last: u32 = 3,
 
     pub fn push(_: *Late, item: u32, down: anytype) !z.Flow {
         return down.push(item);
@@ -142,8 +133,8 @@ test "a source of a caller's own runs until it is answered done" {
     try log.expect(&.{ 5, 6, 7 });
 }
 
-test "all operators and compositions have the same pipe methods" {
-    const pipes = .{
+test "all operators and compositions are the same concrete type" {
+    const pipes = [_]z.Pipe{
         z.map(support.pass),
         z.filter(even),
         z.tap(store),
@@ -165,7 +156,9 @@ test "all operators and compositions have the same pipe methods" {
     };
     inline for (pipes) |p| {
         const named = p.withMetadata("purpose", "audit");
-        inline for (.{ "push", "finish", "withMetadata", "run" }) |method| {
+        try std.testing.expect(@TypeOf(p) == z.Pipe);
+        try std.testing.expect(@TypeOf(named) == z.Pipe);
+        inline for (.{ "step", "custom", "withMetadata", "run" }) |method| {
             try std.testing.expect(@hasDecl(@TypeOf(named), method));
         }
         inline for (.{ "bind", "start", "Bound", "Output", "Operator" }) |method| {
@@ -174,6 +167,23 @@ test "all operators and compositions have the same pipe methods" {
         try std.testing.expect(p.metadata.get("purpose") == null);
         try std.testing.expectEqualStrings("audit", named.metadata.get("purpose"));
     }
+}
+
+test "a step infers a new output type from an injected handler" {
+    const H = struct {
+        fn scale(factor: Scale, item: anytype) u32 {
+            return item * factor.by;
+        }
+
+        fn step(_: *void, item: anytype, ctx: anytype) z.Step(@TypeOf(ctx.call(scale, .{item}))) {
+            return .{ .item = ctx.call(scale, .{item}) };
+        }
+    };
+    const scaled = z.Pipe.step({}, H.step).withMetadata("name", "scaled");
+    const p = z.pipe(.{ scaled, z.queue(1, z.forEach(store)) });
+    var log: Log = .{};
+    try p.run(z.fromSlice(&[_]u8{ 1, 2 }), .{ std.testing.io, Scale{ .by = 1000 }, &log });
+    try log.expect(&.{ 1000, 2000 });
 }
 
 test "metadata is typed, persistent, and separate from execution" {
@@ -189,9 +199,9 @@ test "metadata is typed, persistent, and separate from execution" {
     try log.expect(&.{ 1, 2, 3 });
 }
 
-test "metadata leaves only the count and the seed at runtime" {
+test "metadata preserves the configured count and seed" {
     const items = z.fromSlice(&[_]u32{ 1, 2, 3, 4 });
-    for ([_]usize{ 1, 2, 3 }) |n| {
+    inline for ([_]usize{ 1, 2, 3 }) |n| {
         const first = z.take(n).withMetadata("limit", "user");
         const seed: u32 = @intCast(n + 5);
         const total = z.pipe(.{ first, z.fold(seed, add), z.forEach(store) })
@@ -199,28 +209,31 @@ test "metadata leaves only the count and the seed at runtime" {
             .withMetadata("name", "total");
         try std.testing.expectEqualStrings("total", total.metadata.get("name"));
         try std.testing.expectEqualStrings("user", first.metadata.get("limit"));
-        try std.testing.expectEqual(@sizeOf(usize), @sizeOf(@TypeOf(first)));
-        try std.testing.expectEqual(@sizeOf(struct { usize, u32 }), @sizeOf(@TypeOf(total)));
         var log: Log = .{};
         try total.run(items, .{&log});
         try log.expect(&.{seed + @as(u32, @intCast(n * (n + 1) / 2))});
     }
 }
 
-test "a custom step can take a literal or a runtime setting" {
+test "a custom step reads a runtime setting from each run" {
     const items = z.fromSlice(&[_]u32{ 1, 2, 3, 4 });
-    const byTwo = every(2);
+    const byN = z.Pipe.step(@as(usize, 0), struct {
+        fn step(seen: *usize, item: u32, ctx: anytype) z.Step(u32) {
+            seen.* += 1;
+            return if (seen.* % ctx.get(usize) == 0) .{ .item = item } else .{};
+        }
+    }.step);
+    const p = z.pipe(.{ every(2), byN, z.forEach(store) });
     for ([_]usize{ 1, 2 }) |n| {
-        const byN = every(n).withMetadata("period", "runtime");
         var log: Log = .{};
-        try z.pipe(.{ byTwo, byN, z.forEach(store) }).run(items, .{&log});
+        try p.run(items, .{ &log, n });
         try log.expect(if (n == 1) &.{ 2, 4 } else &.{4});
     }
 }
 
-test "runtime settings and metadata survive routing, workers and a join" {
+test "comptime settings and metadata survive routing, workers and a join" {
     const items = z.fromSlice(&[_]u32{ 1, 2, 3, 4 });
-    for ([_]usize{ 1, 2, 3, 4 }, [_]u32{ 4, 13, 16, 20 }) |n, expected| {
+    inline for ([_]usize{ 1, 2, 3, 4 }, [_]u32{ 4, 13, 16, 20 }) |n, expected| {
         const limited = z.route(.{
             z.when(even, z.queue(2, z.take(n).withMetadata("group", .even))),
             z.otherwise(.{ z.take(n), z.concurrent(2, z.map(support.pass)) }),
@@ -238,16 +251,16 @@ test "runtime settings and metadata survive routing, workers and a join" {
 
 test "state is created once per occurrence and worker, even on empty input" {
     const Probe = struct {
-        pub fn init(initial: @This(), ctx: anytype) @This() {
+        pub fn init(ctx: anytype) @This() {
             support.count(ctx.get(*support.Count), 0);
-            return initial;
+            return .{};
         }
 
         pub fn push(_: *@This(), item: u32, down: anytype) !z.Flow {
             return down.push(item);
         }
     };
-    const probe = z.Pipe(Probe).init(.{});
+    const probe = z.Pipe.custom(Probe);
     const p = z.pipe(.{ probe, z.branch(.{ z.queue(1, probe), z.concurrent(2, probe) }), z.drain() });
     const items = [_]u32{ 1, 2, 3, 4 };
     for ([_][]const u32{ items[0..0], &items }) |input| {
@@ -259,9 +272,7 @@ test "state is created once per occurrence and worker, even on empty input" {
 
 test "a step controls emission and stopping independently, including late pushes" {
     const Select = struct {
-        pub const metadata = .{ .name = "select" };
-
-        pub fn step(_: *@This(), item: u32, ctx: anytype) z.Step(u32) {
+        fn step(_: *void, item: u32, ctx: anytype) z.Step(u32) {
             ctx.call(support.count, .{item});
             return switch (item) {
                 0 => .{},
@@ -271,7 +282,7 @@ test "a step controls emission and stopping independently, including late pushes
             };
         }
     };
-    const select = z.Pipe(Select).step(.{});
+    const select = z.Pipe.step({}, Select.step).withMetadata("name", "select");
     try std.testing.expectEqualStrings("select", select.metadata.get("name"));
     const p = z.pipe(.{ late, select, z.forEach(store) });
     for ([_]u32{ 2, 3 }) |last| {
@@ -316,7 +327,7 @@ test "generic steps and route predicates share typed dependencies across workers
         }
     };
     const transform = z.map(Handlers.scaleTwice);
-    try std.testing.expectEqual(0, @sizeOf(@TypeOf(transform)));
+    try std.testing.expect(@TypeOf(transform) == z.Pipe);
     const p = z.pipe(.{
         z.concurrent(2, z.route(.{z.when(Handlers.matches, transform)})),
         z.fold(0, add),

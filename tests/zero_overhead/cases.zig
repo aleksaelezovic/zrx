@@ -54,7 +54,7 @@ fn checked(value: u32) error{TooLarge}!u32 {
 
 /// A pipe of handlers that cannot fail has nothing to fail with: with
 /// anything left, this would not compile.
-fn run(p: anytype, source: anytype, deps: anytype) void {
+fn run(comptime p: z.Pipe, source: anytype, deps: anytype) void {
     p.run(source, deps) catch |err| switch (err) {};
 }
 
@@ -88,10 +88,10 @@ export fn same_sum_scaled(ptr: [*]const u32, len: usize, by: u32, out: *u64) voi
 pub fn seeded(comptime with_zrx: bool, items: []const u32, seed: u64, out: *u64) void {
     if (with_zrx) {
         const total = z.pipe(.{
-            z.fold(seed, add),
+            z.Pipe.custom(Total(u64)),
             z.forEach(store),
         });
-        run(total, z.fromSlice(items), .{Result{ .out = out }});
+        run(total, z.fromSlice(items), .{ seed, Result{ .out = out } });
     } else {
         var sum: u64 = seed;
         for (items) |value| sum +%= value;
@@ -239,7 +239,7 @@ export fn lean_branch_folds(ptr: [*]const u32, len: usize, out: *u64) void {
 
 // --- early stop -------------------------------------------------------------
 
-pub fn firstLarge(comptime with_zrx: bool, items: []const u32, limit: usize, out: *u64) void {
+pub fn firstLarge(comptime with_zrx: bool, items: []const u32, comptime limit: usize, out: *u64) void {
     if (with_zrx) {
         const total = z.pipe(.{
             z.filter(isLarge),
@@ -264,11 +264,11 @@ pub fn firstLarge(comptime with_zrx: bool, items: []const u32, limit: usize, out
 
 // The filter runs before take, so only matching items reach the counter.
 // The hand loop checks the count on every item.
-export fn lean_take(ptr: [*]const u32, len: usize, limit: usize, out: *u64) void {
-    firstLarge(exported_with_zrx, ptr[0..len], limit, out);
+export fn lean_take(ptr: [*]const u32, len: usize, out: *u64) void {
+    firstLarge(exported_with_zrx, ptr[0..len], 5, out);
 }
 
-pub fn afterSmall(comptime with_zrx: bool, items: []const u32, count: usize, out: *u64) void {
+pub fn afterSmall(comptime with_zrx: bool, items: []const u32, comptime count: usize, out: *u64) void {
     if (with_zrx) {
         const total = z.pipe(.{
             z.skip(count),
@@ -293,8 +293,8 @@ pub fn afterSmall(comptime with_zrx: bool, items: []const u32, count: usize, out
 }
 
 // The optimizer orders the skip and predicate checks differently.
-export fn lean_skip_take_while(ptr: [*]const u32, len: usize, count: usize, out: *u64) void {
-    afterSmall(exported_with_zrx, ptr[0..len], count, out);
+export fn lean_skip_take_while(ptr: [*]const u32, len: usize, out: *u64) void {
+    afterSmall(exported_with_zrx, ptr[0..len], 5, out);
 }
 
 // --- many items for one -----------------------------------------------------
@@ -322,13 +322,13 @@ export fn same_flatten(ptr: [*]const []const u32, len: usize, out: *u64) void {
 
 // --- a pipe that explicitly raises an error item -----------------------------
 
-const requireValue = z.Pipe(struct {
+const requireValue = z.Pipe.custom(struct {
     pub const Output = u32;
 
     pub fn push(_: *@This(), item: error{TooLarge}!u32, ctx: anytype) !z.Flow {
         return ctx.push(try item);
     }
-}).init(.{});
+});
 
 pub fn sumChecked(comptime with_zrx: bool, items: []const u32, out: *u64) error{TooLarge}!void {
     if (with_zrx) {
@@ -354,17 +354,17 @@ export fn same_fallible(ptr: [*]const u32, len: usize, out: *u64) bool {
     return true;
 }
 
-// Labels may change type, even on a pipe with runtime settings. All of
+// Labels may change type, even on a pipe with runtime dependencies. All of
 // them should disappear before the loop is generated.
 pub fn annotated(comptime with_zrx: bool, items: []const u32, seed: u64, out: *u64) void {
     if (with_zrx) {
         const total = z.pipe(.{
             z.filter(isEven).withMetadata("predicate", "even"),
             z.map(triple).withMetadata("factor", @as(u32, 3)),
-            z.fold(seed, add).withMetadata("name", "total"),
+            z.Pipe.custom(Total(u64)).withMetadata("name", "total"),
             z.forEach(store),
         }).withMetadata("revision", "draft").withMetadata("revision", 2);
-        run(total, z.fromSlice(items), .{Result{ .out = out }});
+        run(total, z.fromSlice(items), .{ seed, Result{ .out = out } });
     } else {
         var sum = seed;
         for (items) |value| {
@@ -378,25 +378,35 @@ export fn same_annotated(ptr: [*]const u32, len: usize, seed: u64, out: *u64) vo
     annotated(exported_with_zrx, ptr[0..len], seed, out);
 }
 
-// A custom step owns its state and flushes once. Its parent finishes the sink.
-const Total = struct {
-    sum: u32,
-    pub fn step(self: *Total, item: u32, _: anytype) z.Step(u32) {
-        self.sum +%= item;
-        return .{};
-    }
-    pub fn finish(self: *Total, down: anytype) !void {
-        _ = try down.push(self.sum);
-    }
-};
+// Runtime seeds are dependencies. Read the seed once before the loop.
+fn Total(T: type) type {
+    return struct {
+        pub const Output = T;
+        sum: T,
+
+        pub fn init(ctx: anytype) @This() {
+            return .{ .sum = ctx.get(T) };
+        }
+
+        pub fn push(self: *@This(), item: u32, _: anytype) !z.Flow {
+            self.sum +%= item;
+            return .more;
+        }
+
+        pub fn finish(self: *@This(), down: anytype) !void {
+            _ = try down.push(self.sum);
+        }
+    };
+}
+
 fn storeSmall(result: Result, item: u32) void {
     result.out.* = item;
 }
 
 pub fn custom(comptime with_zrx: bool, items: []const u32, seed: u32, out: *u64) void {
     if (with_zrx) {
-        const total = z.Pipe(Total).step(.{ .sum = seed });
-        run(z.pipe(.{ total, z.forEach(storeSmall) }), z.fromSlice(items), .{Result{ .out = out }});
+        const total = z.Pipe.custom(Total(u32));
+        run(z.pipe(.{ total, z.forEach(storeSmall) }), z.fromSlice(items), .{ seed, Result{ .out = out } });
     } else {
         var sum = seed;
         for (items) |item| sum +%= item;

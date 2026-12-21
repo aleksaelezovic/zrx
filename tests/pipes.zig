@@ -56,7 +56,7 @@ test "tap passes the item on, scan emits every state" {
 }
 
 test "fold emits once at the end, also of no items, and its seed is a value" {
-    for ([_]u32{ 0, 100 }) |seed| {
+    inline for ([_]u32{ 0, 100 }) |seed| {
         var log: Log = .{};
         const p = z.pipe(.{ z.fold(seed, add), z.forEach(store) });
         try p.run(z.fromSlice(&[_]u32{ 1, 2 }), .{&log});
@@ -66,7 +66,7 @@ test "fold emits once at the end, also of no items, and its seed is a value" {
 }
 
 test "take and skip count, and their counts are values" {
-    for ([_]usize{ 0, 1, 2, 9 }) |n| {
+    inline for ([_]usize{ 0, 1, 2, 9 }) |n| {
         var taken: Log = .{};
         var skipped: Log = .{};
         const items = [_]u32{ 1, 2, 3 };
