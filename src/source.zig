@@ -79,9 +79,10 @@ fn Merge(Sources: type) type {
 /// The source sees a single push. Only a pipe with workers also launches
 /// its source as a task, so one error can cancel the whole group.
 pub fn Feed(Source: type, Target: type, Env: type) type {
-    const check_stop = Target.threaded or types.threaded(Source);
     return struct {
         const Self = @This();
+        pub const threaded = types.threaded(Target);
+        const check_stop = threaded or types.threaded(Source);
         src: *const Source,
         target: *Target,
         env: Env,
@@ -97,8 +98,8 @@ pub fn Feed(Source: type, Target: type, Env: type) type {
             self.signal.stop(io);
         }
 
-        pub fn launch(tasks: anytype, self: *const Self) !void {
-            try self.target.start(tasks, self.signal);
+        pub fn launch(tasks: anytype, self: *const Self, p: anytype, deps: anytype) !void {
+            try core.create(self.target, p, deps, tasks, self.signal);
             try tasks.spawn(run, .{ self, &tasks.aborted });
         }
 

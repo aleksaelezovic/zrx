@@ -172,6 +172,9 @@ test "all operators and compositions have the same pipe methods" {
         inline for (.{ "push", "finish", "withMetadata", "run" }) |method| {
             try std.testing.expect(@hasDecl(@TypeOf(named), method));
         }
+        inline for (.{ "bind", "start", "Bound", "Output" }) |method| {
+            try std.testing.expect(!@hasDecl(@TypeOf(named), method));
+        }
         try std.testing.expect(p.metadata.get("purpose") == null);
         try std.testing.expectEqualStrings("audit", named.metadata.get("purpose"));
     }
@@ -234,5 +237,26 @@ test "runtime settings and metadata survive routing, workers and a join" {
         var log: Log = .{};
         try total.run(items, .{ std.testing.io, &log });
         try log.expect(&.{expected});
+    }
+}
+
+test "state is created once per occurrence and worker, even on empty input" {
+    const Probe = struct {
+        fn State(_: type, Initial: type) type {
+            return Initial;
+        }
+        pub fn init(initial: @This(), env: anytype) @This() {
+            const call = z.Bound(support.count, &.{u32}).init(env);
+            call.call(.{0}) catch unreachable;
+            return initial;
+        }
+    };
+    const probe = z.step("probe", Probe{}, .{ .bind = Probe.State, .push = forward });
+    const p = z.pipe(.{ probe, z.branch(.{ z.queue(1, probe), z.concurrent(2, probe) }), z.drain() });
+    const items = [_]u32{ 1, 2, 3, 4 };
+    for ([_][]const u32{ items[0..0], &items }) |input| {
+        var calls: support.Count = .{};
+        try p.run(z.fromSlice(input), .{ std.testing.io, &calls });
+        try std.testing.expectEqual(4, calls.get());
     }
 }

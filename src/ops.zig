@@ -50,7 +50,7 @@ fn discard(_: anytype) void {}
 fn Unary(comptime action: enum { map, tap, filter, takeWhile, forEach, drain }, comptime f: anytype) type {
     const name: []const u8 = @tagName(action);
     const Step = struct {
-        fn bind(In: type, _: type) type {
+        pub fn State(In: type, _: type) type {
             const Call = di.Bound(f, &.{In});
             const Out = types.stepOutput(action, In, Call.Output);
             return struct {
@@ -64,7 +64,7 @@ fn Unary(comptime action: enum { map, tap, filter, takeWhile, forEach, drain }, 
             };
         }
 
-        fn push(s: anytype, item: anytype, down: anytype) !Flow {
+        pub fn push(s: anytype, item: anytype, down: anytype) !Flow {
             if (action == .takeWhile and s.stopped) return .done;
             const result = try s.call.call(.{item});
             switch (action) {
@@ -80,10 +80,10 @@ fn Unary(comptime action: enum { map, tap, filter, takeWhile, forEach, drain }, 
             }
         }
     };
-    return Pipe.init(.{ .name = name }, void, .{ .bind = Step.bind, .push = Step.push });
+    return Pipe.init(.{ .name = name }, void, Step);
 }
 
-pub fn take(n: usize) Pipe.init(.{ .name = "take" }, usize, .{ .push = takeOne }) {
+pub fn take(n: usize) Pipe.Step("take", usize, .{ .push = takeOne }) {
     return .{ .state = n };
 }
 fn takeOne(left: *usize, item: anytype, down: anytype) !Flow {
@@ -93,7 +93,7 @@ fn takeOne(left: *usize, item: anytype, down: anytype) !Flow {
     return if (left.* == 0) .done else .more;
 }
 
-pub fn skip(n: usize) Pipe.init(.{ .name = "skip" }, usize, .{ .push = skipOne }) {
+pub fn skip(n: usize) Pipe.Step("skip", usize, .{ .push = skipOne }) {
     return .{ .state = n };
 }
 fn skipOne(left: *usize, item: anytype, down: anytype) !Flow {
@@ -102,7 +102,7 @@ fn skipOne(left: *usize, item: anytype, down: anytype) !Flow {
     return .more;
 }
 
-pub fn flatten() Pipe.init(.{ .name = "flatten" }, void, .{ .push = flattenAll, .output = types.element }) {
+pub fn flatten() Pipe.Step("flatten", void, .{ .push = flattenAll, .output = types.element }) {
     return .{ .state = {} };
 }
 fn flattenAll(_: *void, items: anytype, down: anytype) !Flow {
@@ -121,7 +121,7 @@ fn Reduce(comptime mode: enum { scan, fold }, Seed: type, comptime f: anytype) t
     const name: []const u8 = @tagName(mode);
     const A = types.Accumulator(name, Seed, f);
     const Reducer = struct {
-        fn bind(In: type, _: type) type {
+        pub fn State(In: type, _: type) type {
             const Call = di.Bound(f, &.{ A, In });
             if (Call.Output != A)
                 @compileError(name ++ " expects a reducer that returns its state, a " ++ @typeName(A) ++ ", found one that returns " ++ @typeName(Call.Output));
@@ -135,17 +135,17 @@ fn Reduce(comptime mode: enum { scan, fold }, Seed: type, comptime f: anytype) t
             };
         }
 
-        fn push(s: anytype, item: anytype, down: anytype) !Flow {
+        pub fn push(s: anytype, item: anytype, down: anytype) !Flow {
             s.value = try s.call.call(.{ s.value, item });
             if (mode == .scan) return down.push(s.value);
             return .more;
         }
 
-        fn finish(s: anytype, down: anytype) !void {
+        pub fn finish(s: anytype, down: anytype) !void {
             if (mode == .fold) _ = try down.push(s.value);
         }
     };
-    return Pipe.init(.{ .name = name }, A, .{ .bind = Reducer.bind, .push = Reducer.push, .finish = Reducer.finish });
+    return Pipe.init(.{ .name = name }, A, Reducer);
 }
 
 /// A route chooses the first matching case, even if the case has stopped.
@@ -175,7 +175,7 @@ pub fn route(cases: anytype) Split(true, @TypeOf(cases)) {
 
 fn Split(comptime first: bool, Cases: type) type {
     const Paths = struct {
-        fn bind(In: type, _: type) type {
+        pub fn State(In: type, _: type) type {
             const layout = types.paths(In, Cases, first);
             return struct {
                 pub const Output = layout.Output;
@@ -185,22 +185,17 @@ fn Split(comptime first: bool, Cases: type) type {
                 open: std.StaticBitSet(types.fields(Cases).len) = .full,
                 join: Pipe.Join(types.fields(Cases).len, threaded),
 
-                pub fn init(arms: Cases, env: anytype) @This() {
-                    var s: @This() = .{ .paths = undefined, .tests = undefined, .join = .init(env) };
+                pub fn initInPlace(s: *@This(), arms: Cases, env: anytype, tasks: anytype, down: anytype) !void {
+                    s.* = .{ .paths = undefined, .tests = undefined, .join = .init(env) };
                     inline for (arms, 0..) |arm, i| {
                         if (first and !@TypeOf(arm).always) s.tests[i] = .init(env);
-                        s.paths[i] = Pipe.asPipe(if (first) arm.pipe else arm).bind(In, env);
+                        try Pipe.create(&s.paths[i], if (first) arm.pipe else arm, env, tasks, s.join.to(i, down));
                     }
-                    return s;
                 }
             };
         }
 
-        fn start(s: anytype, tasks: anytype, down: anytype) !void {
-            inline for (&s.paths, 0..) |*path, i| try path.start(tasks, s.join.to(i, down));
-        }
-
-        fn push(s: anytype, item: anytype, down: anytype) !Flow {
+        pub fn push(s: anytype, item: anytype, down: anytype) !Flow {
             if (s.open.eql(.empty) or s.join.stopped()) return .done;
             inline for (&s.paths, 0..) |*path, i| {
                 if (!first or @TypeOf(s.tests[i]) == void or try s.tests[i].call(.{item})) {
@@ -218,16 +213,11 @@ fn Split(comptime first: bool, Cases: type) type {
             return .more;
         }
 
-        fn finish(s: anytype, down: anytype) !void {
+        pub fn finish(s: anytype, down: anytype) !void {
             inline for (&s.paths, 0..) |*path, i| if (s.open.isSet(i)) try path.finish(s.join.to(i, down));
         }
     };
-    return Pipe.init(.{ .name = if (first) "route" else "branch" }, Cases, .{
-        .bind = Paths.bind,
-        .start = Paths.start,
-        .push = Paths.push,
-        .finish = Paths.finish,
-    });
+    return Pipe.init(.{ .name = if (first) "route" else "branch" }, Cases, Paths);
 }
 
 /// One consumer, up to capacity items waiting.
@@ -243,11 +233,11 @@ pub fn concurrent(comptime count: usize, ops: anytype) Workers("concurrent", cou
 fn Workers(comptime name: []const u8, comptime capacity: usize, comptime count: usize, Ops: type) type {
     if (capacity == 0) @compileError(name ++ " expects a count of at least 1");
     const Pool = struct {
-        fn bind(In: type, _: type) type {
+        pub fn State(In: type, _: type) type {
             if (@sizeOf(In) == 0) @compileError(name ++ " buffers its items, and a " ++ @typeName(In) ++ " has no size");
-            const Child = types.AsPipe(Ops).Bound(In);
+            const Child = types.Instance(Ops, In);
             return struct {
-                pub const Output = Child.Output(In);
+                pub const Output = types.output(Child, In);
                 pub const threaded = true;
                 slots: [capacity]In = undefined,
                 input: Io.Queue(In) = undefined,
@@ -257,25 +247,19 @@ fn Workers(comptime name: []const u8, comptime capacity: usize, comptime count: 
                 drained: Io.Event = .unset,
                 aborted: *Io.Event = undefined,
 
-                pub fn init(ops: Ops, env: anytype) @This() {
-                    var s: @This() = .{ .children = undefined, .join = .init(env) };
-                    for (&s.children) |*child| child.* = Pipe.asPipe(ops).bind(In, env);
-                    return s;
+                pub fn initInPlace(s: *@This(), ops: Ops, env: anytype, tasks: anytype, down: anytype) !void {
+                    s.* = .{ .children = undefined, .join = .init(env), .aborted = &tasks.aborted };
+                    s.input = .init(&s.slots);
+                    for (&s.children, 0..) |*child, i| {
+                        const out = s.join.to(i, down);
+                        try Pipe.create(child, ops, env, tasks, out);
+                        try tasks.spawn(work, .{ s, child, out });
+                    }
                 }
             };
         }
 
-        fn start(s: anytype, tasks: anytype, down: anytype) !void {
-            s.input = .init(&s.slots);
-            s.aborted = &tasks.aborted;
-            for (&s.children, 0..) |*child, i| {
-                const out = s.join.to(i, down);
-                try child.start(tasks, out);
-                try tasks.spawn(work, .{ s, child, out });
-            }
-        }
-
-        fn push(s: anytype, item: anytype, _: anytype) !Flow {
+        pub fn push(s: anytype, item: anytype, _: anytype) !Flow {
             // A handler may have consumed cancellation before this push.
             if (s.aborted.isSet()) return error.Canceled;
             s.input.putOne(s.join.io, item) catch |err| switch (err) {
@@ -310,16 +294,11 @@ fn Workers(comptime name: []const u8, comptime capacity: usize, comptime count: 
             }
         }
 
-        fn finish(s: anytype, _: anytype) !void {
+        pub fn finish(s: anytype, _: anytype) !void {
             s.input.close(s.join.io);
             if (s.aborted.isSet()) return error.Canceled;
             try s.drained.wait(s.join.io);
         }
     };
-    return Pipe.init(.{ .name = name, .capacity = capacity, .workers = count }, Ops, .{
-        .bind = Pool.bind,
-        .start = Pool.start,
-        .push = Pool.push,
-        .finish = Pool.finish,
-    });
+    return Pipe.init(.{ .name = name, .capacity = capacity, .workers = count }, Ops, Pool);
 }
