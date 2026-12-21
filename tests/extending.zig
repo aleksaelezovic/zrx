@@ -8,7 +8,7 @@ const store = support.store;
 const add = support.add;
 const even = support.even;
 
-/// A custom step is just a state struct with a push method.
+/// A step returns the item to emit, or skips it.
 fn every(n: usize) z.Pipe(Period) {
     return .step(.{ .n = n });
 }
@@ -17,27 +17,24 @@ const Period = struct {
     n: usize,
     seen: usize = 0,
 
-    pub fn push(self: *Period, item: anytype, down: anytype) !z.Flow {
+    pub fn step(self: *Period, item: anytype, _: anytype) !z.Step(@TypeOf(item)) {
         self.seen += 1;
-        if (self.seen % self.n != 0) return .more;
-        return down.push(item);
+        return if (self.seen % self.n == 0) .{ .item = item } else .{};
     }
 };
 
-/// This step needs the input type for its held item and a bound handler.
+/// This pipe needs the input type for its held item.
 /// If it ends on an odd item, it pairs that item with itself.
-const pairwise = z.Pipe(Pair).step(.{});
+const pairwise = z.Pipe(Pair).init(.{});
 
 const Pair = struct {
     pub fn For(In: type) type {
-        const Call = z.Bound(scaledSum, &.{ In, In });
         return struct {
-            pub const Output = Call.Output;
-            call: Call,
+            pub const Output = u32;
             held: ?In = null,
 
-            pub fn init(_: Pair, env: anytype) @This() {
-                return .{ .call = .init(env) };
+            pub fn init(_: Pair, _: anytype) @This() {
+                return .{};
             }
 
             pub fn push(s: *@This(), item: In, down: anytype) !z.Flow {
@@ -46,11 +43,11 @@ const Pair = struct {
                     return .more;
                 };
                 s.held = null;
-                return down.push(try s.call.call(.{ first, item }));
+                return down.push(try down.call(scaledSum, .{ first, item }));
             }
 
             pub fn finish(s: *@This(), down: anytype) !void {
-                if (s.held) |last| _ = try down.push(try s.call.call(.{ last, last }));
+                if (s.held) |last| _ = try down.push(try down.call(scaledSum, .{ last, last }));
             }
         };
     }
@@ -74,22 +71,17 @@ const Counter = struct {
 
 /// Passes every item on and, when its input has ended, pushes one more
 /// and records the answer.
-const late = z.Pipe(Late).step(.{ .last = 3 });
+const late = z.Pipe(Late).init(.{ .last = 3 });
 
 const Late = struct {
     last: u32,
-    call: z.Bound(note, &.{z.Flow}) = undefined,
-
-    pub fn init(initial: Late, env: anytype) Late {
-        return .{ .last = initial.last, .call = .init(env) };
-    }
 
     pub fn push(_: *Late, item: u32, down: anytype) !z.Flow {
         return down.push(item);
     }
 
     pub fn finish(self: *Late, down: anytype) !void {
-        try self.call.call(.{try down.push(self.last)});
+        try down.call(note, .{try down.push(self.last)});
     }
 };
 
@@ -246,9 +238,8 @@ test "runtime settings and metadata survive routing, workers and a join" {
 
 test "state is created once per occurrence and worker, even on empty input" {
     const Probe = struct {
-        pub fn init(initial: @This(), env: anytype) @This() {
-            const call = z.Bound(support.count, &.{u32}).init(env);
-            call.call(.{0}) catch unreachable;
+        pub fn init(initial: @This(), ctx: anytype) @This() {
+            support.count(ctx.get(*support.Count), 0);
             return initial;
         }
 
@@ -256,7 +247,7 @@ test "state is created once per occurrence and worker, even on empty input" {
             return down.push(item);
         }
     };
-    const probe = z.Pipe(Probe).step(.{});
+    const probe = z.Pipe(Probe).init(.{});
     const p = z.pipe(.{ probe, z.branch(.{ z.queue(1, probe), z.concurrent(2, probe) }), z.drain() });
     const items = [_]u32{ 1, 2, 3, 4 };
     for ([_][]const u32{ items[0..0], &items }) |input| {
@@ -264,4 +255,75 @@ test "state is created once per occurrence and worker, even on empty input" {
         try p.run(z.fromSlice(input), .{ std.testing.io, &calls });
         try std.testing.expectEqual(4, calls.get());
     }
+}
+
+test "a step controls emission and stopping independently, including late pushes" {
+    const Select = struct {
+        pub const metadata = .{ .name = "select" };
+
+        pub fn step(_: *@This(), item: u32, ctx: anytype) !z.Step(u32) {
+            try ctx.call(support.count, .{item});
+            return switch (item) {
+                0 => .{},
+                1 => .{ .item = 10 },
+                2 => .{ .item = 20, .flow = .done },
+                else => .{ .flow = .done },
+            };
+        }
+    };
+    const select = z.Pipe(Select).step(.{});
+    try std.testing.expectEqualStrings("select", select.metadata.get("name"));
+    const p = z.pipe(.{ late, select, z.forEach(store) });
+    for ([_]u32{ 2, 3 }) |last| {
+        var log: Log = .{};
+        var answer: Answer = .{};
+        var calls: support.Count = .{};
+        try p.run(z.fromSlice(&[_]u32{ 0, 1, last, 1 }), .{ &log, &calls, &answer });
+        try log.expect(if (last == 2) &.{ 10, 20 } else &.{10});
+        try std.testing.expectEqual(3, calls.get());
+        try std.testing.expectEqual(z.Flow.done, answer.flow.?);
+    }
+}
+
+test "a null item is emitted and a skipped item is absent" {
+    const Maybe = struct {
+        fn optional(item: u32) ?u32 {
+            return if (item == 0) null else item;
+        }
+
+        fn keep(item: ?u32) bool {
+            return item != 1;
+        }
+
+        fn value(item: ?u32) u32 {
+            return item orelse 42;
+        }
+    };
+    var log: Log = .{};
+    const p = z.pipe(.{ z.map(Maybe.optional), z.filter(Maybe.keep), z.map(Maybe.value), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 0, 1, 2 }), .{&log});
+    try log.expect(&.{ 42, 2 });
+}
+
+test "generic steps and route predicates share typed dependencies across workers and runs" {
+    const Handlers = struct {
+        fn matches(scale: Scale, item: anytype) bool {
+            return item < scale.by;
+        }
+
+        fn scaleTwice(a: Scale, b: Scale, item: anytype) u32 {
+            return item * a.by * b.by;
+        }
+    };
+    const transform = z.map(Handlers.scaleTwice);
+    try std.testing.expectEqual(0, @sizeOf(@TypeOf(transform)));
+    const p = z.pipe(.{
+        z.concurrent(2, z.route(.{z.when(Handlers.matches, transform)})),
+        z.fold(0, add),
+        z.forEach(store),
+    });
+    var log: Log = .{};
+    try p.run(z.fromSlice(&[_]u8{ 1, 2, 3 }), .{ Scale{ .by = 2 }, std.testing.io, &log });
+    try p.run(z.fromSlice(&[_]u16{ 2, 3, 4 }), .{ &log, std.testing.io, Scale{ .by = 4 } });
+    try log.expect(&.{ 4, 80 });
 }

@@ -19,7 +19,7 @@ pub fn fields(T: type) []const type {
 pub fn Target(P: type, S: type, Env: type) type {
     if (!isSource(S))
         @compileError("run expects a source first, such as fromSlice(items), found " ++ @typeName(S));
-    di.assertDependencies(Env);
+    if (!isTuple(Env)) @compileError("run expects a tuple of dependencies, found " ++ @typeName(Env));
     const T = Instance(P, S.Item);
     const Out = output(T, S.Item);
     if (Out != End)
@@ -31,15 +31,16 @@ pub fn isSource(S: type) bool {
     return decl(S, "Item") and decl(S, "run");
 }
 
-/// Only specialize a state when its storage or handler depends on In.
+/// Only specialize a state when its storage depends on In.
 pub fn Instance(Op: type, In: type) type {
     const P = if (isTuple(Op)) @TypeOf(core.pipe(@as(Op, undefined))) else Op;
     if (!decl(P, "step") or !@hasField(P, "state"))
         @compileError("expected a pipe or a tuple of pipes, found " ++ @typeName(Op));
     const S = @FieldType(P, "state");
     const State = if (@hasDecl(S, "For")) S.For(In) else S;
-    if (!decl(State, "push")) @compileError("a pipe state needs pub fn push(self, item, down), missing on " ++ @typeName(State));
-    return core.WithMetadata(State, @as(P, undefined).metadata);
+    const step = decl(State, "step");
+    if (step == decl(State, "push")) @compileError("define exactly one of step or push on " ++ @typeName(State));
+    return core.WithMetadata(State, @as(P, undefined).metadata, step);
 }
 
 pub fn output(P: type, In: type) type {
@@ -48,7 +49,9 @@ pub fn output(P: type, In: type) type {
     return if (@TypeOf(S.Output) == type) S.Output else S.Output(In);
 }
 
-pub fn chain(In: type, Ops: type) struct { Tuple: type, Output: type } {
+const Layout = struct { Tuple: type, Output: type };
+
+pub fn chain(In: type, Ops: type) Layout {
     if (!isTuple(Ops) or fields(Ops).len == 0) @compileError("pipe expects a tuple of at least one pipe, found " ++ @typeName(Ops));
     var children: [fields(Ops).len]type = undefined;
     var T = In;
@@ -99,7 +102,7 @@ pub fn Accumulator(comptime name: []const u8, Seed: type, comptime f: anytype) t
     return A;
 }
 
-pub fn paths(comptime name: []const u8, In: type, Ops: type) struct { Tuple: type, Output: type } {
+pub fn paths(comptime name: []const u8, In: type, Ops: type) Layout {
     if (!isTuple(Ops) or fields(Ops).len == 0)
         @compileError("branch expects a tuple of at least one pipe, found " ++ @typeName(Ops));
     var children: [fields(Ops).len]type = undefined;
@@ -116,21 +119,18 @@ pub fn paths(comptime name: []const u8, In: type, Ops: type) struct { Tuple: typ
     return .{ .Tuple = @Tuple(&children), .Output = Out };
 }
 
-pub fn route(In: type, Cases: type) struct { Tuple: type, Tests: type, Output: type } {
+pub fn route(In: type, Cases: type) Layout {
     if (!isTuple(Cases) or fields(Cases).len == 0)
         @compileError("route expects a tuple of at least one case, found " ++ @typeName(Cases));
     const cases = fields(Cases);
     var pipes: [cases.len]type = undefined;
-    var predicates: [cases.len]type = undefined;
     for (cases, 0..) |C, i| {
         if (!decl(C, "predicate")) @compileError("route expects cases: wrap each pipe in when(predicate, pipe) or otherwise(pipe)");
         if (C.always and i + 1 < cases.len) @compileError("otherwise takes every item, so no case after it is reached: put it last");
-        predicates[i] = if (C.always) void else di.Bound(C.predicate, &.{In});
-        if (!C.always) assertPredicate("when", predicates[i].Output);
+        if (!C.always) assertPredicate("when", di.Output(C.predicate, &.{In}));
         pipes[i] = @FieldType(C, "pipe");
     }
-    const arms = paths("route", In, @Tuple(&pipes));
-    return .{ .Tuple = arms.Tuple, .Tests = @Tuple(&predicates), .Output = arms.Output };
+    return paths("route", In, @Tuple(&pipes));
 }
 
 /// Only composite states own tasks. Plain user data is never inspected.

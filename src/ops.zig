@@ -6,11 +6,11 @@
 //! Each occurrence gets fresh state. Use `p.metadata.get("purpose")` at compile
 //! time. A missing key yields null.
 //!
-//! For a custom step, return Pipe(MyState) and construct it with .step(initial).
-//! MyState.push(item, down) returns !Flow. Optional finish(down) emits final
-//! values. Output defaults to the input type. Set Output to a type, End for
-//! a sink, or a function of the input type. For(In) can specialize the state
-//! itself when run sees the source. See take, flatten and map below.
+//! .step(initial) turns step(self, item, ctx) !Step(T) into a pipe.
+//! .init(initial) accepts a custom push(self, item, ctx) !Flow instead.
+//! Both can finish(ctx). Use ctx.get(T) or ctx.call(handler, .{item}) for DI.
+//! Output defaults to the input type. Declare Output as a type, a function
+//! of the input type or End for a sink. For(In) specializes storage if needed.
 //!
 //! Branch sends each item to every live path. Route takes the first match.
 //! Paths that emit values share one downstream input. Queue and concurrent
@@ -30,7 +30,7 @@ pub const merge = sources.merge;
 pub const Stop = core.Stop;
 pub const Flow = core.Flow;
 pub const End = core.End;
-pub const Bound = di.Bound;
+pub const Step = core.Step;
 
 pub fn map(comptime f: anytype) Pipe(Map(f)) {
     return .step(.{});
@@ -38,50 +38,32 @@ pub fn map(comptime f: anytype) Pipe(Map(f)) {
 
 fn Map(comptime f: anytype) type {
     return struct {
-        pub const info = .{ .name = "map" };
+        pub const metadata = .{ .name = "map" };
 
-        pub fn For(In: type) type {
-            const Call = di.Bound(f, &.{In});
-            types.assertMap(Call.Output);
-            return struct {
-                pub const Output = Call.Output;
-                handler: Call,
+        pub fn Output(In: type) type {
+            const Out = di.Output(f, &.{In});
+            types.assertMap(Out);
+            return Out;
+        }
 
-                pub fn init(_: Map(f), env: anytype) @This() {
-                    return .{ .handler = .init(env) };
-                }
-
-                pub fn push(self: *@This(), item: In, down: anytype) !Flow {
-                    return down.push(try self.handler.call(.{item}));
-                }
-            };
+        pub fn step(_: *@This(), item: anytype, ctx: anytype) !Step(Output(@TypeOf(item))) {
+            return .{ .item = try ctx.call(f, .{item}) };
         }
     };
 }
 
-pub fn filter(comptime f: anytype) Pipe(Filter(f)) {
+pub fn filter(comptime predicate: anytype) Pipe(Filter(predicate)) {
     return .step(.{});
 }
 
-fn Filter(comptime f: anytype) type {
+fn Filter(comptime predicate: anytype) type {
     return struct {
-        pub const info = .{ .name = "filter" };
+        pub const metadata = .{ .name = "filter" };
 
-        pub fn For(In: type) type {
-            const Call = di.Bound(f, &.{In});
-            types.assertPredicate("filter", Call.Output);
-            return struct {
-                handler: Call,
-
-                pub fn init(_: Filter(f), env: anytype) @This() {
-                    return .{ .handler = .init(env) };
-                }
-
-                pub fn push(self: *@This(), item: In, down: anytype) !Flow {
-                    if (try self.handler.call(.{item})) return down.push(item);
-                    return .more;
-                }
-            };
+        pub fn step(_: *@This(), item: anytype, ctx: anytype) !Step(@TypeOf(item)) {
+            const pass = try ctx.call(predicate, .{item});
+            comptime types.assertPredicate("filter", @TypeOf(pass));
+            return if (pass) .{ .item = item } else .{};
         }
     };
 }
@@ -92,53 +74,28 @@ pub fn tap(comptime f: anytype) Pipe(Tap(f)) {
 
 fn Tap(comptime f: anytype) type {
     return struct {
-        pub const info = .{ .name = "tap" };
+        pub const metadata = .{ .name = "tap" };
 
-        pub fn For(In: type) type {
-            const Call = di.Bound(f, &.{In});
-            types.assertEffect("tap", Call.Output);
-            return struct {
-                handler: Call,
-
-                pub fn init(_: Tap(f), env: anytype) @This() {
-                    return .{ .handler = .init(env) };
-                }
-
-                pub fn push(self: *@This(), item: In, down: anytype) !Flow {
-                    try self.handler.call(.{item});
-                    return down.push(item);
-                }
-            };
+        pub fn step(_: *@This(), item: anytype, ctx: anytype) !Step(@TypeOf(item)) {
+            const result = try ctx.call(f, .{item});
+            comptime types.assertEffect("tap", @TypeOf(result));
+            return .{ .item = item };
         }
     };
 }
 
-pub fn takeWhile(comptime f: anytype) Pipe(TakeWhile(f)) {
+pub fn takeWhile(comptime predicate: anytype) Pipe(TakeWhile(predicate)) {
     return .step(.{});
 }
 
-fn TakeWhile(comptime f: anytype) type {
+fn TakeWhile(comptime predicate: anytype) type {
     return struct {
-        pub const info = .{ .name = "takeWhile" };
+        pub const metadata = .{ .name = "takeWhile" };
 
-        pub fn For(In: type) type {
-            const Call = di.Bound(f, &.{In});
-            types.assertPredicate("takeWhile", Call.Output);
-            return struct {
-                handler: Call,
-                stopped: bool = false,
-
-                pub fn init(_: TakeWhile(f), env: anytype) @This() {
-                    return .{ .handler = .init(env) };
-                }
-
-                pub fn push(self: *@This(), item: In, down: anytype) !Flow {
-                    if (self.stopped) return .done;
-                    if (try self.handler.call(.{item})) return down.push(item);
-                    self.stopped = true;
-                    return .done;
-                }
-            };
+        pub fn step(_: *@This(), item: anytype, ctx: anytype) !Step(@TypeOf(item)) {
+            const pass = try ctx.call(predicate, .{item});
+            comptime types.assertPredicate("takeWhile", @TypeOf(pass));
+            return if (pass) .{ .item = item } else .{ .flow = .done };
         }
     };
 }
@@ -149,24 +106,13 @@ pub fn forEach(comptime f: anytype) Pipe(ForEach(f)) {
 
 fn ForEach(comptime f: anytype) type {
     return struct {
-        pub const info = .{ .name = "forEach" };
+        pub const metadata = .{ .name = "forEach" };
+        pub const Output = End;
 
-        pub fn For(In: type) type {
-            const Call = di.Bound(f, &.{In});
-            types.assertEffect("forEach", Call.Output);
-            return struct {
-                pub const Output = End;
-                handler: Call,
-
-                pub fn init(_: ForEach(f), env: anytype) @This() {
-                    return .{ .handler = .init(env) };
-                }
-
-                pub fn push(self: *@This(), item: In, _: anytype) !Flow {
-                    try self.handler.call(.{item});
-                    return .more;
-                }
-            };
+        pub fn step(_: *@This(), item: anytype, ctx: anytype) !Step(void) {
+            const result = try ctx.call(f, .{item});
+            comptime types.assertEffect("forEach", @TypeOf(result));
+            return .{};
         }
     };
 }
@@ -176,11 +122,11 @@ pub fn drain() Pipe(Drain) {
 }
 
 const Drain = struct {
-    pub const info = .{ .name = "drain" };
+    pub const metadata = .{ .name = "drain" };
     pub const Output = End;
 
-    pub fn push(_: *Drain, _: anytype, _: anytype) !Flow {
-        return .more;
+    pub fn step(_: *Drain, _: anytype, _: anytype) !Step(void) {
+        return .{};
     }
 };
 
@@ -189,14 +135,13 @@ pub fn take(n: usize) Pipe(Take) {
 }
 
 const Take = struct {
-    pub const info = .{ .name = "take" };
+    pub const metadata = .{ .name = "take" };
     remaining: usize,
 
-    pub fn push(self: *Take, item: anytype, down: anytype) !Flow {
-        if (self.remaining == 0) return .done;
+    pub fn step(self: *Take, item: anytype, _: anytype) !Step(@TypeOf(item)) {
+        if (self.remaining == 0) return .{ .flow = .done };
         self.remaining -= 1;
-        if (try down.push(item) == .done) return .done;
-        return if (self.remaining == 0) .done else .more;
+        return .{ .item = item, .flow = if (self.remaining == 0) .done else .more };
     }
 };
 
@@ -205,22 +150,22 @@ pub fn skip(n: usize) Pipe(Skip) {
 }
 
 const Skip = struct {
-    pub const info = .{ .name = "skip" };
+    pub const metadata = .{ .name = "skip" };
     remaining: usize,
 
-    pub fn push(self: *Skip, item: anytype, down: anytype) !Flow {
-        if (self.remaining == 0) return down.push(item);
+    pub fn step(self: *Skip, item: anytype, _: anytype) !Step(@TypeOf(item)) {
+        if (self.remaining == 0) return .{ .item = item };
         self.remaining -= 1;
-        return .more;
+        return .{};
     }
 };
 
 pub fn flatten() Pipe(Flatten) {
-    return .step(.{});
+    return .init(.{});
 }
 
 const Flatten = struct {
-    pub const info = .{ .name = "flatten" };
+    pub const metadata = .{ .name = "flatten" };
     pub const Output = types.element;
 
     pub fn push(_: *Flatten, items: anytype, down: anytype) !Flow {
@@ -230,67 +175,45 @@ const Flatten = struct {
 };
 
 pub fn scan(seed: anytype, comptime f: anytype) Pipe(Scan(@TypeOf(seed), f)) {
-    return .step(.{ .seed = seed });
+    return .step(.{ .value = seed });
 }
 
 fn Scan(Seed: type, comptime f: anytype) type {
     const A = types.Accumulator("scan", Seed, f);
     return struct {
-        pub const info = .{ .name = "scan" };
-        seed: A,
+        pub const metadata = .{ .name = "scan" };
+        pub const Output = A;
+        value: A,
 
-        pub fn For(In: type) type {
-            const Call = di.Bound(f, &.{ A, In });
-            types.assertReducer("scan", A, Call.Output);
-            return struct {
-                pub const Output = A;
-                value: A,
-                handler: Call,
-
-                pub fn init(initial: Scan(Seed, f), env: anytype) @This() {
-                    return .{ .value = initial.seed, .handler = .init(env) };
-                }
-
-                pub fn push(self: *@This(), item: In, down: anytype) !Flow {
-                    self.value = try self.handler.call(.{ self.value, item });
-                    return down.push(self.value);
-                }
-            };
+        pub fn step(self: *@This(), item: anytype, ctx: anytype) !Step(A) {
+            const next = try ctx.call(f, .{ self.value, item });
+            comptime types.assertReducer("scan", A, @TypeOf(next));
+            self.value = next;
+            return .{ .item = next };
         }
     };
 }
 
 pub fn fold(seed: anytype, comptime f: anytype) Pipe(Fold(@TypeOf(seed), f)) {
-    return .step(.{ .seed = seed });
+    return .init(.{ .value = seed });
 }
 
 fn Fold(Seed: type, comptime f: anytype) type {
     const A = types.Accumulator("fold", Seed, f);
     return struct {
-        pub const info = .{ .name = "fold" };
-        seed: A,
+        pub const metadata = .{ .name = "fold" };
+        pub const Output = A;
+        value: A,
 
-        pub fn For(In: type) type {
-            const Call = di.Bound(f, &.{ A, In });
-            types.assertReducer("fold", A, Call.Output);
-            return struct {
-                pub const Output = A;
-                value: A,
-                handler: Call,
+        pub fn push(self: *@This(), item: anytype, ctx: anytype) !Flow {
+            const next = try ctx.call(f, .{ self.value, item });
+            comptime types.assertReducer("fold", A, @TypeOf(next));
+            self.value = next;
+            return .more;
+        }
 
-                pub fn init(initial: Fold(Seed, f), env: anytype) @This() {
-                    return .{ .value = initial.seed, .handler = .init(env) };
-                }
-
-                pub fn push(self: *@This(), item: In, _: anytype) !Flow {
-                    self.value = try self.handler.call(.{ self.value, item });
-                    return .more;
-                }
-
-                pub fn finish(self: *@This(), down: anytype) !void {
-                    _ = try down.push(self.value);
-                }
-            };
+        pub fn finish(self: *@This(), ctx: anytype) !void {
+            _ = try ctx.push(self.value);
         }
     };
 }
@@ -313,12 +236,12 @@ fn Case(comptime f: anytype, P: type) type {
 }
 
 pub fn branch(paths: anytype) Pipe(Branch(@TypeOf(paths))) {
-    return .step(.{ .paths = paths });
+    return .init(.{ .paths = paths });
 }
 
 fn Branch(Ops: type) type {
     return struct {
-        pub const info = .{ .name = "branch" };
+        pub const metadata = .{ .name = "branch" };
         paths: Ops,
 
         pub fn For(In: type) type {
@@ -328,10 +251,10 @@ fn Branch(Ops: type) type {
                 pub const threaded = types.threaded(layout.Tuple);
                 paths: Paths(layout.Tuple),
 
-                pub fn initInPlace(self: *@This(), initial: Branch(Ops), env: anytype, tasks: anytype, down: anytype) !void {
-                    self.paths = .{ .join = .init(env) };
+                pub fn initInPlace(self: *@This(), initial: Branch(Ops), tasks: anytype, down: anytype) !void {
+                    self.paths = .{ .join = .init(down) };
                     inline for (initial.paths, 0..) |path, i|
-                        try core.create(&self.paths.pipes[i], path, env, tasks, self.paths.join.to(i, down));
+                        try core.create(&self.paths.pipes[i], path, tasks, self.paths.join.to(i, down));
                 }
 
                 pub fn push(self: *@This(), item: In, down: anytype) !Flow {
@@ -350,12 +273,12 @@ fn Branch(Ops: type) type {
 }
 
 pub fn route(cases: anytype) Pipe(Route(@TypeOf(cases))) {
-    return .step(.{ .cases = cases });
+    return .init(.{ .cases = cases });
 }
 
 fn Route(Cases: type) type {
     return struct {
-        pub const info = .{ .name = "route" };
+        pub const metadata = .{ .name = "route" };
         cases: Cases,
 
         pub fn For(In: type) type {
@@ -364,20 +287,18 @@ fn Route(Cases: type) type {
                 pub const Output = layout.Output;
                 pub const threaded = types.threaded(layout.Tuple);
                 paths: Paths(layout.Tuple),
-                tests: layout.Tests,
 
-                pub fn initInPlace(self: *@This(), initial: Route(Cases), env: anytype, tasks: anytype, down: anytype) !void {
-                    self.paths = .{ .join = .init(env) };
+                pub fn initInPlace(self: *@This(), initial: Route(Cases), tasks: anytype, down: anytype) !void {
+                    self.paths = .{ .join = .init(down) };
                     inline for (initial.cases, 0..) |case, i| {
-                        if (!@TypeOf(case).always) self.tests[i] = .init(env);
-                        try core.create(&self.paths.pipes[i], case.pipe, env, tasks, self.paths.join.to(i, down));
+                        try core.create(&self.paths.pipes[i], case.pipe, tasks, self.paths.join.to(i, down));
                     }
                 }
 
                 pub fn push(self: *@This(), item: In, down: anytype) !Flow {
                     if (self.paths.done()) return .done;
-                    inline for (&self.tests, 0..) |*predicate, i| {
-                        if (@TypeOf(predicate.*) == void or try predicate.call(.{item}))
+                    inline for (comptime types.fields(Cases), 0..) |C, i| {
+                        if (C.always or try down.call(C.predicate, .{item}))
                             return self.paths.push(i, item, down);
                     }
                     return .more;
@@ -422,18 +343,18 @@ fn Paths(Tuple: type) type {
 
 /// One consumer, up to capacity items waiting.
 pub fn queue(comptime capacity: usize, ops: anytype) Pipe(Queue("queue", capacity, 1, @TypeOf(ops))) {
-    return .step(.{ .ops = ops });
+    return .init(.{ .ops = ops });
 }
 
 /// Each worker gets a fresh pipe. Outputs are serialized in arrival order.
 pub fn concurrent(comptime count: usize, ops: anytype) Pipe(Queue("concurrent", count, count, @TypeOf(ops))) {
-    return .step(.{ .ops = ops });
+    return .init(.{ .ops = ops });
 }
 
 fn Queue(comptime name: []const u8, comptime capacity: usize, comptime count: usize, Ops: type) type {
     if (capacity == 0) @compileError(name ++ " expects a count of at least 1");
     return struct {
-        pub const info = .{ .name = name, .capacity = capacity, .workers = count };
+        pub const metadata = .{ .name = name, .capacity = capacity, .workers = count };
         ops: Ops,
 
         pub fn For(In: type) type {
@@ -450,12 +371,12 @@ fn Queue(comptime name: []const u8, comptime capacity: usize, comptime count: us
                 drained: Io.Event = .unset,
                 aborted: *Io.Event = undefined,
 
-                pub fn initInPlace(s: *@This(), initial: Queue(name, capacity, count, Ops), env: anytype, tasks: anytype, down: anytype) !void {
-                    s.* = .{ .children = undefined, .join = .init(env), .aborted = &tasks.aborted };
+                pub fn initInPlace(s: *@This(), initial: Queue(name, capacity, count, Ops), tasks: anytype, down: anytype) !void {
+                    s.* = .{ .children = undefined, .join = .init(down), .aborted = &tasks.aborted };
                     s.input = .init(&s.slots);
                     for (&s.children, 0..) |*child, i| {
                         const out = s.join.to(i, down);
-                        try core.create(child, initial.ops, env, tasks, out);
+                        try core.create(child, initial.ops, tasks, out);
                         try tasks.spawn(work, .{ s, child, out });
                     }
                 }

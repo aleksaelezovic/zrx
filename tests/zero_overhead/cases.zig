@@ -372,9 +372,9 @@ export fn same_annotated(ptr: [*]const u32, len: usize, seed: u64, out: *u64) vo
 // A custom step owns its state and flushes once. Its parent finishes the sink.
 const Total = struct {
     sum: u32,
-    pub fn push(self: *Total, item: u32, _: anytype) !z.Flow {
+    pub fn step(self: *Total, item: u32, _: anytype) !z.Step(u32) {
         self.sum +%= item;
-        return .more;
+        return .{};
     }
     pub fn finish(self: *Total, down: anytype) !void {
         _ = try down.push(self.sum);

@@ -8,39 +8,64 @@ const source = @import("source.zig");
 pub const Flow = enum { more, done };
 pub const End = opaque {};
 
-/// The state owns push and optionally finish. A state that needs the
-/// input type supplies For(In), resolved once when run is compiled.
+/// The outer optional controls emission, even when T itself is optional.
+pub fn Step(T: type) type {
+    return struct {
+        item: ?T = null,
+        flow: Flow = .more,
+    };
+}
+
 pub fn Pipe(State: type) type {
     var meta: Metadata = .{};
-    if (@hasDecl(State, "info")) {
-        for (std.meta.fieldNames(@TypeOf(State.info))) |key| {
-            const value = @field(State.info, key);
+    if (@hasDecl(State, "metadata")) {
+        for (std.meta.fieldNames(@TypeOf(State.metadata))) |key| {
+            const value = @field(State.metadata, key);
             meta = meta.put(key, if (std.mem.eql(u8, key, "name")) @as([]const u8, value) else value);
         }
     }
-    return WithMetadata(State, meta);
+    return WithMetadata(State, meta, false);
 }
 
-pub fn WithMetadata(State: type, comptime meta: Metadata) type {
+pub fn WithMetadata(State: type, comptime meta: Metadata, comptime remember_stop: bool) type {
     return struct {
         const Self = @This();
         state: State,
         comptime metadata: Metadata = meta,
 
+        // Only a running step remembers a local stop across pushes.
+        stopped: if (remember_stop) bool else void = if (remember_stop) false else {},
+
+        /// Emit at most one item per step and propagate either stop answer.
         pub fn step(initial: State) Self {
+            if (!@hasDecl(State, "step")) @compileError("a step needs pub fn step(self, item, ctx)");
             return .{ .state = initial };
         }
 
-        pub fn withMetadata(self: Self, comptime key: []const u8, comptime value: anytype) WithMetadata(State, meta.put(key, value)) {
-            return .step(self.state);
+        /// Use the state's own push for loops, buffering or composition.
+        pub fn init(initial: State) Self {
+            if (@hasDecl(State, "step")) @compileError("use .step(initial) for a step");
+            return .{ .state = initial };
         }
 
-        pub fn push(self: *Self, item: anytype, down: anytype) !Flow {
-            return self.state.push(item, down);
+        pub fn withMetadata(self: Self, comptime key: []const u8, comptime value: anytype) WithMetadata(State, meta.put(key, value), remember_stop) {
+            return .{ .state = self.state, .stopped = self.stopped };
         }
 
-        pub fn finish(self: *Self, down: anytype) !void {
-            if (@hasDecl(State, "finish")) try self.state.finish(down);
+        pub fn push(self: *Self, item: anytype, ctx: anytype) !Flow {
+            if (!@hasDecl(State, "step")) return self.state.push(item, ctx);
+            if (remember_stop and self.stopped) return .done;
+            const Out = comptime types.output(Self, @TypeOf(item));
+            const result: Step(if (Out == End) void else Out) = try self.state.step(item, ctx);
+            if (remember_stop) self.stopped = result.flow == .done;
+            if (Out != End) {
+                if (result.item) |value| if (try ctx.push(value) == .done) return .done;
+            }
+            return result.flow;
+        }
+
+        pub fn finish(self: *Self, ctx: anytype) !void {
+            if (@hasDecl(State, "finish")) try self.state.finish(ctx);
         }
 
         pub fn run(self: Self, src: anytype, deps: anytype) !void {
@@ -54,24 +79,25 @@ pub fn WithMetadata(State: type, comptime meta: Metadata) type {
             comptime di.assertDependencies(@TypeOf(env));
 
             const Feed = source.Feed(Source, Target, @TypeOf(env));
-            const feed = Feed{ .src = &src, .target = &p, .env = env, .signal = stop };
-            if (Feed.threaded) return runTasks(di.get(deps, Io), stop, Feed.launch, .{ &feed, self, deps });
-            try create(&p, self, deps, {}, stop);
-            try src.run(env, &feed);
-            try p.finish(stop);
+            const feed = Feed{ .src = &src, .target = &p, .ctx = .{ .deps = &env } };
+            if (Feed.threaded) return runTasks(feed.ctx.get(Io), stop, Feed.launch, .{ &feed, self });
+            try create(&p, self, {}, feed.ctx);
+            try src.run(feed.ctx, &feed);
+            try p.finish(feed.ctx);
         }
     };
 }
 
 /// Construct children in place. A queue and its consumers keep their
 /// addresses until the run has joined every worker.
-pub fn create(target: anytype, op: anytype, env: anytype, tasks: anytype, down: anytype) !void {
+pub fn create(target: anytype, op: anytype, tasks: anytype, down: anytype) !void {
     const initial = if (comptime types.isTuple(@TypeOf(op))) pipe(op).state else op.state;
     const S = @TypeOf(target.state);
+    if (@hasDecl(S, "step")) target.stopped = false;
     if (@hasDecl(S, "initInPlace")) {
-        try target.state.initInPlace(initial, env, tasks, down);
+        try target.state.initInPlace(initial, tasks, down);
     } else if (@hasDecl(S, "init")) {
-        target.state = S.init(initial, env);
+        target.state = S.init(initial, down);
     } else {
         target.state = initial;
     }
@@ -79,12 +105,12 @@ pub fn create(target: anytype, op: anytype, env: anytype, tasks: anytype, down: 
 
 /// Each tuple element pushes into the next. Finish in the same order.
 pub fn pipe(ops: anytype) Pipe(Chain(@TypeOf(ops))) {
-    return .step(.{ .ops = ops });
+    return .init(.{ .ops = ops });
 }
 
 fn Chain(Ops: type) type {
     return struct {
-        pub const info = .{ .name = "pipe" };
+        pub const metadata = .{ .name = "pipe" };
         ops: Ops,
 
         pub fn For(In: type) type {
@@ -94,9 +120,9 @@ fn Chain(Ops: type) type {
                 pub const threaded = types.threaded(layout.Tuple);
                 ops: layout.Tuple,
 
-                pub fn initInPlace(self: *@This(), initial: Chain(Ops), env: anytype, tasks: anytype, down: anytype) !void {
+                pub fn initInPlace(self: *@This(), initial: Chain(Ops), tasks: anytype, down: anytype) !void {
                     inline for (&self.ops, initial.ops, 0..) |*child, op, i|
-                        try create(child, op, env, tasks, next(&self.ops, i + 1, down));
+                        try create(child, op, tasks, next(&self.ops, i + 1, down));
                 }
 
                 pub fn push(self: *@This(), item: In, down: anytype) !Flow {
@@ -122,6 +148,12 @@ fn Next(Ops: type, comptime i: usize, Down: type) type {
     return struct {
         ops: Ops,
         down: Down,
+
+        pub const call = di.call;
+
+        pub fn get(self: @This(), T: type) T {
+            return self.down.get(T);
+        }
 
         pub fn stop(self: @This(), io: Io) void {
             self.down.stop(io);
@@ -228,8 +260,8 @@ pub fn Join(comptime n: usize, comptime threaded: bool) type {
         active: if (shared) std.atomic.Value(usize) else void = if (shared) .init(n) else {},
         ended: if (shared) [n]std.atomic.Value(bool) else void = if (shared) @splat(.init(false)) else {},
 
-        pub fn init(env: anytype) Self {
-            return .{ .io = if (threaded) di.get(env, Io) else {} };
+        pub fn init(ctx: anytype) Self {
+            return .{ .io = if (threaded) ctx.get(Io) else {} };
         }
 
         pub fn stopped(self: *Self) bool {
@@ -262,6 +294,12 @@ pub fn Join(comptime n: usize, comptime threaded: bool) type {
                         } else j.closed = true;
                     }
                     return flow;
+                }
+
+                pub const call = di.call;
+
+                pub fn get(out: @This(), T: type) T {
+                    return out.down.get(T);
                 }
 
                 pub fn stop(out: @This(), io: Io) void {
