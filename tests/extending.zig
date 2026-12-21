@@ -28,17 +28,17 @@ const Pair = struct {
             pub const Output = u32;
             held: ?In = null,
 
-            pub fn push(s: *@This(), item: In, down: anytype) !z.Flow {
+            pub fn push(s: *@This(), item: In, ctx: anytype) !z.Flow {
                 const first = s.held orelse {
                     s.held = item;
                     return .more;
                 };
                 s.held = null;
-                return down.push(down.call(scaledSum, .{ first, item }));
+                return ctx.push(ctx.call(scaledSum, .{ first, item }));
             }
 
-            pub fn finish(s: *@This(), down: anytype) !void {
-                if (s.held) |last| _ = try down.push(down.call(scaledSum, .{ last, last }));
+            pub fn finish(s: *@This(), ctx: anytype) !void {
+                if (s.held) |last| _ = try ctx.push(ctx.call(scaledSum, .{ last, last }));
             }
         };
     }
@@ -54,9 +54,9 @@ const Counter = struct {
     pub const Item = u32;
     first: u32,
 
-    pub fn run(self: *const Counter, _: anytype, out: anytype) !void {
+    pub fn run(self: *const Counter, ctx: anytype) !void {
         var next = self.first;
-        while (try out.push(next) == .more) next += 1;
+        while (try ctx.push(next) == .more) next += 1;
     }
 };
 
@@ -67,12 +67,12 @@ const late: z.Pipe = .custom(Late);
 const Late = struct {
     last: u32 = 3,
 
-    pub fn push(_: *Late, item: u32, down: anytype) !z.Flow {
-        return down.push(item);
+    pub fn push(_: *Late, item: u32, ctx: anytype) !z.Flow {
+        return ctx.push(item);
     }
 
-    pub fn finish(self: *Late, down: anytype) !void {
-        down.call(note, .{try down.push(self.last)});
+    pub fn finish(self: *Late, ctx: anytype) !void {
+        ctx.call(note, .{try ctx.push(self.last)});
     }
 };
 
@@ -131,6 +131,32 @@ test "a source of a caller's own runs until it is answered done" {
     var log: Log = .{};
     try z.pipe(.{ z.take(3), z.forEach(store) }).run(Counter{ .first = 5 }, .{&log});
     try log.expect(&.{ 5, 6, 7 });
+}
+
+test "sources share push and dependency access through merges and queues" {
+    const Source = struct {
+        pub const Item = u32;
+        value: u32,
+
+        pub fn run(self: @This(), ctx: anytype) !void {
+            _ = try ctx.push(ctx.call(scaledSum, .{ self.value, ctx.get(u32) }));
+        }
+
+        fn produce(value: u32, ctx: anytype) !void {
+            _ = try ctx.push(value * ctx.get(Scale).by);
+        }
+    };
+    const one = Source{ .value = 1 };
+    const two = z.fromProducer(u32, Source.produce);
+    var log: Log = .{};
+    const sink = z.forEach(store);
+    try sink.run(one, .{ &log, Scale{ .by = 10 }, @as(u32, 2) });
+    try log.expect(&.{30});
+
+    log = .{};
+    const merged = z.merge(.{ one, two });
+    try z.queue(1, sink).run(merged, .{ std.testing.io, @as(u32, 3), Scale{ .by = 2 }, &log });
+    try log.expectUnordered(&.{ 8, 6 });
 }
 
 test "all operators and compositions are the same concrete type" {
@@ -261,8 +287,8 @@ test "state is created once per occurrence and worker, even on empty input" {
             return .{};
         }
 
-        pub fn push(_: *@This(), item: u32, down: anytype) !z.Flow {
-            return down.push(item);
+        pub fn push(_: *@This(), item: u32, ctx: anytype) !z.Flow {
+            return ctx.push(item);
         }
     };
     const probe: z.Pipe = .custom(Probe);

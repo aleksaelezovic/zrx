@@ -215,22 +215,22 @@ fn fanOut(comptime mode: enum { branch, route }, comptime paths: anytype) Pipe {
                 open: std.StaticBitSet(paths.len) = .full,
                 join: core.Join(paths.len, threaded),
 
-                pub fn initInPlace(self: *@This(), tasks: anytype, down: anytype) !void {
-                    self.* = .{ .join = .init(down) };
+                pub fn initInPlace(self: *@This(), tasks: anytype, ctx: anytype) !void {
+                    self.* = .{ .join = .init(ctx) };
                     inline for (&self.pipes, 0..) |*child, i|
-                        try core.create(child, tasks, self.join.to(i, down));
+                        try core.create(child, tasks, self.join.to(i, ctx));
                 }
 
                 fn done(self: *@This()) bool {
                     return self.open.eql(.empty) or self.join.stopped();
                 }
 
-                pub fn push(self: *@This(), item: In, down: anytype) !Flow {
+                pub fn push(self: *@This(), item: In, ctx: anytype) !Flow {
                     if (self.done()) return .done;
                     inline for (paths, 0..) |path, i| {
                         const C = @TypeOf(path);
-                        if (mode == .branch or C.always or down.call(C.predicate, .{item})) {
-                            const out = self.join.to(i, down);
+                        if (mode == .branch or C.always or ctx.call(C.predicate, .{item})) {
+                            const out = self.join.to(i, ctx);
                             if (self.open.isSet(i) and try self.pipes[i].push(item, out) == .done) {
                                 self.open.unset(i);
                                 if (threaded) out.stop(self.join.io);
@@ -243,9 +243,9 @@ fn fanOut(comptime mode: enum { branch, route }, comptime paths: anytype) Pipe {
                     return .more;
                 }
 
-                pub fn finish(self: *@This(), down: anytype) !void {
+                pub fn finish(self: *@This(), ctx: anytype) !void {
                     inline for (&self.pipes, 0..) |*path, i| {
-                        if (self.open.isSet(i)) try core.finishChild(path, self.join.to(i, down));
+                        if (self.open.isSet(i)) try core.finishChild(path, self.join.to(i, ctx));
                     }
                 }
             };
@@ -282,11 +282,11 @@ fn workers(comptime name: []const u8, comptime capacity: usize, comptime count: 
                 drained: Io.Event = .unset,
                 aborted: *Io.Event = undefined,
 
-                pub fn initInPlace(s: *@This(), tasks: anytype, down: anytype) !void {
-                    s.* = .{ .children = undefined, .join = .init(down), .aborted = &tasks.aborted };
+                pub fn initInPlace(s: *@This(), tasks: anytype, ctx: anytype) !void {
+                    s.* = .{ .children = undefined, .join = .init(ctx), .aborted = &tasks.aborted };
                     s.input = .init(&s.slots);
                     for (&s.children, 0..) |*child, i| {
-                        const out = s.join.to(i, down);
+                        const out = s.join.to(i, ctx);
                         try core.create(child, tasks, out);
                         try tasks.spawn(work, .{ s, child, out });
                     }

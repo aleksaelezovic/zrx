@@ -67,9 +67,9 @@ const sum = 40 * 41 / 2;
 const Endless = struct {
     pub const Item = u32;
 
-    pub fn run(_: *const Endless, _: anytype, out: anytype) !void {
+    pub fn run(_: *const Endless, ctx: anytype) !void {
         var next: u32 = 1;
-        while (try out.push(next) == .more) next += 1;
+        while (try ctx.push(next) == .more) next += 1;
     }
 };
 
