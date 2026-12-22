@@ -85,7 +85,15 @@ export fn same_sum_scaled(ptr: [*]const u32, len: usize, by: u32, out: *u64) voi
 
 // --- a seed that is known only when the pipe runs ---------------------------
 
-const seededTotal: z.Pipe = .custom(Total(u64));
+fn initial(seed: u64) u64 {
+    return seed;
+}
+
+fn output(ptr: *u64) Result {
+    return .{ .out = ptr };
+}
+
+const seededTotal = z.fold(z.resource(u64, initial, null), add);
 
 pub fn seeded(comptime with_zrx: bool, items: []const u32, seed: u64, out: *u64) void {
     if (with_zrx) {
@@ -93,7 +101,7 @@ pub fn seeded(comptime with_zrx: bool, items: []const u32, seed: u64, out: *u64)
             seededTotal,
             z.forEach(store),
         });
-        run(total, z.fromSlice(items), .{ seed, Result{ .out = out } });
+        run(total, z.fromSlice(items), .{ seed, out, z.resource(Result, output, null) });
     } else {
         var sum: u64 = seed;
         for (items) |value| sum +%= value;
@@ -327,7 +335,7 @@ export fn same_flatten(ptr: [*]const []const u32, len: usize, out: *u64) void {
 const requireValue: z.Pipe = .custom(struct {
     pub const Output = u32;
 
-    pub fn push(_: *@This(), item: error{TooLarge}!u32, ctx: anytype) !z.Flow {
+    pub fn push(_: *void, item: error{TooLarge}!u32, ctx: anytype) !z.Flow {
         return ctx.push(try item);
     }
 });
@@ -386,19 +394,19 @@ export fn same_annotated(ptr: [*]const u32, len: usize, seed: u64, out: *u64) vo
 fn Total(T: type) type {
     return struct {
         pub const Output = T;
-        sum: T,
+        pub const state = z.resource(T, acquire, null);
 
-        pub fn init(self: *@This(), _: anytype, ctx: anytype) !void {
-            self.* = .{ .sum = ctx.get(T) };
+        fn acquire(seed: T) T {
+            return seed;
         }
 
-        pub fn push(self: *@This(), item: u32, _: anytype) !z.Flow {
-            self.sum +%= item;
+        pub fn push(sum: *T, item: u32, _: anytype) !z.Flow {
+            sum.* +%= item;
             return .more;
         }
 
-        pub fn finish(self: *@This(), down: anytype) !void {
-            _ = try down.push(self.sum);
+        pub fn finish(sum: *T, down: anytype) !void {
+            _ = try down.push(sum.*);
         }
     };
 }

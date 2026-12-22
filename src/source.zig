@@ -3,6 +3,7 @@
 //! Stop producing when `ctx.push(item)` answers `.done`.
 const std = @import("std");
 const core = @import("pipe.zig");
+const di = @import("di.zig");
 const types = @import("utils.zig");
 
 pub fn fromSlice(items: anytype) Slice(std.meta.Elem(@TypeOf(items))) {
@@ -14,8 +15,7 @@ fn Slice(T: type) type {
         pub const Item = T;
         items: []const T,
 
-        // Inlining the slice loop keeps take(5) as one loop on Zig 0.17.0.
-        pub inline fn run(self: *const @This(), ctx: anytype) !void {
+        pub fn run(self: *const @This(), ctx: anytype) !void {
             for (self.items) |item| if (try ctx.push(item) == .done) return;
         }
     };
@@ -44,31 +44,45 @@ pub fn merge(sources: anytype) Merge(@TypeOf(sources)) {
 fn Merge(Sources: type) type {
     if (!types.isTuple(Sources) or types.fields(Sources).len == 0)
         @compileError("merge expects a tuple of at least one source, found " ++ @typeName(Sources));
-    const inputs = types.fields(Sources);
+    const Values = di.Values(Sources);
+    const inputs = types.fields(Values);
     for (inputs) |S| {
         if (!types.isSource(S)) @compileError("merge expects sources, found " ++ @typeName(S));
         if (S.Item != inputs[0].Item)
             @compileError("merge expects sources of one item type, found " ++ @typeName(inputs[0].Item) ++ " and " ++ @typeName(S.Item));
     }
     return struct {
-        pub const Item = inputs[0].Item;
-        pub const threaded = inputs.len > 1 or types.threaded(inputs[0]);
-        // Give each task a stable address, even for comptime tuple fields.
-        sources: @Tuple(inputs),
+        pub const zrx_resource = Merged;
+        sources: Sources,
 
-        pub fn run(self: *const @This(), ctx: anytype) !void {
-            if (inputs.len == 1) return self.sources[0].run(ctx);
-            var join: core.Join(inputs.len, true) = .{};
-            try core.runTasks(ctx, launch, .{ self, &join });
+        pub fn acquire(self: @This(), out: *Merged, ctx: anytype) !void {
+            try di.acquireAll(self.sources, &out.sources, ctx, null);
         }
 
-        fn launch(tasks: anytype, ctx: anytype, self: *const @This(), join: anytype) !void {
-            inline for (0..inputs.len) |i|
-                try tasks.spawn(produce, .{ &self.sources[i], join.to(i, ctx) });
+        pub fn release(self: @This(), out: *Merged, ctx: anytype) void {
+            di.releaseAll(self.sources, &out.sources, ctx, null);
         }
 
-        fn produce(source: anytype, ctx: anytype) !void {
-            try source.run(ctx);
-        }
+        const Merged = struct {
+            pub const Item = inputs[0].Item;
+            pub const threaded = inputs.len > 1 or types.threaded(inputs[0]);
+            // Give each task a stable address, even for comptime tuple fields.
+            sources: Values,
+
+            pub fn run(self: *@This(), ctx: anytype) !void {
+                if (inputs.len == 1) return self.sources[0].run(ctx);
+                var join: core.Join(inputs.len, true) = .{};
+                try core.runTasks(ctx, launch, .{ self, &join });
+            }
+
+            fn launch(tasks: anytype, ctx: anytype, self: *@This(), join: anytype) !void {
+                inline for (0..inputs.len) |i|
+                    try tasks.spawn(produce, .{ &self.sources[i], join.to(i, ctx) });
+            }
+
+            fn produce(source: anytype, ctx: anytype) !void {
+                try source.run(ctx);
+            }
+        };
     };
 }

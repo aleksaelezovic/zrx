@@ -26,19 +26,19 @@ const Pair = struct {
     pub fn For(In: type) type {
         return struct {
             pub const Output = u32;
-            held: ?In = null,
+            pub const state: ?In = null;
 
-            pub fn push(s: *@This(), item: In, ctx: anytype) !z.Flow {
-                const first = s.held orelse {
-                    s.held = item;
+            pub fn push(held: *?In, item: In, ctx: anytype) !z.Flow {
+                const first = held.* orelse {
+                    held.* = item;
                     return .more;
                 };
-                s.held = null;
+                held.* = null;
                 return ctx.push(ctx.call(scaledSum, .{ first, item }));
             }
 
-            pub fn finish(s: *@This(), ctx: anytype) !void {
-                if (s.held) |last| _ = try ctx.push(ctx.call(scaledSum, .{ last, last }));
+            pub fn finish(held: *?In, ctx: anytype) !void {
+                if (held.*) |last| _ = try ctx.push(ctx.call(scaledSum, .{ last, last }));
             }
         };
     }
@@ -65,14 +65,14 @@ const Counter = struct {
 const late: z.Pipe = .custom(Late);
 
 const Late = struct {
-    last: u32 = 3,
+    pub const state: u32 = 3;
 
-    pub fn push(_: *Late, item: u32, ctx: anytype) !z.Flow {
+    pub fn push(_: *u32, item: u32, ctx: anytype) !z.Flow {
         return ctx.push(item);
     }
 
-    pub fn finish(self: *Late, ctx: anytype) !void {
-        ctx.call(note, .{try ctx.push(self.last)});
+    pub fn finish(self: *u32, ctx: anytype) !void {
+        ctx.call(note, .{try ctx.push(self.*)});
     }
 };
 
@@ -281,20 +281,26 @@ test "comptime settings and metadata survive routing, workers and a join" {
 }
 
 test "each occurrence and worker initializes once at its final address, even on empty input" {
+    const State = struct { address: *@This() };
     const Probe = struct {
-        address: *@This(),
+        pub const state = z.resource(State, acquire, release);
 
-        pub fn init(self: *@This(), _: anytype, ctx: anytype) !void {
-            support.count(ctx.get(*support.Count), 0);
+        fn acquire(calls: *support.Count, self: *State) void {
+            support.count(calls, 0);
             self.* = .{ .address = self };
         }
 
-        pub fn push(self: *@This(), item: u32, ctx: anytype) !z.Flow {
+        fn release(calls: *support.Count, self: *State) void {
+            std.debug.assert(self.address == self);
+            support.count(calls, 0);
+        }
+
+        pub fn push(self: *State, item: u32, ctx: anytype) !z.Flow {
             try std.testing.expect(self.address == self);
             return ctx.push(item);
         }
 
-        pub fn finish(self: *@This(), _: anytype) !void {
+        pub fn finish(self: *State, _: anytype) !void {
             try std.testing.expect(self.address == self);
         }
     };
@@ -304,19 +310,21 @@ test "each occurrence and worker initializes once at its final address, even on 
     for ([_][]const u32{ items[0..0], &items }) |input| {
         var calls: support.Count = .{};
         try p.run(z.fromSlice(input), .{ std.testing.io, &calls });
-        try std.testing.expectEqual(4, calls.get());
+        try std.testing.expectEqual(8, calls.get());
     }
 }
 
-test "failed initialization stops setup before the source runs, even with a worker waiting" {
+test "failed acquisition stops setup before the source or any worker starts" {
     const reject: z.Pipe = .custom(struct {
         pub const Output = z.End;
 
-        pub fn init(_: *@This(), _: anytype, _: anytype) !void {
+        pub const state = z.resource(u8, acquire, null);
+
+        fn acquire() !u8 {
             return error.SetupFailed;
         }
 
-        pub fn push(_: *@This(), _: u32, _: anytype) !z.Flow {
+        pub fn push(_: *u8, _: u32, _: anytype) !z.Flow {
             unreachable;
         }
     });
@@ -397,4 +405,147 @@ test "generic steps and route predicates share typed dependencies across workers
     try p.run(z.fromSlice(&[_]u8{ 1, 2, 3 }), .{ Scale{ .by = 2 }, std.testing.io, &log });
     try p.run(z.fromSlice(&[_]u16{ 2, 3, 4 }), .{ &log, std.testing.io, Scale{ .by = 4 } });
     try log.expect(&.{ 4, 80 });
+}
+
+test "dependency, source and operator resources unwind in reverse order after early stop" {
+    const Input = struct {
+        pub const Item = u32;
+        first: u32,
+
+        fn scale(log: *Log) Scale {
+            store(log, 1);
+            return .{ .by = 10 };
+        }
+
+        fn closeScale(log: *Log, _: *Scale) void {
+            store(log, 9);
+        }
+
+        fn seed(log: *Log, factor: Scale) !u32 {
+            store(log, 2);
+            return factor.by;
+        }
+
+        fn closeSeed(log: *Log, _: *u32) void {
+            store(log, 8);
+        }
+
+        fn open(log: *Log, start: u32) @This() {
+            store(log, 3);
+            return .{ .first = start };
+        }
+
+        fn close(log: *Log, self: *@This()) void {
+            store(log, self.first);
+        }
+
+        pub fn run(self: *@This(), ctx: anytype) !void {
+            self.first = 7;
+            _ = try ctx.push(ctx.get(u32));
+        }
+
+        fn initial(log: *Log, start: u32) u32 {
+            store(log, 4);
+            return start;
+        }
+
+        fn release(log: *Log, sum: *u32) void {
+            store(log, sum.*);
+        }
+    };
+    const scale = z.resource(Scale, Input.scale, Input.closeScale);
+    const seed = z.resource(u32, Input.seed, Input.closeSeed);
+    const src = z.resource(Input, Input.open, Input.close);
+    const state = z.resource(u32, Input.initial, Input.release);
+    const p = z.pipe(.{ z.scan(state, add), z.take(1), z.fold(state, add), z.forEach(store) });
+    for (0..2) |_| {
+        var log: Log = .{};
+        try p.run(src, .{ seed, scale, &log });
+        try log.expect(&.{ 1, 2, 3, 4, 4, 30, 30, 20, 7, 8, 9 });
+    }
+}
+
+test "failed setup unwinds only acquired dependencies, sources and worker states" {
+    const H = struct {
+        fn start(log: *Log) u32 {
+            store(log, 1);
+            return 1;
+        }
+
+        fn end(log: *Log, _: *u32) void {
+            store(log, 9);
+        }
+
+        fn open(log: *Log, first: u32) !Counter {
+            if (log.len == 2) return error.OpenFailed;
+            store(log, 2);
+            return .{ .first = first };
+        }
+
+        fn close(log: *Log, _: *Counter) void {
+            store(log, 8);
+        }
+
+        fn worker(log: *Log) !u32 {
+            if (log.len == 4) return error.WorkerFailed;
+            const id: u32 = @intCast(log.len + 1);
+            store(log, id);
+            return id;
+        }
+
+        fn release(log: *Log, id: *u32) void {
+            store(log, id.* + 2);
+        }
+
+        fn reject(_: u32) !Scale {
+            return error.BindingFailed;
+        }
+    };
+    const binding = z.resource(u32, H.start, H.end);
+    const src = z.resource(Counter, H.open, H.close);
+    const seed = z.resource(u32, H.worker, H.release);
+    const p = z.queue(1, z.concurrent(3, .{ z.fold(seed, add), z.drain() }));
+    var log: Log = .{};
+    try std.testing.expectError(error.BindingFailed, p.run(src, .{ std.testing.io, z.resource(Scale, H.reject, null), binding, &log }));
+    try log.expect(&.{ 1, 9 });
+    log = .{};
+    try std.testing.expectError(error.OpenFailed, p.run(z.merge(.{ src, src }), .{ std.testing.io, binding, &log }));
+    try log.expect(&.{ 1, 2, 8, 9 });
+    log = .{};
+    try std.testing.expectError(error.WorkerFailed, p.run(src, .{ std.testing.io, binding, &log }));
+    try log.expect(&.{ 1, 2, 3, 4, 6, 5, 8, 9 });
+}
+
+test "merged sources stay alive until queued results have finished" {
+    const H = struct {
+        fn open() Counter {
+            return .{ .first = 1 };
+        }
+
+        fn close(log: *Log, _: *Counter) void {
+            store(log, 9);
+        }
+    };
+    const src = z.resource(Counter, H.open, H.close);
+    const sources = z.merge(.{ z.merge(.{src}), z.fromSlice(&[_]u32{1}) });
+    var log: Log = .{};
+    const p = z.queue(1, .{ z.take(1), z.fold(0, add), z.forEach(store) });
+    try p.run(sources, .{ std.testing.io, &log });
+    try log.expect(&.{ 1, 9 });
+}
+
+test "explicitly typed resources can depend on a later binding and the run's stop signal" {
+    const H = struct {
+        fn scale(stop: z.Stop, n: u32) !Scale {
+            try std.testing.expect(!stop.requested());
+            return .{ .by = n };
+        }
+
+        fn produce(factor: Scale, ctx: anytype) !void {
+            try std.testing.expectEqual(7, factor.by);
+            _ = try ctx.push(factor.by);
+        }
+    };
+    const deps: struct { z.Resource(Scale), u32 } = .{ z.resource(Scale, H.scale, null), 7 };
+    try z.drain().run(z.fromProducer(u32, H.produce), deps);
 }

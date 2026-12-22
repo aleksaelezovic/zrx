@@ -12,15 +12,13 @@ pub fn isTuple(T: type) bool {
     return @typeInfo(T) == .@"struct" and @typeInfo(T).@"struct".is_tuple;
 }
 
-pub fn fields(T: type) []const type {
-    return @typeInfo(T).@"struct".field_types;
-}
+pub const fields = std.meta.fieldTypes;
 
 pub fn Target(comptime P: core.Pipe, S: type, Env: type) type {
     if (!isSource(S))
         @compileError("run expects a source first, such as fromSlice(items), found " ++ @typeName(S));
     if (!isTuple(Env)) @compileError("run expects a tuple of dependencies, found " ++ @typeName(Env));
-    const T = Instance(P, S.Item);
+    const T = Implementation(P, S.Item);
     const Out = output(T, S.Item);
     if (Out != End)
         @compileError("run needs a pipe that ends in a sink, and this one emits " ++ @typeName(Out) ++ ": end it with forEach(handler) or drain()");
@@ -43,14 +41,14 @@ pub fn stepOutput(comptime f: anytype, State: type, In: type) type {
     return R.Output;
 }
 
-pub fn Instance(comptime op: anytype, In: type) type {
+pub fn Implementation(comptime op: anytype, In: type) type {
     const p = if (isTuple(@TypeOf(op))) core.pipe(op) else op;
     if (@TypeOf(p) != core.Pipe)
         @compileError("expected a pipe or a tuple of pipes, found " ++ @typeName(@TypeOf(op)));
-    const S = p.implementation;
-    const State = if (decl(S, "For")) S.For(In) else S;
-    if (!decl(State, "push")) @compileError("a custom pipe needs push(self, item, ctx)");
-    return State;
+    const Def = p.implementation;
+    const Impl = if (decl(Def, "For")) Def.For(In) else Def;
+    if (!decl(Impl, "push")) @compileError("a custom pipe needs push(&state, item, ctx)");
+    return Impl;
 }
 
 pub fn output(S: type, In: type) type {
@@ -58,16 +56,45 @@ pub fn output(S: type, In: type) type {
     return if (@TypeOf(S.Output) == type) S.Output else S.Output(In);
 }
 
-const Layout = struct { Tuple: type, Output: type, threaded: bool };
+pub fn initial(Impl: type) if (@hasDecl(Impl, "state")) @TypeOf(Impl.state) else void {
+    return if (@hasDecl(Impl, "state")) Impl.state else {};
+}
 
-pub fn chain(In: type, comptime ops: anytype) Layout {
+// The function declarations stay here. Only the corresponding states go
+// in the tuple that push receives.
+fn Layout(comptime impls: anytype, Out: type) type {
+    var slots: [impls.len]type = undefined;
+    var tasks = false;
+    for (impls, 0..) |Impl, i| {
+        slots[i] = @TypeOf(initial(Impl));
+        tasks = tasks or threaded(Impl);
+    }
+    var inputs: @Tuple(&slots) = undefined;
+    for (impls, 0..) |Impl, i| inputs[i] = initial(Impl);
+    const values = inputs;
+    const has_tasks = tasks;
+    return struct {
+        pub const children = impls;
+        pub const State = di.Values(@TypeOf(values));
+        pub const Output = Out;
+        pub const threaded = has_tasks;
+
+        pub fn acquire(s: *State, ctx: anytype) !void {
+            try di.acquireAll(values, s, ctx, null);
+        }
+
+        pub fn release(s: *State, ctx: anytype) void {
+            di.releaseAll(values, s, ctx, null);
+        }
+    };
+}
+
+pub fn chain(In: type, comptime ops: anytype) type {
     if (!isTuple(@TypeOf(ops)) or ops.len == 0) @compileError("pipe expects a tuple of at least one pipe, found " ++ @typeName(@TypeOf(ops)));
     var children: [ops.len]type = undefined;
-    var has_tasks = false;
     var T = In;
     for (ops, 0..) |op, i| {
-        children[i] = Instance(op, T);
-        has_tasks = has_tasks or threaded(children[i]);
+        children[i] = Implementation(op, T);
         T = output(children[i], T);
         if (T == End and i + 1 < ops.len) {
             const name = if (@TypeOf(op) == core.Pipe) op.metadata.get("name") else null;
@@ -75,7 +102,7 @@ pub fn chain(In: type, comptime ops: anytype) Layout {
             @compileError("nothing can follow " ++ label ++ ": it is a sink");
         }
     }
-    return .{ .Tuple = @Tuple(&children), .Output = T, .threaded = has_tasks };
+    return Layout(children, T);
 }
 
 pub fn mapOutput(comptime f: anytype, In: type) type {
@@ -109,19 +136,20 @@ pub fn Accumulator(comptime name: []const u8, Seed: type, comptime f: anytype) t
     if (@typeInfo(@TypeOf(f)) != .@"fn") @compileError(name ++ " expects a reducer function, found " ++ @typeName(@TypeOf(f)));
     const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
     if (params.len < 2) @compileError(name ++ " expects a reducer that takes the state and an item");
-    const A = params[params.len - 2] orelse Seed;
+    const A = params[params.len - 2] orelse di.Value(Seed);
     if (A == comptime_int or A == comptime_float)
         @compileError(name ++ " cannot tell the type of its state: write the seed as @as(T, seed)");
+    if (di.isResource(Seed) and di.Value(Seed) != A)
+        @compileError(name ++ " expects a resource of type " ++ @typeName(A));
     return A;
 }
 
-pub fn paths(comptime mode: anytype, In: type, comptime ops: anytype) Layout {
+pub fn paths(comptime mode: anytype, In: type, comptime ops: anytype) type {
     const route = mode == .route;
     const name = @tagName(mode);
     if (!isTuple(@TypeOf(ops)) or ops.len == 0)
         @compileError(name ++ " expects a tuple of at least one " ++ (if (route) "case" else "pipe") ++ ", found " ++ @typeName(@TypeOf(ops)));
     var children: [ops.len]type = undefined;
-    var has_tasks = false;
     var Out: type = End;
     for (ops, 0..) |op, i| {
         const is_case = @typeInfo(@TypeOf(op)) == .@"struct" and @hasField(@TypeOf(op), "predicate");
@@ -131,15 +159,14 @@ pub fn paths(comptime mode: anytype, In: type, comptime ops: anytype) Layout {
             if (fallback and i + 1 < ops.len) @compileError("otherwise takes every item, so no case after it is reached: put it last");
             if (!fallback) assertPredicate("when", di.Output(op.predicate, &.{In}));
         } else if (is_case) @compileError("branch gives every path each item: use route for when and otherwise");
-        children[i] = Instance(if (route) op.pipe else op, In);
-        has_tasks = has_tasks or threaded(children[i]);
+        children[i] = Implementation(if (route) op.pipe else op, In);
         const T = output(children[i], In);
         if (T == End) continue;
         if (Out != End and Out != T)
             @compileError(name ++ " expects its paths to emit one type, found " ++ @typeName(Out) ++ " and " ++ @typeName(T));
         Out = T;
     }
-    return .{ .Tuple = @Tuple(&children), .Output = Out, .threaded = has_tasks };
+    return Layout(children, Out);
 }
 
 pub fn threaded(T: type) bool {
@@ -157,4 +184,30 @@ pub fn TaskErrors(comptime launch: anytype, Args: type) type {
     };
     const Result = @TypeOf(@call(.auto, launch, .{@as(*Direct, undefined)} ++ @as(Args, undefined)));
     return @typeInfo(Result).error_union.error_set;
+}
+
+/// Only dependency bindings need sorting. A tuple of sources or pipes
+/// acquires in declaration order and releases in reverse.
+pub fn dependencyOrder(Env: type, comptime needs: []const []const type) [needs.len]usize {
+    const keys = fields(Env);
+    var ready: [keys.len]bool = @splat(false);
+    ready[needs.len] = true; // Stop is provided by run.
+    var result: [needs.len]usize = undefined;
+    for (keys, 0..) |T, i| {
+        if (std.mem.indexOfScalar(type, keys[0..i], T) != null)
+            @compileError("run expects one dependency of type " ++ @typeName(T) ++ ", found two");
+    }
+    for (&result) |*next| {
+        find: for (needs, 0..) |deps, i| {
+            if (ready[i]) continue;
+            for (deps) |T| {
+                const j = std.mem.indexOfScalar(type, keys, T) orelse @compileError("missing dependency of type " ++ @typeName(T));
+                if (!ready[j]) continue :find;
+            }
+            ready[i] = true;
+            next.* = i;
+            break;
+        } else @compileError("circular resource dependencies");
+    }
+    return result;
 }

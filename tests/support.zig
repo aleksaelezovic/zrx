@@ -63,7 +63,7 @@ pub const raise: z.Pipe = .custom(struct {
         return @typeInfo(In).error_union.payload;
     }
 
-    pub fn push(_: *@This(), item: anytype, ctx: anytype) !z.Flow {
+    pub fn push(_: *void, item: anytype, ctx: anytype) !z.Flow {
         return ctx.push(try item);
     }
 });

@@ -20,21 +20,32 @@ pub const Pipe = struct {
     implementation: type,
     metadata: Metadata = .{},
 
-    /// Each occurrence starts with its own mutable copy of initial.
     pub fn step(comptime initial: anytype, comptime f: anytype) Pipe {
-        const State = @TypeOf(initial);
-        return .custom(struct {
-            state: State = initial,
-            stopped: bool = false,
+        const Value = di.Value(@TypeOf(initial));
+        const State = struct {
+            value: Value,
+            stopped: bool,
 
-            pub fn Output(In: type) type {
-                return types.stepOutput(f, State, In);
+            pub fn acquire(s: *@This(), ctx: anytype) !void {
+                s.stopped = false;
+                try di.acquire(initial, &s.value, ctx);
             }
 
-            pub fn push(self: *@This(), item: anytype, ctx: anytype) !Flow {
-                if (self.stopped) return .done;
-                const result = f(&self.state, item, ctx);
-                self.stopped = result.flow == .done;
+            pub fn release(s: *@This(), ctx: anytype) void {
+                di.release(initial, &s.value, ctx);
+            }
+        };
+        return .custom(struct {
+            pub const state = di.Resource(State){};
+
+            pub fn Output(In: type) type {
+                return types.stepOutput(f, Value, In);
+            }
+
+            pub fn push(s: *State, item: anytype, ctx: anytype) !Flow {
+                if (s.stopped) return .done;
+                const result = f(&s.value, item, ctx);
+                if (result.flow == .done) s.stopped = true;
                 if (result.item) |value| {
                     if (@TypeOf(value) != void and try ctx.push(value) == .done) return .done;
                 }
@@ -43,8 +54,9 @@ pub const Pipe = struct {
         });
     }
 
-    /// A custom state supplies push and optionally init and finish.
+    /// A custom pipe declares push, and optionally state, Output and finish.
     pub fn custom(Implementation: type) Pipe {
+        // Long operator tuples can exceed Zig's default evaluation limit.
         @setEvalBranchQuota(100_000);
         return .{ .implementation = Implementation };
     }
@@ -53,21 +65,38 @@ pub const Pipe = struct {
         return .{ .implementation = self.implementation, .metadata = self.metadata.put(key, value) };
     }
 
-    pub fn run(comptime self: Pipe, src: anytype, deps: anytype) !void {
+    pub fn run(comptime self: Pipe, source: anytype, deps: anytype) !void {
+        // A pipe declared outside run has a separate compile-time evaluation.
         @setEvalBranchQuota(100_000);
-        const Target = types.Target(self, @TypeOf(src), @TypeOf(deps));
+        const Source = di.Value(@TypeOf(source));
+        const Impl = types.Target(self, Source, @TypeOf(deps));
+        const initial = comptime types.initial(Impl);
+
+        const Env = @Tuple(types.fields(di.Values(@TypeOf(deps))) ++ .{Stop});
+        comptime var needs: [deps.len][]const type = @splat(&.{});
+        inline for (deps, 0..) |dep, i| {
+            if (comptime di.isResource(@TypeOf(dep))) needs[i] = dep.needs;
+        }
+        const order = comptime types.dependencyOrder(Env, &needs);
+        const Runner = Run(Source, Impl, Env);
         var event: Io.Event = .unset;
-        const env = deps ++ .{Stop{ .event = &event }};
-        comptime di.assertDependencies(@TypeOf(env));
-
-        const Runner = Run(@TypeOf(src), Target, @TypeOf(env));
-        var ctx = Runner{ .deps = env };
-        if (comptime types.threaded(Target)) return runTasks(&ctx, Runner.launch, .{&src});
-
+        var ctx: Runner = undefined;
+        ctx.deps[deps.len] = .{ .event = &event };
         const end: *const Runner = &ctx;
-        try initState(&ctx.state, {}, end);
+
+        try di.acquireAll(deps, &ctx.deps, end, &order);
+        defer di.releaseAll(deps, &ctx.deps, end, &order);
+
+        var src: Source = undefined;
+        try di.acquire(source, &src, end);
+        defer di.release(source, &src, end);
+
+        try di.acquire(initial, &ctx.state, end);
+        defer di.release(initial, &ctx.state, end);
+
+        if (comptime types.threaded(Impl)) return runTasks(&ctx, Runner.launch, .{&src});
         try src.run(&ctx);
-        try finishState(&ctx.state, end);
+        try finishPipe(Impl, &ctx.state, end);
     }
 };
 
@@ -78,7 +107,7 @@ fn Run(Source: type, Target: type, Env: type) type {
         const Self = @This();
         const check_stop = types.threaded(Target) or types.threaded(Source);
 
-        state: Target = undefined,
+        state: di.Value(@TypeOf(types.initial(Target))),
         deps: Env,
 
         pub const get = di.get;
@@ -86,56 +115,52 @@ fn Run(Source: type, Target: type, Env: type) type {
 
         pub fn push(ctx: *Self, item: Source.Item) !Flow {
             if (check_stop and ctx.get(Stop).requested()) return .done;
-            return ctx.state.push(item, @as(*const Self, ctx));
+            return Target.push(&ctx.state, item, @as(*const Self, ctx));
         }
 
-        pub fn stop(ctx: *const Self, io: Io) void {
+        fn stop(ctx: *const Self, io: Io) void {
             ctx.get(Stop).stop(io);
         }
 
-        fn launch(tasks: anytype, ctx: *Self, src: *const Source) !void {
-            try initState(&ctx.state, tasks, @as(*const Self, ctx));
+        fn launch(tasks: anytype, ctx: *Self, src: *Source) !void {
+            try Target.launch(&ctx.state, tasks, @as(*const Self, ctx));
             try tasks.spawn(produce, .{ ctx, src, &tasks.aborted });
         }
 
-        fn produce(ctx: *Self, src: *const Source, aborted: *Io.Event) !void {
+        fn produce(ctx: *Self, src: *Source, aborted: *Io.Event) !void {
             try src.run(ctx);
-            if (!aborted.isSet()) try finishState(&ctx.state, @as(*const Self, ctx));
+            if (!aborted.isSet()) try finishPipe(Target, &ctx.state, @as(*const Self, ctx));
         }
     };
 }
 
-/// Initialize each state once in the storage it keeps for the run.
-pub fn initState(target: anytype, tasks: anytype, ctx: anytype) !void {
-    if (@hasDecl(@TypeOf(target.*), "init")) return target.init(tasks, ctx);
-    target.* = .{};
-}
-
-pub fn finishState(target: anytype, ctx: anytype) !void {
-    if (@hasDecl(@TypeOf(target.*), "finish")) try target.finish(ctx);
+pub fn finishPipe(Impl: type, state: anytype, ctx: anytype) !void {
+    if (@hasDecl(Impl, "finish")) try Impl.finish(state, ctx);
 }
 
 pub fn pipe(comptime ops: anytype) Pipe {
     const op: Pipe = .custom(struct {
         pub fn For(In: type) type {
-            const layout = types.chain(In, ops);
+            const chain = types.chain(In, ops);
+            const State = chain.State;
             return struct {
-                pub const Output = layout.Output;
-                pub const threaded = layout.threaded;
-                children: layout.Tuple,
+                pub const Output = chain.Output;
+                pub const threaded = chain.threaded;
+                pub const state = di.Resource(State){ .implementation = chain };
 
-                pub fn init(self: *@This(), tasks: anytype, ctx: anytype) !void {
-                    inline for (&self.children, 0..) |*child, i|
-                        try initState(child, tasks, at(&self.children, i + 1, ctx));
+                pub fn push(s: *State, item: In, ctx: anytype) !Flow {
+                    return at(chain, 0, s, ctx).push(item);
                 }
 
-                pub fn push(self: *@This(), item: In, ctx: anytype) !Flow {
-                    return at(&self.children, 0, ctx).push(item);
+                pub fn finish(s: *State, ctx: anytype) !void {
+                    inline for (chain.children, 0..) |Child, i|
+                        try finishPipe(Child, &s[i], at(chain, i + 1, s, ctx));
                 }
 
-                pub fn finish(self: *@This(), ctx: anytype) !void {
-                    inline for (&self.children, 0..) |*child, i|
-                        try finishState(child, at(&self.children, i + 1, ctx));
+                pub fn launch(s: *State, tasks: anytype, ctx: anytype) !void {
+                    inline for (chain.children, 0..) |Child, i| {
+                        if (comptime types.threaded(Child)) try Child.launch(&s[i], tasks, at(chain, i + 1, s, ctx));
+                    }
                 }
             };
         }
@@ -143,19 +168,19 @@ pub fn pipe(comptime ops: anytype) Pipe {
     return op.withMetadata("name", "pipe");
 }
 
-// A position in a pipe. The last position sends to the enclosing pipe.
-fn at(children: anytype, comptime i: usize, parent: anytype) Context(@TypeOf(children), i, @TypeOf(parent)) {
-    return .{ .children = children, .parent = parent };
+// The context for position i pushes into that pipe or, at the end, its parent.
+fn at(Chain: type, comptime i: usize, states: *Chain.State, parent: anytype) Context(Chain, i, @TypeOf(parent)) {
+    return .{ .states = states, .parent = parent };
 }
 
-fn Context(Children: type, comptime i: usize, Parent: type) type {
+fn Context(Chain: type, comptime i: usize, Parent: type) type {
     return struct {
-        children: Children,
+        states: *Chain.State,
         parent: Parent,
 
         pub fn push(ctx: @This(), item: anytype) !Flow {
-            if (i == ctx.children.len) return ctx.parent.push(item);
-            return ctx.children[i].push(item, at(ctx.children, i + 1, ctx.parent));
+            if (i == Chain.children.len) return ctx.parent.push(item);
+            return Chain.children[i].push(&ctx.states[i], item, at(Chain, i + 1, ctx.states, ctx.parent));
         }
 
         pub const call = di.call;
@@ -164,7 +189,7 @@ fn Context(Children: type, comptime i: usize, Parent: type) type {
             return ctx.parent.get(T);
         }
 
-        pub fn stop(ctx: @This(), io: Io) void {
+        fn stop(ctx: @This(), io: Io) void {
             ctx.parent.stop(io);
         }
     };
@@ -193,6 +218,11 @@ const Metadata = struct {
         return self.lookup(key).data;
     }
 };
+
+// A worker stops its own input. A join propagates this when all paths stop.
+pub fn stopInput(ctx: anytype, io: Io) void {
+    ctx.stop(io);
+}
 
 /// A producer may wait on this signal between pushes.
 pub const Stop = struct {
@@ -253,14 +283,14 @@ pub fn runTasks(ctx: anytype, comptime launch: anytype, args: anytype) !void {
 /// answer. A single child stopping ends only that child's input.
 pub fn Join(comptime n: usize, comptime threaded: bool) type {
     const shared = threaded and n > 1;
-    const Guard = struct {
+    const Guard = if (shared) struct {
         mutex: Io.Mutex = .init,
         active: std.atomic.Value(usize) = .init(n),
         ended: [n]std.atomic.Value(bool) = @splat(.init(false)),
-    };
+    } else struct {};
     return struct {
         const Self = @This();
-        guard: if (shared) Guard else void = if (shared) .{} else {},
+        guard: Guard = .{},
         closed: if (shared) std.atomic.Value(bool) else bool = if (shared) .init(false) else false,
 
         pub fn stopped(self: *Self) bool {
@@ -300,7 +330,7 @@ pub fn Join(comptime n: usize, comptime threaded: bool) type {
                     return ctx.parent.get(T);
                 }
 
-                pub fn stop(ctx: @This(), io: Io) void {
+                fn stop(ctx: @This(), io: Io) void {
                     if (shared) {
                         const guard = &ctx.join.guard;
                         if (guard.ended[ctx.i].swap(true, .acq_rel)) return;
