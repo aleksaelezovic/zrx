@@ -76,7 +76,7 @@ test "sumChecked" {
     }
 }
 
-test "custom pipe with runtime state and a local finish" {
+test "custom pipe with runtime state and a final step" {
     for (inputs) |items| for ([_]u32{ 0, 13, std.math.maxInt(u32) }) |seed| {
         try expectSame(cases.custom, .{ items, seed });
     };

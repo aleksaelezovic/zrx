@@ -1,12 +1,28 @@
 //! Leading parameters come from the run. Trailing arguments come from the caller.
 const std = @import("std");
-const types = @import("utils.zig");
-const fields = types.fields;
+const fields = std.meta.fieldTypes;
 
-pub fn get(ctx: anytype, T: type) T {
-    const index = comptime std.mem.indexOfScalar(type, fields(@TypeOf(ctx.deps)), T) orelse
-        @compileError("run was given no " ++ @typeName(T) ++ ", which the pipe or its source asks for: add one to its dependencies");
-    return ctx.deps[index];
+pub fn Env(Inputs: type) type {
+    return struct {
+        deps: Values(Inputs),
+
+        pub fn has(T: type) bool {
+            return std.mem.indexOfScalar(type, fields(Values(Inputs)), T) != null;
+        }
+
+        pub fn get(self: *const @This(), T: type) T {
+            const index = comptime std.mem.indexOfScalar(type, fields(Values(Inputs)), T) orelse
+                @compileError("run was given no " ++ @typeName(T) ++ ", which the pipe or its source asks for: add one to its dependencies");
+            return self.deps[index];
+        }
+
+        pub fn call(self: *const @This(), comptime f: anytype, args: anytype) Output(f, fields(@TypeOf(args))) {
+            const Deps = Dependencies(f, args.len);
+            var leading: Deps = undefined;
+            inline for (comptime fields(Deps), 0..) |T, i| leading[i] = self.get(T);
+            return @call(.auto, f, leading ++ args);
+        }
+    };
 }
 
 fn Dependencies(comptime f: anytype, comptime arity: usize) type {
@@ -22,13 +38,6 @@ fn Dependencies(comptime f: anytype, comptime arity: usize) type {
 pub fn Output(comptime f: anytype, Args: []const type) type {
     const Params = @Tuple(fields(Dependencies(f, Args.len)) ++ Args);
     return @TypeOf(@call(.auto, f, @as(Params, undefined)));
-}
-
-pub fn call(ctx: anytype, comptime f: anytype, args: anytype) Output(f, fields(@TypeOf(args))) {
-    const Deps = Dependencies(f, args.len);
-    var leading: Deps = undefined;
-    inline for (comptime fields(Deps), 0..) |T, i| leading[i] = ctx.get(T);
-    return @call(.auto, f, leading ++ args);
 }
 
 /// A declaration, like Pipe. Each use gets independent storage for T.
@@ -75,7 +84,7 @@ pub fn resource(T: type, comptime open: anytype, comptime close: anytype) Resour
 }
 
 pub fn isResource(T: type) bool {
-    return types.decl(T, "zrx_resource");
+    return @typeInfo(T) == .@"struct" and @hasDecl(T, "zrx_resource");
 }
 
 pub fn Value(T: type) type {
@@ -118,4 +127,36 @@ fn releaseFirst(inputs: anytype, out: anytype, ctx: anytype, comptime order: ?[]
         const i = if (order) |list| list[j] else j;
         if (j < ready) release(inputs[i], &out[i], ctx);
     }
+}
+
+// Only injected resources need dependency ordering. Both acquisition and
+// release can use earlier bindings. No graph is kept at runtime.
+pub inline fn orderOf(inputs: anytype) [inputs.len]usize {
+    comptime var needs: [inputs.len][]const type = @splat(&.{});
+    inline for (inputs, 0..) |input, i| {
+        if (comptime isResource(@TypeOf(input))) needs[i] = input.needs;
+    }
+    const keys = comptime fields(Values(@TypeOf(inputs)));
+    return comptime blk: {
+        var ready: [keys.len]bool = @splat(false);
+
+        var result: [needs.len]usize = undefined;
+        for (keys, 0..) |T, i| {
+            if (std.mem.indexOfScalar(type, keys[0..i], T) != null)
+                @compileError("run expects one dependency of type " ++ @typeName(T) ++ ", found two");
+        }
+        for (&result) |*next| {
+            find: for (needs, 0..) |deps, i| {
+                if (ready[i]) continue;
+                for (deps) |T| {
+                    const j = std.mem.indexOfScalar(type, keys, T) orelse @compileError("missing dependency of type " ++ @typeName(T));
+                    if (!ready[j]) continue :find;
+                }
+                ready[i] = true;
+                next.* = i;
+                break;
+            } else @compileError("circular resource dependencies");
+        }
+        break :blk result;
+    };
 }

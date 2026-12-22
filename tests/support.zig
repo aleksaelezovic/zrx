@@ -15,15 +15,6 @@ pub const Log = struct {
     pub fn expect(log: *const Log, expected: []const u32) !void {
         try std.testing.expectEqualSlices(u32, expected, log.slice());
     }
-
-    /// The same items, whatever order tasks emitted them in.
-    pub fn expectUnordered(log: *Log, expected: []const u32) !void {
-        std.mem.sort(u32, log.items[0..log.len], {}, std.sort.asc(u32));
-        var want: [256]u32 = undefined;
-        @memcpy(want[0..expected.len], expected);
-        std.mem.sort(u32, want[0..expected.len], {}, std.sort.asc(u32));
-        try std.testing.expectEqualSlices(u32, want[0..expected.len], log.slice());
-    }
 };
 
 pub fn store(log: *Log, item: u32) void {
@@ -58,12 +49,8 @@ pub fn pass(item: u32) u32 {
 }
 
 /// These tests deliberately turn an error item into a failed push.
-pub const raise: z.Pipe = .custom(struct {
-    pub fn Output(In: type) type {
-        return @typeInfo(In).error_union.payload;
+pub const raise: z.Pipe = .init(.{ .output = u32, .push = struct {
+    fn push(_: *void, input: anytype, _: anytype, out: anytype) !z.Flow {
+        return out.push(z.Step(u32){ .item = if (input.item) |v| try v else null, .flow = input.flow });
     }
-
-    pub fn push(_: *void, item: anytype, ctx: anytype) !z.Flow {
-        return ctx.push(try item);
-    }
-});
+}.push });

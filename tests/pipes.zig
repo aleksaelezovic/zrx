@@ -122,7 +122,7 @@ test "every run starts fresh, also for a pipe that appears twice" {
     try log.expect(&.{ 1, 1, 7, 7 });
 }
 
-test "explicitly raising an error item fails the run before finish" {
+test "explicitly raising an error item fails the run before completion" {
     var log: Log = .{};
     const p = z.pipe(.{ z.map(failOnThree), support.raise, z.fold(@as(u32, 0), add), z.forEach(store) });
     try std.testing.expectError(error.Three, p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log}));
@@ -171,7 +171,7 @@ test "what follows a branch is finished once, after every path" {
     try log.expect(&.{110});
 }
 
-test "a path that is done is finished then, not when the input ends" {
+test "a path that stops early emits its own result immediately" {
     var log: Log = .{};
     const first = z.pipe(.{ z.take(2), z.fold(@as(u32, 0), add) });
     const p = z.pipe(.{ z.branch(.{ first, z.map(double) }), z.take(3), z.forEach(store) });
@@ -296,7 +296,7 @@ test "cases fold apart and meet in one fold" {
     try log.expect(&.{ 6, 1010 });
 }
 
-test "one generic pipe infers different source and queue types on each run" {
+test "one generic pipe infers different source types on each run" {
     const Handlers = struct {
         fn identity(item: anytype) @TypeOf(item) {
             return item;
@@ -306,14 +306,14 @@ test "one generic pipe infers different source and queue types on each run" {
         }
     };
     const p = z.pipe(.{
-        z.queue(1, .{ z.flatten(), z.map(Handlers.identity) }),
-        z.concurrent(2, z.map(Handlers.widen)),
+        z.pipe(.{ z.flatten(), z.map(Handlers.identity) }),
+        z.map(Handlers.widen),
         z.fold(0, add),
         z.forEach(store),
     });
     var log: Log = .{};
-    try p.run(z.fromSlice(&[_][2]u8{ .{ 1, 2 }, .{ 3, 4 } }), .{ std.testing.io, &log });
-    try p.run(z.fromSlice(&[_][1]u16{ .{1000}, .{2000} }), .{ &log, std.testing.io });
+    try p.run(z.fromSlice(&[_][2]u8{ .{ 1, 2 }, .{ 3, 4 } }), .{&log});
+    try p.run(z.fromSlice(&[_][1]u16{ .{1000}, .{2000} }), .{&log});
     try log.expect(&.{ 10, 3000 });
 }
 
@@ -352,7 +352,7 @@ test "an error union can be the accumulator and a later item can recover it" {
     try log.expect(&.{ 1, 3, 30, 4, 4 });
 }
 
-test "queue, workers and rejoining routes carry the same error union" {
+test "rejoining routes carry the same error union" {
     const H = struct {
         fn failed(item: error{Three}!u32) bool {
             if (item) |_| return false else |_| return true;
@@ -366,14 +366,13 @@ test "queue, workers and rejoining routes carry the same error union" {
     };
     const p = z.pipe(.{
         z.map(failOnThree),
-        z.queue(2, z.concurrent(2, z.route(.{
+        z.route(.{
             z.when(H.failed, z.map(H.recover)),
             z.otherwise(z.map(H.success)),
-        }))),
+        }),
         z.forEach(store),
     });
     var log: Log = .{};
-    const result: error{ Canceled, ConcurrencyUnavailable }!void = p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{ std.testing.io, &log });
-    try result;
-    try log.expectUnordered(&.{ 1, 2, 30, 4 });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log});
+    try log.expect(&.{ 1, 2, 30, 4 });
 }

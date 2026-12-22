@@ -332,13 +332,11 @@ export fn same_flatten(ptr: [*]const []const u32, len: usize, out: *u64) void {
 
 // --- a pipe that explicitly raises an error item -----------------------------
 
-const requireValue: z.Pipe = .custom(struct {
-    pub const Output = u32;
-
-    pub fn push(_: *void, item: error{TooLarge}!u32, ctx: anytype) !z.Flow {
-        return ctx.push(try item);
+const requireValue: z.Pipe = .init(.{ .output = u32, .push = struct {
+    fn push(_: *void, input: z.Step(error{TooLarge}!u32), _: anytype, out: anytype) !z.Flow {
+        return out.push(z.Step(u32){ .item = if (input.item) |v| try v else null, .flow = input.flow });
     }
-});
+}.push });
 
 pub fn sumChecked(comptime with_zrx: bool, items: []const u32, out: *u64) error{TooLarge}!void {
     if (with_zrx) {
@@ -351,9 +349,10 @@ pub fn sumChecked(comptime with_zrx: bool, items: []const u32, out: *u64) error{
         try total.run(z.fromSlice(items), .{Result{ .out = out }});
     } else {
         var sum: u64 = 0;
+        // The success branch comes first to match the direction of the
+        // optimized comparison. Both forms generate equivalent machine code.
         for (items) |value| {
-            if (value > 1000) return error.TooLarge;
-            sum +%= value;
+            if (value <= 1000) sum +%= value else return error.TooLarge;
         }
         out.* = sum;
     }
@@ -391,25 +390,17 @@ export fn same_annotated(ptr: [*]const u32, len: usize, seed: u64, out: *u64) vo
 }
 
 // Runtime seeds are dependencies. Read the seed once before the loop.
-fn Total(T: type) type {
-    return struct {
-        pub const Output = T;
-        pub const state = z.resource(T, acquire, null);
+const Total = struct {
+    fn acquire(seed: u32) u32 {
+        return seed;
+    }
 
-        fn acquire(seed: T) T {
-            return seed;
-        }
-
-        pub fn push(sum: *T, item: u32, _: anytype) !z.Flow {
-            sum.* +%= item;
-            return .more;
-        }
-
-        pub fn finish(sum: *T, down: anytype) !void {
-            _ = try down.push(sum.*);
-        }
-    };
-}
+    fn push(sum: *u32, input: z.Step(u32), _: anytype, out: anytype) !z.Flow {
+        if (input.item) |v| sum.* +%= v;
+        if (input.flow == .done) return out.push(z.Step(u32){ .item = sum.*, .flow = .done });
+        return .more;
+    }
+};
 
 fn storeSmall(result: Result, item: u32) void {
     result.out.* = item;
@@ -417,7 +408,7 @@ fn storeSmall(result: Result, item: u32) void {
 
 pub fn custom(comptime with_zrx: bool, items: []const u32, seed: u32, out: *u64) void {
     if (with_zrx) {
-        const total: z.Pipe = .custom(Total(u32));
+        const total: z.Pipe = .init(.{ .state = z.resource(u32, Total.acquire, null), .push = Total.push });
         run(z.pipe(.{ total, z.forEach(storeSmall) }), z.fromSlice(items), .{ seed, Result{ .out = out } });
     } else {
         var sum = seed;

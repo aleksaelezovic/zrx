@@ -13,7 +13,6 @@ pub const cases = .{
     .{ "resource_cycle", "circular resource dependencies" },
     .{ "resource_duplicate", "run expects one dependency of type u32, found two" },
     .{ "resource_release", "resource release must return void" },
-    .{ "queue_without_io", "run was given no Io, which the pipe or its source asks for: add one to its dependencies" },
     .{ "map_void", "map expects a handler that returns a value: use tap or forEach for an effect" },
     .{ "filter_not_bool", "filter expects a predicate that returns bool, found one that returns u32" },
     .{ "for_each_returns", "forEach expects a handler that returns nothing, found one that returns u32: use map to emit it" },
@@ -29,9 +28,5 @@ pub const cases = .{
     .{ "route_of_pipes", "route expects cases: wrap each pipe in when(predicate, pipe) or otherwise(pipe)" },
     .{ "otherwise_not_last", "otherwise takes every item, so no case after it is reached: put it last" },
     .{ "when_not_bool", "when expects a predicate that returns bool, found one that returns u32" },
-    .{ "queue_wrong_input", "expected type '[]const u8', found 'u32'" },
     .{ "route_output_types", "route expects its paths to emit one type, found u32 and u64" },
-    .{ "queue_zero", "queue expects a count of at least 1" },
-    .{ "concurrent_zero_size", "concurrent buffers its items, and a concurrent_zero_size.Nothing has no size" },
-    .{ "merge_item_types", "merge expects sources of one item type, found u32 and u8" },
 };
