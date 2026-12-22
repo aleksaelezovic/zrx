@@ -23,10 +23,12 @@ pub const Pipe = struct {
     /// push(deps..., &state, input, env, out) can emit any number of steps.
     /// When the item type changes, supply .output as a type or fn(In, Env) type.
     /// Forward .done once, including when a pipe stops early.
+    /// Set .remembers_stop only if later pushes return .done without side effects.
     pub fn init(comptime config: anytype) Pipe {
         return .{ .implementation = struct {
             pub const state = if (@hasField(@TypeOf(config), "state")) config.state else {};
             pub const output = if (@hasField(@TypeOf(config), "output")) config.output else null;
+            pub const remembers_stop = @hasField(@TypeOf(config), "remembers_stop") and config.remembers_stop;
             const push = config.push;
             const narrow = if (@hasField(@TypeOf(config), "narrow")) config.narrow else null;
             const children = if (@hasField(@TypeOf(config), "children")) config.children else &[_]Pipe{};
@@ -127,6 +129,9 @@ pub const Pipe = struct {
             try env.call(Source.run, .{ receiver, &out });
         }
         if (!out.stopped) _ = try out.send(.{ .flow = .done }, true);
+        if (comptime Env.has(*Cancellation)) {
+            if (env.get(*Cancellation).isCanceled()) return error.Canceled;
+        }
     }
 };
 
@@ -170,25 +175,40 @@ fn chain(comptime children: []const Pipe) Pipe {
             return children[i].push(&states[i], input, env, Next{ .states = states, .env = env, .out = out });
         }
     };
-    const p: Pipe = .init(.{ .state = types.states(children), .children = children, .output = Chain.output, .push = Chain.push });
+    const p: Pipe = .init(.{
+        .state = types.states(children),
+        .children = children,
+        .remembers_stop = children[0].implementation.remembers_stop,
+        .output = Chain.output,
+        .push = Chain.push,
+    });
     return p.withMetadata("name", "pipe");
 }
 
-/// Optional, caller-owned cooperative cancellation. Waiting sources may
-/// block on the same event. No Io is needed to construct or poll it.
+/// Optional cooperative cancellation. A token supplied to run belongs to
+/// the caller and may be shared across runs. Only the caller cancels it.
 pub const Cancellation = struct {
     event: std.Io.Event = .unset,
+    aborted: std.atomic.Value(bool) = .init(false),
 
-    pub fn cancel(self: *Cancellation, io: std.Io) void {
+    // A normal stop wakes only the producer with this private token.
+    fn stop(self: *Cancellation, io: std.Io) void {
         self.event.set(io);
     }
 
-    pub fn isCanceled(self: *const Cancellation) bool {
-        return self.event.isSet();
+    pub fn cancel(self: *Cancellation, io: std.Io) void {
+        self.aborted.store(true, .release);
+        self.stop(io);
     }
 
+    pub fn isCanceled(self: *const Cancellation) bool {
+        return self.aborted.load(.acquire);
+    }
+
+    /// A graceful stop returns normally. Cancellation returns error.Canceled.
     pub fn wait(self: *Cancellation, io: std.Io) std.Io.Cancelable!void {
         try self.event.wait(io);
+        if (self.isCanceled()) return error.Canceled;
     }
 };
 

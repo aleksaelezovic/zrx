@@ -100,19 +100,19 @@ test "the source output refuses a second item after take stops" {
     try log.expect(&.{1});
 }
 
-test "take refuses a late item from a custom operator inside the chain" {
+test "late pushes after take cannot flush a fold twice" {
     const late: z.Pipe = .init(.{
         .push = struct {
             fn push(_: *void, input: z.Step(u32), _: anytype, out: anytype) !z.Flow {
                 try std.testing.expectEqual(z.Flow.done, try out.push(input));
                 // Deliberately ignore the stop to exercise take without the source guard.
-                return out.push(.{ .item = 2 });
+                try std.testing.expectEqual(z.Flow.done, try out.push(.{ .item = 2 }));
+                return out.push(.{ .flow = .done });
             }
         }.push,
     });
-    var log: Log = .{};
-    try z.pipe(.{ late, z.take(1), z.forEach(support.store) }).run(z.fromSlice(&[_]u32{1}), .{&log});
-    try log.expect(&.{1});
+    try check(z.pipe(.{ late, z.take(1), fold, record }), &.{1}, false, &.{1});
+    try check(z.pipe(.{ late, z.take(0), fold, record }), &.{1}, false, &.{0});
 }
 
 test "flatten propagates the end of a final empty or nonempty slice" {
@@ -162,11 +162,46 @@ test "injected cancellation interrupts the next push without flushing" {
     try log.expect(&.{});
 }
 
+test "ending a path or run leaves the caller's token available to other consumers" {
+    var token: z.Cancellation = .{};
+    var log: Log = .{};
+    const p = z.pipe(.{ z.branch(.{ z.take(1), z.take(2) }), fold, z.forEach(support.store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3 }), .{ &token, &log });
+    try p.run(z.fromSlice(&[_]u32{ 4, 5, 6 }), .{ &token, &log });
+    try log.expect(&.{ 4, 13 });
+    try std.testing.expect(!token.isCanceled());
+}
+
+test "cancellation during the final push is visible even without another push" {
+    const H = struct {
+        fn cancel(token: *z.Cancellation, _: u32) void {
+            token.cancel(std.testing.io);
+        }
+    };
+    var token: z.Cancellation = .{};
+    const p = z.pipe(.{ z.take(1), z.forEach(H.cancel) });
+    try std.testing.expectError(error.Canceled, p.run(z.fromSlice(&[_]u32{1}), .{&token}));
+}
+
+test "a source failure after the last push survives cancellation" {
+    const H = struct {
+        fn emit(token: *z.Cancellation, out: anytype) !void {
+            try std.testing.expectEqual(z.Flow.done, try out.push(.{ .item = 1 }));
+            token.cancel(std.testing.io);
+            return error.WriteFailed;
+        }
+    };
+    var token: z.Cancellation = .{};
+    const p = z.pipe(.{ z.take(1), z.drain() });
+    try std.testing.expectError(error.WriteFailed, p.run(z.fromProducer(u32, H.emit), .{&token}));
+}
+
 test "a caller can wake a waiting source from outside run" {
     const H = struct {
         fn emit(io: std.Io, token: *z.Cancellation, ready: *std.Io.Event, _: anytype) !void {
             ready.set(io);
             try token.wait(io);
+            return error.UnexpectedNormalStop;
         }
         fn run(ready: *std.Io.Event, token: *z.Cancellation) !void {
             try z.drain().run(z.fromProducer(u32, emit), .{ std.testing.io, ready, token });

@@ -190,6 +190,43 @@ export fn same_route(ptr: [*]const u32, len: usize, out: *u64) void {
     routed(exported_with_zrx, ptr[0..len], out);
 }
 
+// Each path stops independently, even when more items match it.
+pub fn routedTake(comptime with_zrx: bool, items: []const u32, out: *u64) void {
+    const limit = 3;
+    if (with_zrx) {
+        const total = z.pipe(.{
+            z.route(.{
+                z.when(isEven, .{ z.take(limit), z.map(triple) }),
+                z.otherwise(.{ z.take(limit), z.map(increment) }),
+            }),
+            z.fold(@as(u64, 0), add),
+            z.forEach(store),
+        });
+        run(total, z.fromSlice(items), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        var even: usize = limit;
+        var odd: usize = limit;
+        for (items) |value| {
+            if (isEven(value)) {
+                if (even > 0) {
+                    sum +%= triple(value);
+                    even -= 1;
+                }
+            } else if (odd > 0) {
+                sum +%= increment(value);
+                odd -= 1;
+            }
+            if (even + odd == 0) break;
+        }
+        out.* = sum;
+    }
+}
+
+export fn lean_routed_take(ptr: [*]const u32, len: usize, out: *u64) void {
+    routedTake(exported_with_zrx, ptr[0..len], out);
+}
+
 // A wider route used to leave a call inside the item loop because the
 // compiler shared the same push with automatic completion.
 pub fn wideRoute(comptime with_zrx: bool, items: []const u32, out: *u64) void {

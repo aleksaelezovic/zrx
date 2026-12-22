@@ -246,6 +246,43 @@ test "a case that is done still owns what it matches" {
     try log.expect(&.{ 2, 101 });
 }
 
+test "a routed take remembers a stop from a later operator" {
+    var seen: Count = .{};
+    var log: Log = .{};
+    const p = z.pipe(.{
+        z.route(.{
+            z.when(even, .{ z.take(8), z.tap(count), z.take(1) }),
+            z.otherwise(z.take(2)),
+        }),
+        z.forEach(store),
+    });
+    try p.run(z.fromSlice(&[_]u32{ 2, 4, 1, 6, 3 }), .{ &seen, &log });
+    try log.expect(&.{ 2, 1, 3 });
+    try std.testing.expectEqual(1, seen.get());
+}
+
+test "a failed push cannot reopen a routed take" {
+    const H = struct {
+        fn emit(out: anytype) !void {
+            try std.testing.expectError(error.Three, out.push(.{ .item = 3 }));
+            // Deliberately continue after failure to exercise the counter guard.
+            _ = try out.push(.{ .item = 5 });
+            _ = try out.push(.{ .item = 2 });
+        }
+    };
+    inline for (.{ 1, 2 }) |limit| {
+        var log: Log = .{};
+        const p = z.pipe(.{
+            z.route(.{ z.when(even, z.take(1)), z.otherwise(z.take(limit)) }),
+            z.map(failOnThree),
+            support.raise,
+            z.forEach(store),
+        });
+        try p.run(z.fromProducer(u32, H.emit), .{&log});
+        try log.expect(&.{2});
+    }
+}
+
 test "a route is done when what follows it is" {
     var log: Log = .{};
     var seen: Count = .{};

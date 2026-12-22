@@ -79,13 +79,20 @@ pub fn drain() Pipe {
 }
 
 pub fn take(comptime n: usize) Pipe {
-    const p: Pipe = .step(.{ .state = n, .step = struct {
-        fn apply(left: *usize, input: anytype, _: anytype) @TypeOf(input) {
-            if (left.* == 0) return .{ .flow = .done };
-            if (input.item != null) left.* -= 1;
-            return .{ .item = input.item, .flow = if (left.* == 0) .done else .more };
+    // Zero remaining means closed. take(0) gets one push to send an empty end.
+    const p: Pipe = .init(.{ .remembers_stop = true, .state = @as(usize, @max(1, n)), .push = struct {
+        fn push(left: *usize, input: anytype, _: anytype, out: anytype) !Flow {
+            if (left.* == 0) return .done;
+            errdefer left.* = 0;
+            left.* = if (input.flow == .done) 0 else left.* - 1;
+            const next = @TypeOf(input){
+                .item = if (n == 0) null else input.item,
+                .flow = if (left.* == 0) .done else .more,
+            };
+            if (try out.push(next) == .done) left.* = 0;
+            return if (left.* == 0) .done else .more;
         }
-    }.apply });
+    }.push });
     return p.withMetadata("name", "take");
 }
 
@@ -233,9 +240,13 @@ fn fanOut(comptime mode: types.Kind, comptime paths: anytype) Pipe {
                         } else next.item = null;
                     }
                 }
-                if (s.open[i] and (next.item != null or next.flow == .done)) {
+                // A path that remembers its stop already guards its own input.
+                // Keep its answer for deciding when the shared output ends.
+                const remembers_stop = child.implementation.remembers_stop;
+                if ((remembers_stop or s.open[i]) and (next.item != null or next.flow == .done)) {
                     const flow = try child.push(&s.pipes[i], next, env, &joined);
-                    if (flow == .done or next.flow == .done) s.open[i] = false;
+                    const open = flow == .more and next.flow == .more;
+                    if (remembers_stop or !open) s.open[i] = open;
                     if (joined.stopped) return .done;
                 }
             }
