@@ -88,6 +88,33 @@ test "a source cannot reopen a completed pipe" {
     try std.testing.expectEqual(1, ends.count);
 }
 
+test "the source output refuses a second item after take stops" {
+    const H = struct {
+        fn emit(out: anytype) !void {
+            try std.testing.expectEqual(z.Flow.done, try out.push(.{ .item = 1 }));
+            try std.testing.expectEqual(z.Flow.done, try out.push(.{ .item = 2 }));
+        }
+    };
+    var log: Log = .{};
+    try z.pipe(.{ z.take(1), z.forEach(support.store) }).run(z.fromProducer(u32, H.emit), .{&log});
+    try log.expect(&.{1});
+}
+
+test "take refuses a late item from a custom operator inside the chain" {
+    const late: z.Pipe = .init(.{
+        .push = struct {
+            fn push(_: *void, input: z.Step(u32), _: anytype, out: anytype) !z.Flow {
+                try std.testing.expectEqual(z.Flow.done, try out.push(input));
+                // Deliberately ignore the stop to exercise take without the source guard.
+                return out.push(.{ .item = 2 });
+            }
+        }.push,
+    });
+    var log: Log = .{};
+    try z.pipe(.{ late, z.take(1), z.forEach(support.store) }).run(z.fromSlice(&[_]u32{1}), .{&log});
+    try log.expect(&.{1});
+}
+
 test "flatten propagates the end of a final empty or nonempty slice" {
     const H = struct {
         fn emit(last: []const u32, out: anytype) !void {

@@ -1,5 +1,5 @@
-//! A source declares Item and run(out). Return normally to end the stream,
-//! or include .done with the last item. Stop when push answers .done.
+//! A source declares Item and run(deps..., self, out). Return normally to end
+//! the stream or include .done with the last item. Stop when push answers .done.
 const std = @import("std");
 const Step = @import("pipe.zig").Step;
 
@@ -7,7 +7,7 @@ pub fn fromSlice(items: anytype) Slice(std.meta.Elem(@TypeOf(items))) {
     return .{ .items = items };
 }
 
-fn Slice(T: type) type {
+pub fn Slice(T: type) type {
     return struct {
         pub const Item = T;
         items: []const T,
@@ -29,12 +29,9 @@ pub fn fromProducer(T: type, comptime f: anytype) Producer(T, f) {
     return .{};
 }
 
-fn Producer(T: type, comptime f: anytype) type {
+pub fn Producer(T: type, comptime f: anytype) type {
     return struct {
         pub const Item = T;
-
-        pub fn run(_: *const @This(), out: anytype) !void {
-            return out.env.call(f, .{out});
-        }
+        pub const run = f;
     };
 }

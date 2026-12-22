@@ -102,13 +102,18 @@ pub fn takeWhile(comptime predicate: anytype) Pipe {
 }
 
 pub fn skip(comptime n: usize) Pipe {
-    const p: Pipe = .step(.{ .state = n, .step = struct {
+    const Skip = struct {
+        fn narrow(items: anytype) @TypeOf(items) {
+            return items[@min(n, items.len)..];
+        }
+
         fn apply(left: *usize, input: anytype, _: anytype) @TypeOf(input) {
             if (left.* == 0) return input;
             if (input.item != null) left.* -= 1;
             return .{};
         }
-    }.apply });
+    };
+    const p: Pipe = .step(.{ .state = n, .step = Skip.apply, .narrow = Skip.narrow });
     return p.withMetadata("name", "skip");
 }
 
@@ -178,7 +183,7 @@ fn fanOut(comptime mode: types.Kind, comptime paths: anytype) Pipe {
     const states = types.states(&children);
     const State = struct {
         pipes: di.Value(@TypeOf(states)) = undefined,
-        open: std.StaticBitSet(paths.len) = .full,
+        open: [paths.len]bool = @splat(true),
 
         pub fn acquire(s: *@This(), env: anytype) !void {
             s.* = .{};
@@ -228,13 +233,13 @@ fn fanOut(comptime mode: types.Kind, comptime paths: anytype) Pipe {
                         } else next.item = null;
                     }
                 }
-                if (s.open.isSet(i) and (next.item != null or next.flow == .done)) {
+                if (s.open[i] and (next.item != null or next.flow == .done)) {
                     const flow = try child.push(&s.pipes[i], next, env, &joined);
-                    if (flow == .done or next.flow == .done) s.open.unset(i);
+                    if (flow == .done or next.flow == .done) s.open[i] = false;
                     if (joined.stopped) return .done;
                 }
             }
-            if (!s.open.eql(.empty)) return .more;
+            inline for (s.open) |open| if (open) return .more;
             if (T != void) _ = try out.push(Step(T){ .flow = .done });
             return .done;
         }

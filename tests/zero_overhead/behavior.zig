@@ -42,8 +42,8 @@ test "running" {
     }
 }
 
-test "routed, branched, branchedFolds" {
-    for (inputs) |items| inline for (.{ cases.routed, cases.branched, cases.branchedFolds }) |case| {
+test "routed, wideRoute, branched, branchedFolds" {
+    for (inputs) |items| inline for (.{ cases.routed, cases.wideRoute, cases.branched, cases.branchedFolds }) |case| {
         try expectSame(case, .{items});
     };
 }

@@ -16,7 +16,7 @@ pub fn Env(Inputs: type) type {
             return self.deps[index];
         }
 
-        pub fn call(self: *const @This(), comptime f: anytype, args: anytype) Output(f, fields(@TypeOf(args))) {
+        pub inline fn call(self: *const @This(), comptime f: anytype, args: anytype) Output(f, fields(@TypeOf(args))) {
             const Deps = Dependencies(f, args.len);
             var leading: Deps = undefined;
             inline for (comptime fields(Deps), 0..) |T, i| leading[i] = self.get(T);

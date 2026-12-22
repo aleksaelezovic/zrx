@@ -190,6 +190,50 @@ export fn same_route(ptr: [*]const u32, len: usize, out: *u64) void {
     routed(exported_with_zrx, ptr[0..len], out);
 }
 
+// A wider route used to leave a call inside the item loop because the
+// compiler shared the same push with automatic completion.
+pub fn wideRoute(comptime with_zrx: bool, items: []const u32, out: *u64) void {
+    const Case = struct {
+        fn zero(x: u32) bool {
+            return x & 3 == 0;
+        }
+        fn one(x: u32) bool {
+            return x & 3 == 1;
+        }
+        fn two(x: u32) bool {
+            return x & 3 == 2;
+        }
+    };
+    if (with_zrx) {
+        const total = z.pipe(.{
+            z.route(.{
+                z.when(Case.zero, z.map(increment)),
+                z.when(Case.one, z.map(triple)),
+                z.when(Case.two, z.map(scale)),
+                z.otherwise(.{ z.map(increment), z.map(triple) }),
+            }),
+            z.fold(@as(u64, 0), add),
+            z.forEach(store),
+        });
+        run(total, z.fromSlice(items), .{ Scale{ .by = 7 }, Result{ .out = out } });
+    } else {
+        var sum: u64 = 0;
+        for (items) |x| {
+            sum +%= switch (x & 3) {
+                0 => increment(x),
+                1 => triple(x),
+                2 => x *% 7,
+                else => triple(increment(x)),
+            };
+        }
+        out.* = sum;
+    }
+}
+
+export fn lean_wide_route(ptr: [*]const u32, len: usize, out: *u64) void {
+    wideRoute(exported_with_zrx, ptr[0..len], out);
+}
+
 // --- branch whose paths rejoin ----------------------------------------------
 
 pub fn branched(comptime with_zrx: bool, items: []const u32, out: *u64) void {
@@ -289,12 +333,7 @@ pub fn afterSmall(comptime with_zrx: bool, items: []const u32, comptime count: u
         run(total, z.fromSlice(items), .{Result{ .out = out }});
     } else {
         var sum: u64 = 0;
-        var left = count;
-        for (items) |value| {
-            if (left != 0) {
-                left -= 1;
-                continue;
-            }
+        for (items[@min(items.len, count)..]) |value| {
             if (value < 6) break;
             sum +%= value;
         }
@@ -302,7 +341,7 @@ pub fn afterSmall(comptime with_zrx: bool, items: []const u32, comptime count: u
     }
 }
 
-// The optimizer orders the skip and predicate checks differently.
+// A leading skip should start at the first retained slice element.
 export fn lean_skip_take_while(ptr: [*]const u32, len: usize, out: *u64) void {
     afterSmall(exported_with_zrx, ptr[0..len], 5, out);
 }

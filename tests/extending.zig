@@ -177,10 +177,10 @@ test "metadata preserves the configured count and seed" {
 test "a custom step reads a runtime setting from each run" {
     const items = z.fromSlice(&[_]u32{ 1, 2, 3, 4 });
     const byN: z.Pipe = .step(.{ .state = @as(usize, 0), .step = struct {
-        fn step(seen: *usize, input: z.Step(u32), ctx: anytype) z.Step(u32) {
+        fn step(n: usize, seen: *usize, input: z.Step(u32), _: anytype) z.Step(u32) {
             const item = input.item orelse return .{};
             seen.* += 1;
-            return if (seen.* % ctx.get(usize) == 0) .{ .item = item } else .{};
+            return if (seen.* % n == 0) .{ .item = item } else .{};
         }
     }.step });
     const p = z.pipe(.{ every(2), byN, z.forEach(store) });
@@ -189,6 +189,32 @@ test "a custom step reads a runtime setting from each run" {
         try p.run(items, .{ &log, n });
         try log.expect(if (n == 1) &.{ 2, 4 } else &.{4});
     }
+}
+
+test "an injected sink sees the same read-only environment on items and automatic completion" {
+    const sink: z.Pipe = .init(.{ .output = void, .push = struct {
+        fn push(log: *Log, _: *void, input: z.Step(u32), env: anytype, _: void) !z.Flow {
+            comptime std.debug.assert(@TypeOf(env) == *const @TypeOf(env.*));
+            store(log, input.item orelse 0);
+            return input.flow;
+        }
+    }.push });
+    var log: Log = .{};
+    try sink.run(z.fromSlice(&[_]u32{1}), .{&log});
+    try log.expect(&.{ 1, 0 });
+}
+
+test "slice narrowing respects effects and ignores operator names" {
+    var log: Log = .{};
+    const p = z.pipe(.{
+        z.skip(1).withMetadata("name", "custom"),
+        z.skip(1),
+        z.tap(store).withMetadata("name", "skip"),
+        z.skip(1),
+        z.forEach(store),
+    });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log});
+    try log.expect(&.{ 3, 4, 4 });
 }
 
 test "comptime settings and metadata survive routing and a join" {
@@ -358,9 +384,9 @@ test "dependency, source and operator resources unwind in reverse order after ea
             store(log, self.first);
         }
 
-        pub fn run(self: *@This(), ctx: anytype) !void {
+        pub fn run(first: u32, self: *@This(), ctx: anytype) !void {
             self.first = 7;
-            _ = try ctx.push(.{ .item = ctx.env.get(u32) });
+            _ = try ctx.push(.{ .item = first });
         }
 
         fn initial(log: *Log, start: u32) u32 {
