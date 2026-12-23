@@ -203,9 +203,21 @@ test "an injected sink sees the same read-only environment on items and automati
             store(log, if (input == .item) input.item else 0);
         }
     }.push });
-    var log: Log = .{};
-    try sink.run(z.fromSlice(&[_]u32{1}), .{&log});
-    try log.expect(&.{ 1, 0 });
+    const src = z.fromSlice(&[_]u32{1});
+    inline for (.{ sink, z.branch(.{sink}) }) |p| {
+        var log: Log = .{};
+        try p.run(src, .{&log});
+        try log.expect(&.{ 1, 0 });
+    }
+    inline for (.{
+        z.pipe(.{ z.queue(1), sink }),
+        z.branch(.{.{ z.queue(1), sink }}),
+        z.concurrent(1, sink),
+    }) |p| {
+        var log: Log = .{};
+        try p.run(src, .{ std.testing.io, &log });
+        try log.expect(&.{ 1, 0 });
+    }
 }
 
 test "skip respects effects and ignores operator names" {
@@ -241,7 +253,7 @@ test "comptime settings and metadata survive routing and a join" {
     }
 }
 
-test "each occurrence initializes once at its final address, even on empty input" {
+test "one in-place resource and fresh local counters for every occurrence, even on empty input" {
     const State = struct { address: *@This() };
     const Probe = struct {
         pub const state = z.resource(State, acquire, release);
@@ -256,18 +268,22 @@ test "each occurrence initializes once at its final address, even on empty input
             support.count(calls, 0);
         }
 
-        fn push(self: *State, input: z.Step(u32), _: anytype, out: anytype) void {
-            std.debug.assert(self.address == self);
-            return out.push(input);
+        fn push(resource: State, seen: *u32, input: z.Step(u32), _: anytype, out: anytype) void {
+            std.debug.assert(resource.address.address == resource.address);
+            if (input == .item) {
+                seen.* += 1;
+                std.debug.assert(seen.* == input.item);
+            }
+            out.push(input);
         }
     };
-    const probe: z.Pipe = .init(.{ .state = Probe.state, .push = Probe.push });
+    const probe: z.Pipe = .init(.{ .state = @as(u32, 0), .push = Probe.push });
     const p = z.pipe(.{ probe, z.branch(.{ probe, .{ probe, probe } }), z.drain() });
     const items = [_]u32{ 1, 2, 3, 4 };
     for ([_][]const u32{ items[0..0], &items }) |input| {
         var calls: support.Count = .{};
-        try p.run(z.fromSlice(input), .{&calls});
-        try std.testing.expectEqual(8, calls.get());
+        try p.run(z.fromSlice(input), .{ &calls, Probe.state });
+        try std.testing.expectEqual(2, calls.get());
     }
 }
 
@@ -280,10 +296,10 @@ test "failed acquisition stops setup before the source starts" {
             unreachable;
         }
     };
-    const reject: z.Pipe = .init(.{ .state = z.resource(u8, H.acquire, null), .output = void, .push = H.push });
+    const reject: z.Pipe = .init(.{ .state = u8, .output = void, .push = H.push });
     var seen: support.Count = .{};
     const p = z.pipe(.{ z.tap(support.count), reject });
-    try std.testing.expectError(error.SetupFailed, p.run(z.fromSlice(&[_]u32{1}), .{&seen}));
+    try std.testing.expectError(error.SetupFailed, p.run(z.fromSlice(&[_]u32{1}), .{ &seen, z.resource(u8, H.acquire, null) }));
     try std.testing.expectEqual(0, seen.get());
 }
 
@@ -360,7 +376,7 @@ test "generic steps and route predicates share typed dependencies across runs" {
     try log.expect(&.{ 4, 80 });
 }
 
-test "dependency, source and operator resources unwind in reverse order after early stop" {
+test "a shared seed initializes independent pipes and releases after the source" {
     const Input = struct {
         pub const Item = u32;
         first: u32,
@@ -396,29 +412,35 @@ test "dependency, source and operator resources unwind in reverse order after ea
             self.first = 7;
             ctx.push(.{ .item = first });
         }
-
-        fn initial(log: *Log, start: u32) u32 {
-            store(log, 4);
-            return start;
-        }
-
-        fn release(log: *Log, sum: *u32) void {
-            store(log, sum.*);
-        }
     };
     const scale = z.resource(Scale, Input.scale, Input.closeScale);
     const seed = z.resource(u32, Input.seed, Input.closeSeed);
     const src = z.resource(Input, Input.open, Input.close);
-    const state = z.resource(u32, Input.initial, Input.release);
-    const p = z.pipe(.{ z.scan(state, add), z.take(1), z.fold(state, add), z.forEach(store) });
+    const p = z.pipe(.{ z.scan(u32, add), z.take(1), z.fold(u32, add), z.forEach(store) });
     for (0..2) |_| {
         var log: Log = .{};
         try p.run(src, .{ seed, scale, &log });
-        try log.expect(&.{ 1, 2, 3, 4, 4, 30, 30, 20, 7, 8, 9 });
+        try log.expect(&.{ 1, 2, 3, 30, 7, 8, 9 });
     }
 }
 
-test "failed setup unwinds only acquired dependencies, sources and child states" {
+test "a named seed and a scalar with the same underlying type use different bindings" {
+    const Seed = struct {
+        value: u32,
+        fn plus(s: @This(), item: u32) @This() {
+            return .{ .value = s.value + item };
+        }
+        fn valueOf(s: @This()) u32 {
+            return s.value;
+        }
+    };
+    const p = z.pipe(.{ z.fold(Seed, Seed.plus), z.map(Seed.valueOf), z.fold(u32, add), z.forEach(store) });
+    var log: Log = .{};
+    try p.run(z.fromSlice(&[_]u32{1}), .{ Seed{ .value = 10 }, @as(u32, 100), &log });
+    try log.expect(&.{111});
+}
+
+test "failed setup unwinds only acquired dependencies" {
     const H = struct {
         fn start(log: *Log) u32 {
             store(log, 1);
@@ -439,25 +461,23 @@ test "failed setup unwinds only acquired dependencies, sources and child states"
             store(log, 8);
         }
 
-        fn child(log: *Log) !u32 {
-            if (log.len == 4) return error.ChildFailed;
-            const id: u32 = @intCast(log.len + 1);
-            store(log, id);
-            return id;
+        fn scale(log: *Log, _: u32) Scale {
+            store(log, 2);
+            return .{ .by = 3 };
         }
-
-        fn release(log: *Log, id: *u32) void {
-            store(log, id.* + 2);
+        fn release(log: *Log, _: *Scale) void {
+            store(log, 8);
         }
-
+        fn fail(_: Scale) !u8 {
+            return error.SeedFailed;
+        }
         fn reject(_: u32) !Scale {
             return error.BindingFailed;
         }
     };
     const binding = z.resource(u32, H.start, H.end);
     const src = z.resource(Counter, H.open, H.close);
-    const seed = z.resource(u32, H.child, H.release);
-    const child = z.fold(seed, add);
+    const child = z.fold(u32, add);
     const p = z.pipe(.{ z.branch(.{ child, child, child }), z.drain() });
     var log: Log = .{};
     try std.testing.expectError(error.BindingFailed, p.run(src, .{ z.resource(Scale, H.reject, null), binding, &log }));
@@ -466,8 +486,8 @@ test "failed setup unwinds only acquired dependencies, sources and child states"
     try std.testing.expectError(error.OpenFailed, p.run(src, .{ @as(u32, 0), &log }));
     try log.expect(&.{});
     log = .{};
-    try std.testing.expectError(error.ChildFailed, p.run(src, .{ binding, &log }));
-    try log.expect(&.{ 1, 2, 3, 4, 6, 5, 8, 9 });
+    try std.testing.expectError(error.SeedFailed, p.run(src, .{ z.resource(u8, H.fail, null), z.resource(Scale, H.scale, H.release), binding, &log }));
+    try log.expect(&.{ 1, 2, 8, 9 });
 }
 
 test "explicitly typed resources can depend on a later binding and the injected cancellation signal" {

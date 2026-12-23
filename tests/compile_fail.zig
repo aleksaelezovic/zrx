@@ -41,6 +41,7 @@ pub const cases = .{
     .{ "for_each_error_union", "forEach expects a handler that returns nothing, found one that returns error{Failed}!void: use map to emit it" },
     .{ "fold_error_union", "fold expects a reducer that returns its state, a u32, found one that returns error{Failed}!u32" },
     .{ "handler_not_function", "expected a handler function, found comptime_int" },
+    .{ "fold_resource", "pass the resource to run and use its provided type as the initial state" },
     .{ "fold_untyped_seed", "fold cannot tell the type of its state: write the seed as @as(T, seed)" },
     .{ "fold_returns_other", "fold expects a reducer that returns its state, a u32, found one that returns u64" },
     .{ "flatten_not_slices", "flatten expects slices or arrays, found u32" },

@@ -16,7 +16,7 @@ pub fn Env(Inputs: type) type {
             return self.deps[index];
         }
 
-        pub inline fn call(self: *const @This(), comptime f: anytype, args: anytype) Output(f, fields(@TypeOf(args))) {
+        pub fn call(self: *const @This(), comptime f: anytype, args: anytype) Output(f, fields(@TypeOf(args))) {
             return self.invoke(.auto, f, args);
         }
         pub inline fn invoke(self: *const @This(), comptime mode: std.builtin.CallModifier, comptime f: anytype, args: anytype) Output(f, fields(@TypeOf(args))) {
@@ -110,24 +110,23 @@ pub fn Values(Inputs: type) type {
 }
 
 /// Acquire a tuple in order. On failure only the completed entries are released.
-pub fn acquireAll(inputs: anytype, out: anytype, ctx: anytype, comptime order: ?[]const usize) !void {
+pub fn acquireAll(inputs: anytype, out: anytype, ctx: anytype, comptime order: []const usize) !void {
     var ready: usize = 0;
     errdefer releaseFirst(inputs, out, ctx, order, ready);
-    inline for (0..inputs.len) |n| {
-        const i = if (order) |list| list[n] else n;
+    inline for (order) |i| {
         try acquire(inputs[i], &out[i], ctx);
         ready += 1;
     }
 }
 
-pub fn releaseAll(inputs: anytype, out: anytype, ctx: anytype, comptime order: ?[]const usize) void {
+pub fn releaseAll(inputs: anytype, out: anytype, ctx: anytype, comptime order: []const usize) void {
     releaseFirst(inputs, out, ctx, order, inputs.len);
 }
 
-fn releaseFirst(inputs: anytype, out: anytype, ctx: anytype, comptime order: ?[]const usize, ready: usize) void {
+fn releaseFirst(inputs: anytype, out: anytype, ctx: anytype, comptime order: []const usize, ready: usize) void {
     inline for (0..inputs.len) |n| {
         const j = inputs.len - 1 - n;
-        const i = if (order) |list| list[j] else j;
+        const i = order[j];
         if (j < ready) release(inputs[i], &out[i], ctx);
     }
 }

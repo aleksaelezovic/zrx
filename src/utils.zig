@@ -12,18 +12,9 @@ pub fn assertRun(comptime p: Pipe, Source: type, Deps: type) void {
     if (@typeInfo(Source) != .@"struct" or !@hasDecl(Source, "Item") or !@hasDecl(Source, "run"))
         @compileError("run expects a source first, such as fromSlice(items), found " ++ @typeName(Source));
     if (!isTuple(Deps)) @compileError("run expects a tuple of dependencies, found " ++ @typeName(Deps));
-    const T = output(p, Source.Item, di.Env(Deps));
+    const T = p.implementation.Output(Source.Item, di.Env(Deps));
     assertHandled(T, null);
     if (T != void) @compileError("run needs a pipe that ends in a sink, and this one emits " ++ @typeName(T) ++ ": end it with forEach(handler) or drain()");
-}
-
-pub fn output(comptime p: Pipe, In: type, Env: type) type {
-    const out = p.implementation.output;
-    if (@TypeOf(out) == @TypeOf(null)) return In;
-    if (@TypeOf(out) != type) return out(In, Env);
-    if (out != In and fallible(In) and parameter(p.implementation.push, 3) != core.Step(In))
-        assertHandled(In, null);
-    return out;
 }
 
 pub const Kind = enum { pipe, branch, route };
@@ -49,29 +40,6 @@ pub fn pipes(comptime ops: anytype, comptime kind: Kind) [ops.len]Pipe {
     return children;
 }
 
-// A state factory delays the layout of input buffers until run knows In.
-pub fn Initial(comptime p: Pipe, In: type, Env: type, Out: type) type {
-    const state = p.implementation.state;
-    return struct {
-        pub const value = switch (@typeInfo(@TypeOf(state))) {
-            .@"fn" => |f| di.Resource(if (f.param_types.len == 2) state(In, Env) else state(In, Env, Out)){},
-            else => state,
-        };
-    };
-}
-
-pub fn Paths(comptime children: []const Pipe, In: type, Env: type, Out: type) type {
-    return struct {
-        pub const initial = blk: {
-            var fields: [children.len]type = undefined;
-            for (children, 0..) |child, i| fields[i] = @TypeOf(Initial(child, In, Env, if (child.implementation.jobs != null) Out else void).value);
-            var values: @Tuple(&fields) = undefined;
-            for (children, 0..) |child, i| values[i] = Initial(child, In, Env, if (child.implementation.jobs != null) Out else void).value;
-            break :blk values;
-        };
-    };
-}
-
 pub fn fallible(T: type) bool {
     return @typeInfo(T) == .error_union or @typeInfo(T) == .error_set;
 }
@@ -86,12 +54,6 @@ pub fn assertHandled(In: type, declared: ?type) void {
     // Zig checks the actual coercion, including inferred error sets.
     if (declared) |T| if (fallible(T)) return;
     @compileError("unhandled error item: consume it with an explicitly typed handler");
-}
-
-pub fn mapOutput(comptime f: anytype, In: type) type {
-    const T = di.Output(f, &.{In});
-    if (T == void) @compileError("map expects a handler that returns a value: use tap or forEach for an effect");
-    return T;
 }
 
 pub fn assertPredicate(comptime name: []const u8, T: type) void {
@@ -115,14 +77,21 @@ pub fn element(In: type, _: type) type {
     @compileError("flatten expects slices or arrays, found " ++ @typeName(In));
 }
 
-pub fn Accumulator(comptime name: []const u8, Seed: type, comptime f: anytype) type {
+pub fn State(comptime seed: anytype) type {
+    if (di.isResource(@TypeOf(seed)) or @typeInfo(@TypeOf(seed)) == .@"fn")
+        @compileError("pass the resource to run and use its provided type as the initial state");
+    return if (@TypeOf(seed) == type) seed else @TypeOf(seed);
+}
+
+pub fn Accumulator(comptime name: []const u8, comptime seed: anytype, comptime f: anytype) type {
     if (@typeInfo(@TypeOf(f)) != .@"fn") @compileError(name ++ " expects a reducer function, found " ++ @typeName(@TypeOf(f)));
     const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
     if (params.len < 2) @compileError(name ++ " expects a reducer that takes the state and an item");
-    const A = params[params.len - 2] orelse di.Value(Seed);
+    const Seed = State(seed);
+    const A = params[params.len - 2] orelse Seed;
     if (A == comptime_int or A == comptime_float)
         @compileError(name ++ " cannot tell the type of its state: write the seed as @as(T, seed)");
-    if (di.isResource(Seed) and di.Value(Seed) != A)
-        @compileError(name ++ " expects a resource of type " ++ @typeName(A));
+    if (@TypeOf(seed) == type and Seed != A)
+        @compileError(name ++ " expects an initial state of type " ++ @typeName(A));
     return A;
 }

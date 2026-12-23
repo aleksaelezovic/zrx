@@ -12,9 +12,10 @@ pub fn Slice(T: type) type {
         items: []const T,
 
         pub fn run(self: *const @This(), out: anytype) !void {
+            const items = self.items;
             var i: usize = 0;
-            while (!out.stopped() and i < self.items.len) : (i += 1) {
-                out.push(.{ .item = self.items[i] });
+            while (!out.stopped() and i < items.len) : (i += 1) {
+                out.push(.{ .item = items[i] });
             }
         }
     };

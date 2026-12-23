@@ -134,7 +134,7 @@ test "flatten propagates the end of a final empty or nonempty slice" {
     try log.expect(&.{ 6, 0 });
 }
 
-test "failed sources release state without emitting a partial fold" {
+test "failed sources release the original seed without emitting a partial fold" {
     const H = struct {
         fn emit(out: anytype) !void {
             out.push(.{ .item = 3 });
@@ -148,9 +148,9 @@ test "failed sources release state without emitting a partial fold" {
         }
     };
     var log: Log = .{};
-    const p = z.pipe(.{ z.fold(z.resource(u32, H.start, H.release), support.add), z.forEach(support.store) });
-    try std.testing.expectError(error.ReadFailed, p.run(z.fromProducer(u32, H.emit), .{&log}));
-    try log.expect(&.{103});
+    const p = z.pipe(.{ z.fold(u32, support.add), z.forEach(support.store) });
+    try std.testing.expectError(error.ReadFailed, p.run(z.fromProducer(u32, H.emit), .{ &log, z.resource(u32, H.start, H.release) }));
+    try log.expect(&.{100});
 }
 
 test "injected cancellation interrupts the next push without flushing" {

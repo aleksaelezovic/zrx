@@ -85,15 +85,11 @@ export fn same_sum_scaled(ptr: [*]const u32, len: usize, by: u32, out: *u64) voi
 
 // --- a seed that is known only when the pipe runs ---------------------------
 
-fn initial(seed: u64) u64 {
-    return seed;
-}
-
 fn output(ptr: *u64) Result {
     return .{ .out = ptr };
 }
 
-const seededTotal = z.fold(z.resource(u64, initial, null), add);
+const seededTotal = z.fold(u64, add);
 
 pub fn seeded(comptime with_zrx: bool, items: []const u32, seed: u64, out: *u64) void {
     if (with_zrx) {
@@ -475,10 +471,6 @@ export fn same_annotated(ptr: [*]const u32, len: usize, seed: u64, out: *u64) vo
 
 // Runtime seeds are dependencies. Read the seed once before the loop.
 const Total = struct {
-    fn acquire(seed: u32) u32 {
-        return seed;
-    }
-
     fn push(sum: *u32, input: z.Step(u32), _: anytype, out: anytype) void {
         if (input == .item) {
             sum.* +%= input.item;
@@ -495,7 +487,7 @@ fn storeSmall(result: Result, item: u32) void {
 
 pub fn custom(comptime with_zrx: bool, items: []const u32, seed: u32, out: *u64) void {
     if (with_zrx) {
-        const total: z.Pipe = .init(.{ .state = z.resource(u32, Total.acquire, null), .push = Total.push });
+        const total: z.Pipe = .init(.{ .state = u32, .push = Total.push });
         run(z.pipe(.{ total, z.forEach(storeSmall) }), z.fromSlice(items), .{ seed, Result{ .out = out } });
     } else {
         var sum = seed;
