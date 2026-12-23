@@ -433,3 +433,36 @@ test "a named handler can accept an inferred error set" {
     try z.pipe(.{ z.map(H.parse), z.fold(0, H.sum), z.forEach(store) }).run(src, .{&log});
     try log.expect(&.{ 1, 20, 3, 24 });
 }
+
+test "leading skip releases the original slice even after early stop" {
+    const Fixture = struct {
+        const items = [_]u32{ 10, 20, 30, 40 };
+        const Source = @TypeOf(z.fromSlice(&items));
+        fn open() Source {
+            return z.fromSlice(&items);
+        }
+        fn close(log: *Log, src: *Source) void {
+            for (src.items) |v| store(log, v);
+        }
+    };
+    const src = z.resource(Fixture.Source, Fixture.open, Fixture.close);
+    const head = z.pipe(.{ z.skip(2), z.take(1) });
+    var log: Log = .{};
+    try z.pipe(.{ head, z.forEach(store) }).run(src, .{&log});
+    try log.expect(&.{ 30, 10, 20, 30, 40 });
+}
+
+test "skip counts only the values that reach it" {
+    var log: Log = .{};
+    const items = [_]u32{ 1, 2, 3, 4 };
+    const p = z.pipe(.{ z.tap(store), z.filter(even), z.skip(1), z.forEach(store) });
+    try p.run(z.fromSlice(&items), .{&log});
+    try log.expect(&.{ 1, 2, 3, 4, 4 });
+}
+
+test "a leading skip accepts the largest count and flushes an empty fold" {
+    var log: Log = .{};
+    const p = z.pipe(.{ z.skip(std.math.maxInt(usize)), z.fold(@as(u32, 7), add), z.forEach(store) });
+    try p.run(z.fromSlice(&[_]u32{ 1, 2, 3 }), .{&log});
+    try log.expect(&.{7});
+}

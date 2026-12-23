@@ -176,7 +176,7 @@ fn Callback(comptime config: anytype) type {
 
 // Only the original source triggers execution. Each pipe above it has
 // already initialized its own state and connected its output.
-fn SourceRun(Source: type) type {
+pub fn SourceRun(Source: type) type {
     return struct {
         pub const Item = Source.Item;
         src: *Source,

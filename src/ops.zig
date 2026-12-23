@@ -122,13 +122,30 @@ pub fn takeWhile(comptime predicate: anytype) Pipe {
 }
 
 pub fn skip(comptime n: usize) Pipe {
-    const p: Pipe = .step(.{ .state = n, .step = struct {
+    const stream: Pipe = .step(.{ .state = n, .step = struct {
         fn apply(left: *usize, v: anytype, _: anytype) ?@TypeOf(v) {
-            const keep = left.* == 0;
-            left.* -|= 1;
-            return if (keep) v else null;
+            if (left.* == 0) return v;
+            left.* -= 1;
+            return null;
         }
     }.apply });
+
+    const p: Pipe = .init(struct {
+        const Fallback = stream.implementation;
+        pub const parallel = Fallback.parallel;
+        pub const Output = Fallback.Output;
+        pub const push = Fallback.push;
+        pub const stopped = Fallback.stopped;
+
+        pub fn run(env: anytype, up: anytype, out: anytype) !void {
+            const Up = @TypeOf(up.*);
+            if (Up != core.SourceRun(sources.Slice(Up.Item))) return Fallback.run(env, up, out);
+            // Run a view so release still sees the original source.
+            const items = up.src.items;
+            var tail = sources.fromSlice(items[@min(n, items.len)..]);
+            return (Up{ .src = &tail }).run(env, out);
+        }
+    });
     return p.withMetadata("name", "skip");
 }
 

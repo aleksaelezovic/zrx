@@ -495,3 +495,10 @@ test "an explicit end on a full queue reaches the operator after the buffered it
     try p.run(z.fromProducer(u64, Producer.run), .{ io, &producer, &log });
     try std.testing.expectEqualSlices(u64, &.{6}, log.items[0..log.n]);
 }
+
+test "skip works on either side of a queue" {
+    const app = z.pipe(.{ z.skip(1), z.queue(1), z.skip(2), z.forEach(Log.record) });
+    var log: Log = .{};
+    try app.run(z.fromSlice(&data), .{ io, &log });
+    try std.testing.expectEqualSlices(u64, data[3..], log.items[0..log.n]);
+}
