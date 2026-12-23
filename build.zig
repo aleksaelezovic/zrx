@@ -9,7 +9,7 @@ comptime {
 }
 
 /// Behavior suites in `tests/`, each importing only the public `zrx` module.
-const suites = .{ "pipes", "flow", "extending" };
+const suites = .{ "pipes", "flow", "extending", "workers" };
 
 /// Targets whose optimized code the zero-overhead check compares. Fixed, so
 /// the result does not depend on the machine running the build.

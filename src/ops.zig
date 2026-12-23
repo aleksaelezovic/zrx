@@ -1,20 +1,17 @@
-//! const total = z.pipe(.{ z.filter(even), z.fold(0, add), z.forEach(store) });
-//! try total.run(z.fromSlice(items), .{&result});
-//!
-//! A Step carries an optional item and .more or .done. An error union is
-//! an ordinary item. A failed push aborts the run without a final emission.
-//! Leading handler parameters are injected by type. Resources are acquired
-//! before the source runs and released in reverse order on every exit.
+//! Handlers take injected arguments first. A fallible mapping emits an error union.
+//! A typed map or forEach handler must consume it before it can be discarded.
 const std = @import("std");
 const core = @import("pipe.zig");
 const di = @import("di.zig");
 const types = @import("utils.zig");
 const sources = @import("source.zig");
+const workers = @import("workers.zig");
 
 pub const Pipe = core.Pipe;
 pub const pipe = core.pipe;
+pub const queue = workers.queue;
+pub const concurrent = workers.concurrent;
 pub const Step = core.Step;
-pub const Flow = core.Flow;
 pub const Cancellation = core.Cancellation;
 pub const Resource = di.Resource;
 pub const resource = di.resource;
@@ -22,48 +19,41 @@ pub const fromSlice = sources.fromSlice;
 pub const fromProducer = sources.fromProducer;
 
 pub fn map(comptime f: anytype) Pipe {
-    const p: Pipe = .step(.{ .step = struct {
-        fn apply(_: *void, input: anytype, env: anytype) Step(types.mapOutput(f, @TypeOf(input).Item)) {
-            if (input.item) |v| return .{ .item = env.call(f, .{v}) };
-            return .{};
+    const p: Pipe = .step(.{ .handler = f, .step = struct {
+        fn apply(_: *void, v: anytype, env: anytype) ?types.mapOutput(f, @TypeOf(v)) {
+            return env.call(f, .{v});
         }
     }.apply });
     return p.withMetadata("name", "map");
 }
 
 pub fn filter(comptime predicate: anytype) Pipe {
-    const p: Pipe = .step(.{ .step = struct {
-        fn apply(_: *void, input: anytype, env: anytype) @TypeOf(input) {
-            const v = input.item orelse return .{};
+    const p: Pipe = .step(.{ .handler = predicate, .step = struct {
+        fn apply(_: *void, v: anytype, env: anytype) ?@TypeOf(v) {
             const keep = env.call(predicate, .{v});
             comptime types.assertPredicate("filter", @TypeOf(keep));
-            return if (keep) input else .{};
+            return if (keep) v else null;
         }
     }.apply });
     return p.withMetadata("name", "filter");
 }
 
 pub fn tap(comptime f: anytype) Pipe {
-    const p: Pipe = .step(.{ .step = struct {
-        fn apply(_: *void, input: anytype, env: anytype) @TypeOf(input) {
-            if (input.item) |v| {
-                const result = env.call(f, .{v});
-                comptime types.assertEffect("tap", @TypeOf(result));
-            }
-            return input;
+    const p: Pipe = .step(.{ .handler = f, .step = struct {
+        fn apply(_: *void, v: anytype, env: anytype) ?@TypeOf(v) {
+            const result = env.call(f, .{v});
+            comptime types.assertEffect("tap", @TypeOf(result));
+            return v;
         }
     }.apply });
     return p.withMetadata("name", "tap");
 }
 
 pub fn forEach(comptime f: anytype) Pipe {
-    const p: Pipe = .step(.{ .step = struct {
-        fn apply(_: *void, input: anytype, env: anytype) Step(void) {
-            if (input.item) |v| {
-                const result = env.call(f, .{v});
-                comptime types.assertEffect("forEach", @TypeOf(result));
-            }
-            return .{};
+    const p: Pipe = .step(.{ .handler = f, .step = struct {
+        fn apply(_: *void, v: anytype, env: anytype) void {
+            const result = env.call(f, .{v});
+            comptime types.assertEffect("forEach", @TypeOf(result));
         }
     }.apply });
     return p.withMetadata("name", "forEach");
@@ -71,67 +61,73 @@ pub fn forEach(comptime f: anytype) Pipe {
 
 pub fn drain() Pipe {
     const p: Pipe = .step(.{ .step = struct {
-        fn apply(_: *void, _: anytype, _: anytype) Step(void) {
-            return .{};
-        }
+        fn apply(_: *void, _: anytype, _: anytype) void {}
     }.apply });
     return p.withMetadata("name", "drain");
 }
 
 pub fn take(comptime n: usize) Pipe {
-    // Zero remaining means closed. take(0) gets one push to send an empty end.
-    const p: Pipe = .init(.{ .remembers_stop = true, .state = @as(usize, @max(1, n)), .push = struct {
-        fn push(left: *usize, input: anytype, _: anytype, out: anytype) !Flow {
-            if (left.* == 0) return .done;
-            errdefer left.* = 0;
-            left.* = if (input.flow == .done) 0 else left.* - 1;
-            const next = @TypeOf(input){
-                .item = if (n == 0) null else input.item,
-                .flow = if (left.* == 0) .done else .more,
-            };
-            if (try out.push(next) == .done) left.* = 0;
-            return if (left.* == 0) .done else .more;
+    const Limit = struct {
+        fn stopped(left: *const usize) bool {
+            return left.* == 0;
         }
-    }.push });
+        fn push(left: *usize, input: anytype, _: anytype, out: anytype) void {
+            comptime types.assertHandled(@TypeOf(input).Item, null);
+            const before = left.*;
+            if (before == 0) return;
+            if (input == .item and n > 0) {
+                left.* = before - 1;
+                out.push(input);
+                if (before > 1) return;
+            }
+            left.* = 0;
+            if (!out.stopped()) out.push(.end);
+        }
+    };
+    // A zero limit consumes one event to send an empty end. Zero state means closed.
+    const p: Pipe = .init(.{ .state = @as(usize, @max(n, 1)), .push = Limit.push, .stopped = Limit.stopped });
     return p.withMetadata("name", "take");
 }
 
 pub fn takeWhile(comptime predicate: anytype) Pipe {
-    const p: Pipe = .step(.{ .step = struct {
-        fn apply(_: *void, input: anytype, env: anytype) @TypeOf(input) {
-            const v = input.item orelse return input;
-            const keep = env.call(predicate, .{v});
-            comptime types.assertPredicate("takeWhile", @TypeOf(keep));
-            return if (keep) input else .{ .flow = .done };
+    const While = struct {
+        fn stopped(closed: *const bool) bool {
+            return closed.*;
         }
-    }.apply });
+        fn push(closed: *bool, input: anytype, env: anytype, out: anytype) void {
+            if (input == .item) {
+                comptime types.assertHandled(@TypeOf(input).Item, types.parameter(predicate, 1));
+                const keep = env.call(predicate, .{input.item});
+                comptime types.assertPredicate("takeWhile", @TypeOf(keep));
+                if (keep) return out.push(input);
+            }
+            closed.* = true;
+            out.push(.end);
+        }
+    };
+    const p: Pipe = .init(.{ .state = false, .push = While.push, .stopped = While.stopped });
     return p.withMetadata("name", "takeWhile");
 }
 
 pub fn skip(comptime n: usize) Pipe {
-    const Skip = struct {
-        fn narrow(items: anytype) @TypeOf(items) {
-            return items[@min(n, items.len)..];
+    const p: Pipe = .step(.{ .state = n, .step = struct {
+        fn apply(left: *usize, v: anytype, _: anytype) ?@TypeOf(v) {
+            if (left.* == 0) return v;
+            left.* -= 1;
+            return null;
         }
-
-        fn apply(left: *usize, input: anytype, _: anytype) @TypeOf(input) {
-            if (left.* == 0) return input;
-            if (input.item != null) left.* -= 1;
-            return .{};
-        }
-    };
-    const p: Pipe = .step(.{ .state = n, .step = Skip.apply, .narrow = Skip.narrow });
+    }.apply });
     return p.withMetadata("name", "skip");
 }
 
 pub fn flatten() Pipe {
     const p: Pipe = .init(.{ .output = types.element, .push = struct {
-        fn push(_: *void, input: anytype, _: anytype, out: anytype) !Flow {
-            if (input.item) |items| {
-                for (items) |v| if (try out.push(.{ .item = v }) == .done) return .done;
+        fn push(_: *void, input: anytype, _: anytype, out: anytype) void {
+            if (input == .end) return out.push(.end);
+            for (input.item) |v| {
+                if (out.stopped()) break;
+                out.push(.{ .item = v });
             }
-            if (input.flow == .done) _ = try out.push(.{ .flow = .done });
-            return input.flow;
         }
     }.push });
     return p.withMetadata("name", "flatten");
@@ -140,13 +136,12 @@ pub fn flatten() Pipe {
 pub fn scan(comptime seed: anytype, comptime f: anytype) Pipe {
     const A = types.Accumulator("scan", @TypeOf(seed), f);
     const initial = if (di.isResource(@TypeOf(seed))) seed else @as(A, seed);
-    const p: Pipe = .step(.{ .state = initial, .step = struct {
-        fn apply(state: *A, input: anytype, env: anytype) Step(A) {
-            const v = input.item orelse return .{};
+    const p: Pipe = .step(.{ .handler = f, .state = initial, .step = struct {
+        fn apply(state: *A, v: anytype, env: anytype) ?A {
             const next = env.call(f, .{ state.*, v });
             comptime types.assertReducer("scan", A, @TypeOf(next));
             state.* = next;
-            return .{ .item = next };
+            return state.*;
         }
     }.apply });
     return p.withMetadata("name", "scan");
@@ -155,16 +150,26 @@ pub fn scan(comptime seed: anytype, comptime f: anytype) Pipe {
 pub fn fold(comptime seed: anytype, comptime f: anytype) Pipe {
     const A = types.Accumulator("fold", @TypeOf(seed), f);
     const initial = if (di.isResource(@TypeOf(seed))) seed else @as(A, seed);
-    const p: Pipe = .step(.{ .state = initial, .step = struct {
-        fn apply(state: *A, input: anytype, env: anytype) Step(A) {
-            if (input.item) |v| {
-                const next = env.call(f, .{ state.*, v });
-                comptime types.assertReducer("fold", A, @TypeOf(next));
-                state.* = next;
-            }
-            return if (input.flow == .done) .{ .item = state.* } else .{};
+    const Fold = struct {
+        fn output(In: type, _: type) type {
+            types.assertHandled(In, types.parameter(f, 1));
+            return A;
         }
-    }.apply });
+        fn push(state: *A, input: anytype, env: anytype, out: anytype) void {
+            switch (input) {
+                .item => |v| {
+                    const next = env.call(f, .{ state.*, v });
+                    comptime types.assertReducer("fold", A, @TypeOf(next));
+                    state.* = next;
+                },
+                .end => {
+                    out.push(.{ .item = state.* });
+                    if (!out.stopped()) out.push(.end);
+                },
+            }
+        }
+    };
+    const p: Pipe = .init(.{ .state = initial, .output = Fold.output, .push = Fold.push });
     return p.withMetadata("name", "fold");
 }
 
@@ -187,22 +192,26 @@ pub fn route(comptime cases: anytype) Pipe {
 
 fn fanOut(comptime mode: types.Kind, comptime paths: anytype) Pipe {
     const children = comptime types.pipes(paths, mode);
-    const states = types.states(&children);
-    const State = struct {
-        pipes: di.Value(@TypeOf(states)) = undefined,
-        open: [paths.len]bool = @splat(true),
-
-        pub fn acquire(s: *@This(), env: anytype) !void {
-            s.* = .{};
-            try states.acquire(&s.pipes, env);
-        }
-
-        pub fn release(s: *@This(), env: anytype) void {
-            states.release(&s.pipes, env);
-        }
-    };
+    const parallel = comptime types.parallel(&children);
     const Fan = struct {
+        fn State(In: type, Env: type) type {
+            return struct {
+                pipes: types.States(&children, In, Env, false) = .{},
+                ended: bool = false,
+                shared: if (parallel) workers.Join(paths.len) else void = if (parallel) .{} else {},
+                pub fn acquire(s: *@This(), env: anytype) !void {
+                    s.* = .{};
+                    try s.pipes.acquire(env);
+                    s.ended = allStopped(s);
+                }
+                pub fn release(s: *@This(), env: anytype) void {
+                    s.pipes.release(env);
+                }
+            };
+        }
         fn output(In: type, Env: type) type {
+            if (mode == .route and types.fallible(In) and @TypeOf(paths[paths.len - 1].predicate) != @TypeOf(null))
+                @compileError("route needs otherwise to handle every error item");
             var T: type = void;
             for (paths, children) |path, child| {
                 if (mode == .route and @TypeOf(path.predicate) != @TypeOf(null))
@@ -216,45 +225,57 @@ fn fanOut(comptime mode: types.Kind, comptime paths: anytype) Pipe {
             return T;
         }
 
-        fn push(s: *State, input: anytype, env: anytype, out: anytype) !Flow {
-            const T = output(@TypeOf(input).Item, @TypeOf(env.*));
-            // Each path owns its end. Only the parent can end the shared output.
-            const Joined = struct {
-                out: @TypeOf(out),
-                stopped: bool = false,
+        fn stopped(s: anytype) bool {
+            return s.ended;
+        }
+        fn allStopped(s: anytype) bool {
+            if (parallel) return false;
+            inline for (children, 0..) |child, i| if (!child.stopped(&s.pipes.items[i])) return false;
+            return true;
+        }
 
-                pub fn push(j: *@This(), step: Step(T)) !Flow {
-                    if (step.item) |v| j.stopped = try j.out.push(Step(T){ .item = v }) == .done;
-                    return if (j.stopped) .done else step.flow;
+        fn start(s: anytype, env: anytype, out: anytype) std.Io.ConcurrentError!void {
+            const T = output(@TypeOf(s.pipes).Input, @TypeOf(env.*));
+            out.link().retain();
+            inline for (children, 0..) |child, i| {
+                if (comptime types.parallel(&.{child}))
+                    try child.implementation.start(&s.pipes.items[i], env, s.shared.path(T, i, out));
+            }
+        }
+
+        fn push(s: anytype, input: anytype, env: anytype, out: anytype) void {
+            const T = output(@TypeOf(input).Item, @TypeOf(env.*));
+            const Joined = struct {
+                parent: @TypeOf(out),
+                pub fn retire(_: @This()) void {}
+                pub fn stopped(j: @This()) bool {
+                    return T != void and j.parent.stopped();
+                }
+                pub fn push(j: @This(), step: Step(T)) void {
+                    if (step == .item) j.parent.push(step);
                 }
             };
-            var joined = Joined{ .out = out };
             var matched = false;
             inline for (paths, children, 0..) |path, child, i| {
-                var next = input;
-                if (mode == .route) {
-                    if (input.item) |v| {
-                        const fallback = @TypeOf(path.predicate) == @TypeOf(null);
-                        if (!matched and (fallback or env.call(path.predicate, .{v}))) {
-                            matched = true;
-                        } else next.item = null;
-                    }
+                var send = true;
+                if (mode == .route and input == .item) {
+                    send = !matched and (@TypeOf(path.predicate) == @TypeOf(null) or env.call(path.predicate, .{input.item}));
+                    if (send) matched = true;
                 }
-                // A path that remembers its stop already guards its own input.
-                // Keep its answer for deciding when the shared output ends.
-                const remembers_stop = child.implementation.remembers_stop;
-                if ((remembers_stop or s.open[i]) and (next.item != null or next.flow == .done)) {
-                    const flow = try child.push(&s.pipes[i], next, env, &joined);
-                    const open = flow == .more and next.flow == .more;
-                    if (remembers_stop or !open) s.open[i] = open;
-                    if (joined.stopped) return .done;
+                const state = &s.pipes.items[i];
+                if (send and !child.stopped(state)) {
+                    const down = if (parallel) s.shared.path(T, i, out) else Joined{ .parent = out };
+                    child.push(state, input, env, down);
+                    if (parallel) {
+                        if (child.stopped(state)) down.retire();
+                    } else if (down.stopped()) return;
                 }
             }
-            inline for (s.open) |open| if (open) return .more;
-            if (T != void) _ = try out.push(Step(T){ .flow = .done });
-            return .done;
+            if (input != .end and !allStopped(s)) return;
+            s.ended = true;
+            if (parallel) s.shared.path(T, 0, out).release() else if (T != void) out.push(.end);
         }
     };
-    const p: Pipe = .init(.{ .state = Resource(State){}, .output = Fan.output, .push = Fan.push });
+    const p: Pipe = .init(.{ .state = Fan.State, .output = Fan.output, .push = Fan.push, .stopped = Fan.stopped, .start = if (parallel) Fan.start else null });
     return p.withMetadata("name", @tagName(mode));
 }

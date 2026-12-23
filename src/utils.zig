@@ -13,13 +13,17 @@ pub fn assertRun(comptime p: Pipe, Source: type, Deps: type) void {
         @compileError("run expects a source first, such as fromSlice(items), found " ++ @typeName(Source));
     if (!isTuple(Deps)) @compileError("run expects a tuple of dependencies, found " ++ @typeName(Deps));
     const T = output(p, Source.Item, di.Env(Deps));
+    assertHandled(T, null);
     if (T != void) @compileError("run needs a pipe that ends in a sink, and this one emits " ++ @typeName(T) ++ ": end it with forEach(handler) or drain()");
 }
 
 pub fn output(comptime p: Pipe, In: type, Env: type) type {
     const out = p.implementation.output;
     if (@TypeOf(out) == @TypeOf(null)) return In;
-    return if (@TypeOf(out) == type) out else out(In, Env);
+    if (@TypeOf(out) != type) return out(In, Env);
+    if (out != In and fallible(In) and parameter(p.implementation.push, 3) != core.Step(In))
+        assertHandled(In, null);
+    return out;
 }
 
 pub const Kind = enum { pipe, branch, route };
@@ -45,27 +49,62 @@ pub fn pipes(comptime ops: anytype, comptime kind: Kind) [ops.len]Pipe {
     return children;
 }
 
-fn Initial(comptime children: []const Pipe) type {
-    var fields: [children.len]type = undefined;
-    for (children, 0..) |child, i| fields[i] = @TypeOf(child.implementation.state);
-    return @Tuple(&fields);
+pub fn parallel(comptime children: []const Pipe) bool {
+    for (children) |child| if (@TypeOf(child.implementation.start) != @TypeOf(null)) return true;
+    return false;
 }
 
-/// One resource holds all child states, in declaration order.
-pub fn states(comptime children: []const Pipe) di.Resource(di.Values(Initial(children))) {
-    const items = comptime blk: {
-        var tuple: Initial(children) = undefined;
-        for (children, 0..) |child, i| tuple[i] = child.implementation.state;
-        break :blk tuple;
+// A state factory delays the layout of input buffers until run knows In.
+pub fn Initial(comptime p: Pipe, In: type, Env: type) type {
+    const state = p.implementation.state;
+    return struct {
+        pub const value = if (@typeInfo(@TypeOf(state)) == .@"fn") di.Resource(state(In, Env)){} else state;
     };
-    return .{ .implementation = struct {
-        pub fn acquire(s: anytype, env: anytype) !void {
-            try di.acquireAll(items, s, env, null);
+}
+
+pub fn States(comptime children: []const Pipe, In: type, Env: type, comptime chain: bool) type {
+    @setEvalBranchQuota(100_000);
+    const initial = comptime blk: {
+        var fields: [children.len]type = undefined;
+        var T = In;
+        for (children, 0..) |child, i| {
+            fields[i] = @TypeOf(Initial(child, T, Env).value);
+            if (chain) T = output(child, T, Env);
         }
-        pub fn release(s: anytype, env: anytype) void {
-            di.releaseAll(items, s, env, null);
+        var values: @Tuple(&fields) = undefined;
+        T = In;
+        for (children, 0..) |child, i| {
+            values[i] = Initial(child, T, Env).value;
+            if (chain) T = output(child, T, Env);
         }
-    } };
+        break :blk values;
+    };
+    return struct {
+        pub const Input = In;
+        items: di.Values(@TypeOf(initial)) = undefined,
+        pub fn acquire(s: *@This(), env: anytype) !void {
+            try di.acquireAll(initial, &s.items, env, null);
+        }
+        pub fn release(s: *@This(), env: anytype) void {
+            di.releaseAll(initial, &s.items, env, null);
+        }
+    };
+}
+
+pub fn fallible(T: type) bool {
+    return @typeInfo(T) == .error_union or @typeInfo(T) == .error_set;
+}
+
+pub fn parameter(comptime f: anytype, comptime from_end: usize) ?type {
+    const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
+    return if (params.len < from_end) null else params[params.len - from_end];
+}
+
+pub fn assertHandled(In: type, declared: ?type) void {
+    if (!fallible(In)) return;
+    // Zig checks the actual coercion, including inferred error sets.
+    if (declared) |T| if (fallible(T)) return;
+    @compileError("unhandled error item: consume it with an explicitly typed handler");
 }
 
 pub fn mapOutput(comptime f: anytype, In: type) type {

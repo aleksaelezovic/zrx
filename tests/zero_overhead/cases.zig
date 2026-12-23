@@ -406,23 +406,31 @@ export fn same_flatten(ptr: [*]const []const u32, len: usize, out: *u64) void {
     flattened(exported_with_zrx, ptr[0..len], out);
 }
 
-// --- a pipe that explicitly raises an error item -----------------------------
-
-const requireValue: z.Pipe = .init(.{ .output = u32, .push = struct {
-    fn push(_: *void, input: z.Step(error{TooLarge}!u32), _: anytype, out: anytype) !z.Flow {
-        return out.push(z.Step(u32){ .item = if (input.item) |v| try v else null, .flow = input.flow });
+// A typed sink stops at the first failed item. The caller reads the result.
+const Checked = struct {
+    sum: u64 = 0,
+    failed: bool = false,
+    fn stopped(s: *const Checked) bool {
+        return s.failed;
     }
-}.push });
-
+    fn push(s: *Checked, input: z.Step(error{TooLarge}!u32), env: anytype, _: anytype) void {
+        switch (input) {
+            .item => |v| s.sum +%= v catch {
+                s.failed = true;
+                env.get(*bool).* = true;
+                return;
+            },
+            .end => env.get(Result).out.* = s.sum,
+        }
+    }
+};
 pub fn sumChecked(comptime with_zrx: bool, items: []const u32, out: *u64) error{TooLarge}!void {
     if (with_zrx) {
-        const total = z.pipe(.{
-            z.map(checked),
-            requireValue,
-            z.fold(@as(u64, 0), add),
-            z.forEach(store),
-        });
-        try total.run(z.fromSlice(items), .{Result{ .out = out }});
+        var failed = false;
+        const sink: z.Pipe = .init(.{ .state = Checked{}, .stopped = Checked.stopped, .output = void, .push = Checked.push });
+        const total = z.pipe(.{ z.map(checked), sink });
+        try total.run(z.fromSlice(items), .{ Result{ .out = out }, &failed });
+        if (failed) return error.TooLarge;
     } else {
         var sum: u64 = 0;
         // The success branch comes first to match the direction of the
@@ -471,10 +479,13 @@ const Total = struct {
         return seed;
     }
 
-    fn push(sum: *u32, input: z.Step(u32), _: anytype, out: anytype) !z.Flow {
-        if (input.item) |v| sum.* +%= v;
-        if (input.flow == .done) return out.push(z.Step(u32){ .item = sum.*, .flow = .done });
-        return .more;
+    fn push(sum: *u32, input: z.Step(u32), _: anytype, out: anytype) void {
+        if (input == .item) {
+            sum.* +%= input.item;
+            return;
+        }
+        out.push(.{ .item = sum.* });
+        if (!out.stopped()) out.push(.end);
     }
 };
 

@@ -1,0 +1,7 @@
+const z = @import("zrx");
+fn parse(_: u8) error{Bad}!u8 {
+    return error.Bad;
+}
+test {
+    try z.map(parse).run(z.fromSlice(&[_]u8{}), .{@import("std").testing.io});
+}

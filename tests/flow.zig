@@ -8,34 +8,35 @@ const fold = z.fold(0, support.add);
 const Input = struct {
     pub const Item = u32;
     items: []const u32,
-    final_item: bool,
+    explicit_end: bool,
 
     pub fn run(src: @This(), out: anytype) !void {
-        for (src.items, 0..) |v, i| {
-            const last = src.final_item and i + 1 == src.items.len;
-            if (try out.push(.{ .item = v, .flow = if (last) .done else .more }) == .done) return;
+        for (src.items) |v| {
+            if (out.stopped()) return;
+            out.push(.{ .item = v });
         }
+        if (src.explicit_end) out.push(.end);
     }
 };
-
 const Ends = struct { count: usize = 0 };
-const record: z.Pipe = .step(.{ .step = struct {
-    fn step(_: *void, input: z.Step(u32), env: anytype) z.Step(void) {
-        if (input.item) |v| support.store(env.get(*Log), v);
-        if (input.flow == .done) env.get(*Ends).count += 1;
-        return .{};
+const record: z.Pipe = .init(.{ .output = void, .push = struct {
+    fn push(_: *void, input: z.Step(u32), env: anytype, _: anytype) void {
+        switch (input) {
+            .item => |v| support.store(env.get(*Log), v),
+            .end => env.get(*Ends).count += 1,
+        }
     }
-}.step });
+}.push });
 
-fn check(comptime p: z.Pipe, input: []const u32, final_item: bool, want: []const u32) !void {
+fn check(comptime p: z.Pipe, input: []const u32, explicit_end: bool, want: []const u32) !void {
     var log: Log = .{};
     var ends: Ends = .{};
-    try p.run(Input{ .items = input, .final_item = final_item }, .{ &log, &ends });
+    try p.run(Input{ .items = input, .explicit_end = explicit_end }, .{ &log, &ends });
     try log.expect(want);
     try std.testing.expectEqual(1, ends.count);
 }
 
-test "a final value or a separate end completes once through map, filter, take and fold" {
+test "an explicit or implicit end completes once through map, filter, take and fold" {
     const p = z.pipe(.{ z.map(support.pass), z.filter(support.even), z.take(2), fold, record });
     for ([_]bool{ true, false }) |last| {
         try check(p, &.{}, last, &.{0});
@@ -46,15 +47,15 @@ test "a final value or a separate end completes once through map, filter, take a
     }
 }
 
-test "branch forwards the original final step to each child in order" {
+test "branch sends all items before flushing each child" {
     const p = z.pipe(.{ z.branch(.{ fold, z.map(support.pass) }), record });
-    try check(p, &.{ 1, 2 }, true, &.{ 1, 3, 2 });
+    try check(p, &.{ 1, 2 }, true, &.{ 1, 2, 3 });
     try check(p, &.{ 1, 2 }, false, &.{ 1, 2, 3 });
 }
 
 test "route forwards the last item to the first match and ends unmatched paths" {
     const p = z.pipe(.{ z.route(.{ z.when(support.even, fold), z.otherwise(z.map(support.pass)) }), record });
-    try check(p, &.{ 2, 4, 1 }, true, &.{ 6, 1 });
+    try check(p, &.{ 2, 4, 1 }, true, &.{ 1, 6 });
     try check(p, &.{ 2, 4, 1 }, false, &.{ 1, 6 });
     try check(p, &.{ 1, 2 }, true, &.{ 1, 2 });
     const no_match = z.pipe(.{ z.route(.{z.when(support.even, fold)}), record });
@@ -75,10 +76,11 @@ test "nested paths can close early and the last open child can be a sink" {
 test "a source cannot reopen a completed pipe" {
     const H = struct {
         fn emit(out: anytype) !void {
-            try std.testing.expectEqual(z.Flow.more, try out.push(.{}));
-            try std.testing.expectEqual(z.Flow.done, try out.push(.{ .item = 4, .flow = .done }));
-            try std.testing.expectEqual(z.Flow.done, try out.push(.{ .item = 7 }));
-            try std.testing.expectEqual(z.Flow.done, try out.push(.{ .flow = .done }));
+            out.push(.{ .item = 4 });
+            out.push(.end);
+            try std.testing.expect(out.stopped());
+            out.push(.{ .item = 7 });
+            out.push(.end);
         }
     };
     var log: Log = .{};
@@ -91,8 +93,10 @@ test "a source cannot reopen a completed pipe" {
 test "the source output refuses a second item after take stops" {
     const H = struct {
         fn emit(out: anytype) !void {
-            try std.testing.expectEqual(z.Flow.done, try out.push(.{ .item = 1 }));
-            try std.testing.expectEqual(z.Flow.done, try out.push(.{ .item = 2 }));
+            out.push(.{ .item = 1 });
+            try std.testing.expect(out.stopped());
+            out.push(.{ .item = 2 });
+            try std.testing.expect(out.stopped());
         }
     };
     var log: Log = .{};
@@ -103,11 +107,11 @@ test "the source output refuses a second item after take stops" {
 test "late pushes after take cannot flush a fold twice" {
     const late: z.Pipe = .init(.{
         .push = struct {
-            fn push(_: *void, input: z.Step(u32), _: anytype, out: anytype) !z.Flow {
-                try std.testing.expectEqual(z.Flow.done, try out.push(input));
-                // Deliberately ignore the stop to exercise take without the source guard.
-                try std.testing.expectEqual(z.Flow.done, try out.push(.{ .item = 2 }));
-                return out.push(.{ .flow = .done });
+            fn push(_: *void, input: z.Step(u32), _: anytype, out: anytype) void {
+                out.push(input);
+                std.debug.assert(out.stopped());
+                out.push(.{ .item = 2 });
+                out.push(.end);
             }
         }.push,
     });
@@ -118,7 +122,8 @@ test "late pushes after take cannot flush a fold twice" {
 test "flatten propagates the end of a final empty or nonempty slice" {
     const H = struct {
         fn emit(last: []const u32, out: anytype) !void {
-            _ = try out.push(.{ .item = last, .flow = .done });
+            out.push(.{ .item = last });
+            out.push(.end);
         }
     };
     var log: Log = .{};
@@ -132,7 +137,7 @@ test "flatten propagates the end of a final empty or nonempty slice" {
 test "failed sources release state without emitting a partial fold" {
     const H = struct {
         fn emit(out: anytype) !void {
-            _ = try out.push(.{ .item = 3 });
+            out.push(.{ .item = 3 });
             return error.ReadFailed;
         }
         fn start() u32 {
@@ -186,7 +191,8 @@ test "cancellation during the final push is visible even without another push" {
 test "a source failure after the last push survives cancellation" {
     const H = struct {
         fn emit(token: *z.Cancellation, out: anytype) !void {
-            try std.testing.expectEqual(z.Flow.done, try out.push(.{ .item = 1 }));
+            out.push(.{ .item = 1 });
+            try std.testing.expect(out.stopped());
             token.cancel(std.testing.io);
             return error.WriteFailed;
         }
@@ -228,20 +234,14 @@ test "an already canceled run never starts its source" {
     try std.testing.expectError(error.Canceled, z.drain().run(z.fromProducer(u32, H.emit), .{&token}));
 }
 
-test "an explicit skip from a custom pipe does not visit the next step" {
-    const emit: z.Pipe = .init(.{ .push = struct {
-        fn push(_: *void, input: z.Step(u32), _: anytype, out: anytype) !z.Flow {
-            if (try out.push(.{}) == .done) return .done;
-            return out.push(input);
-        }
-    }.push });
+test "a skipped item never reaches the next step" {
     const inspect: z.Pipe = .step(.{ .step = struct {
-        fn step(_: *void, input: z.Step(u32), _: anytype) z.Step(u32) {
-            std.debug.assert(input.item != null or input.flow == .done);
-            return input;
+        fn step(_: *void, item: u32, _: anytype) ?u32 {
+            std.debug.assert(item == 2);
+            return item;
         }
     }.step });
-    try check(z.pipe(.{ emit, inspect, record }), &.{ 1, 2 }, false, &.{ 1, 2 });
+    try check(z.pipe(.{ z.skip(1), inspect, record }), &.{ 1, 2 }, false, &.{2});
 }
 
 test "null source values are items, including when mapped through branches" {

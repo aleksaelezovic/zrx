@@ -47,10 +47,3 @@ pub fn double(item: u32) u32 {
 pub fn pass(item: u32) u32 {
     return item;
 }
-
-/// These tests deliberately turn an error item into a failed push.
-pub const raise: z.Pipe = .init(.{ .output = u32, .push = struct {
-    fn push(_: *void, input: anytype, _: anytype, out: anytype) !z.Flow {
-        return out.push(z.Step(u32){ .item = if (input.item) |v| try v else null, .flow = input.flow });
-    }
-}.push });

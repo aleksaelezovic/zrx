@@ -11,28 +11,26 @@ const even = support.even;
 /// A step returns the item to emit, or skips it.
 fn every(comptime n: usize) z.Pipe {
     return .step(.{ .state = @as(usize, 0), .step = struct {
-        fn step(seen: *usize, input: anytype, _: anytype) @TypeOf(input) {
-            if (input.item != null) seen.* += 1;
-            return if (seen.* % n == 0) input else .{};
+        fn step(seen: *usize, input: anytype, _: anytype) ?@TypeOf(input) {
+            seen.* += 1;
+            return if (seen.* % n == 0) input else null;
         }
     }.step });
 }
 
 /// If the stream ends on an odd item, pair that item with itself.
 const pairwise: z.Pipe = .init(.{ .state = @as(?u32, null), .push = struct {
-    fn push(held: *?u32, input: z.Step(u32), env: anytype, out: anytype) !z.Flow {
-        if (input.item) |v| {
+    fn push(held: *?u32, input: z.Step(u32), env: anytype, out: anytype) void {
+        if (input == .item) {
             if (held.*) |first| {
                 held.* = null;
-                return out.push(z.Step(u32){ .item = env.call(scaledSum, .{ first, v }), .flow = input.flow });
+                return out.push(.{ .item = env.call(scaledSum, .{ first, input.item }) });
             }
-            held.* = v;
+            held.* = input.item;
+            return;
         }
-        if (input.flow == .more) return .more;
-        return out.push(z.Step(u32){
-            .item = if (held.*) |last| env.call(scaledSum, .{ last, last }) else null,
-            .flow = .done,
-        });
+        if (held.*) |last| out.push(.{ .item = env.call(scaledSum, .{ last, last }) });
+        if (!out.stopped()) out.push(.end);
     }
 }.push });
 
@@ -48,7 +46,7 @@ const Counter = struct {
 
     pub fn run(self: *const Counter, ctx: anytype) !void {
         var next = self.first;
-        while (try ctx.push(.{ .item = next }) == .more) next += 1;
+        while (!ctx.stopped()) : (next += 1) ctx.push(.{ .item = next });
     }
 };
 
@@ -82,7 +80,7 @@ test "a source of a caller's own runs until it is answered done" {
 test "a producer receives its dependencies as leading parameters" {
     const H = struct {
         fn produce(value: u32, scale: Scale, out: anytype) !void {
-            _ = try out.push(.{ .item = value * scale.by });
+            out.push(.{ .item = value * scale.by });
         }
     };
     var log: Log = .{};
@@ -130,9 +128,9 @@ test "a step infers a new output type from an injected handler" {
             return item * factor.by;
         }
 
-        fn step(_: *void, input: anytype, env: anytype) z.Step(@TypeOf(env.call(scale, .{input.item.?}))) {
+        fn step(_: *void, input: anytype, env: anytype) ?@TypeOf(env.call(scale, .{input})) {
             comptime std.debug.assert(!@hasDecl(@TypeOf(env.*), "push"));
-            return .{ .item = if (input.item) |v| env.call(scale, .{v}) else null };
+            return env.call(scale, .{input});
         }
     };
     const op: z.Pipe = .step(.{ .step = H.step });
@@ -177,10 +175,9 @@ test "metadata preserves the configured count and seed" {
 test "a custom step reads a runtime setting from each run" {
     const items = z.fromSlice(&[_]u32{ 1, 2, 3, 4 });
     const byN: z.Pipe = .step(.{ .state = @as(usize, 0), .step = struct {
-        fn step(n: usize, seen: *usize, input: z.Step(u32), _: anytype) z.Step(u32) {
-            const item = input.item orelse return .{};
+        fn step(n: usize, seen: *usize, item: u32, _: anytype) ?u32 {
             seen.* += 1;
-            return if (seen.* % n == 0) .{ .item = item } else .{};
+            return if (seen.* % n == 0) item else null;
         }
     }.step });
     const p = z.pipe(.{ every(2), byN, z.forEach(store) });
@@ -193,10 +190,9 @@ test "a custom step reads a runtime setting from each run" {
 
 test "an injected sink sees the same read-only environment on items and automatic completion" {
     const sink: z.Pipe = .init(.{ .output = void, .push = struct {
-        fn push(log: *Log, _: *void, input: z.Step(u32), env: anytype, _: void) !z.Flow {
+        fn push(log: *Log, _: *void, input: z.Step(u32), env: anytype, _: void) void {
             comptime std.debug.assert(@TypeOf(env) == *const @TypeOf(env.*));
-            store(log, input.item orelse 0);
-            return input.flow;
+            store(log, if (input == .item) input.item else 0);
         }
     }.push });
     var log: Log = .{};
@@ -204,7 +200,7 @@ test "an injected sink sees the same read-only environment on items and automati
     try log.expect(&.{ 1, 0 });
 }
 
-test "slice narrowing respects effects and ignores operator names" {
+test "skip respects effects and ignores operator names" {
     var log: Log = .{};
     const p = z.pipe(.{
         z.skip(1).withMetadata("name", "custom"),
@@ -252,8 +248,8 @@ test "each occurrence initializes once at its final address, even on empty input
             support.count(calls, 0);
         }
 
-        fn push(self: *State, input: z.Step(u32), _: anytype, out: anytype) !z.Flow {
-            try std.testing.expect(self.address == self);
+        fn push(self: *State, input: z.Step(u32), _: anytype, out: anytype) void {
+            std.debug.assert(self.address == self);
             return out.push(input);
         }
     };
@@ -272,7 +268,7 @@ test "failed acquisition stops setup before the source starts" {
         fn acquire() !u8 {
             return error.SetupFailed;
         }
-        fn push(_: *u8, _: z.Step(u32), _: anytype, _: anytype) !z.Flow {
+        fn push(_: *u8, _: z.Step(u32), _: anytype, _: anytype) void {
             unreachable;
         }
     };
@@ -283,20 +279,24 @@ test "failed acquisition stops setup before the source starts" {
     try std.testing.expectEqual(0, seen.get());
 }
 
-test "a step controls emission and stopping independently" {
+test "a custom pipe can stop on an item it chooses to emit or discard" {
     const Select = struct {
-        fn step(_: *void, input: z.Step(u32), ctx: anytype) z.Step(u32) {
-            const item = input.item orelse return .{};
+        fn stopped(done: *const bool) bool {
+            return done.*;
+        }
+        fn push(done: *bool, input: z.Step(u32), ctx: anytype, out: anytype) void {
+            if (input == .end) return out.push(.end);
+            const item = input.item;
             ctx.call(support.count, .{item});
-            return switch (item) {
-                0 => .{},
-                1 => .{ .item = 10 },
-                2 => .{ .item = 20, .flow = .done },
-                else => .{ .flow = .done },
-            };
+            if (item == 0) return;
+            if (item <= 2) out.push(.{ .item = item * 10 });
+            if (item >= 2) {
+                done.* = true;
+                if (!out.stopped()) out.push(.end);
+            }
         }
     };
-    const op: z.Pipe = .step(.{ .step = Select.step });
+    const op: z.Pipe = .init(.{ .state = false, .push = Select.push, .stopped = Select.stopped });
     const select = op.withMetadata("name", "select");
     try std.testing.expectEqualStrings("select", select.metadata.get("name"));
     const p = z.pipe(.{ select, z.forEach(store) });
@@ -386,7 +386,7 @@ test "dependency, source and operator resources unwind in reverse order after ea
 
         pub fn run(first: u32, self: *@This(), ctx: anytype) !void {
             self.first = 7;
-            _ = try ctx.push(.{ .item = first });
+            ctx.push(.{ .item = first });
         }
 
         fn initial(log: *Log, start: u32) u32 {
@@ -471,7 +471,7 @@ test "explicitly typed resources can depend on a later binding and the injected 
 
         fn produce(factor: Scale, ctx: anytype) !void {
             try std.testing.expectEqual(7, factor.by);
-            _ = try ctx.push(.{ .item = factor.by });
+            ctx.push(.{ .item = factor.by });
         }
     };
     var token: z.Cancellation = .{};

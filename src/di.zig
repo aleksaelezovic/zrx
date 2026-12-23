@@ -17,10 +17,13 @@ pub fn Env(Inputs: type) type {
         }
 
         pub inline fn call(self: *const @This(), comptime f: anytype, args: anytype) Output(f, fields(@TypeOf(args))) {
+            return self.invoke(.auto, f, args);
+        }
+        pub inline fn invoke(self: *const @This(), comptime mode: std.builtin.CallModifier, comptime f: anytype, args: anytype) Output(f, fields(@TypeOf(args))) {
             const Deps = Dependencies(f, args.len);
             var leading: Deps = undefined;
             inline for (comptime fields(Deps), 0..) |T, i| leading[i] = self.get(T);
-            return @call(.auto, f, leading ++ args);
+            return @call(mode, f, leading ++ args);
         }
     };
 }

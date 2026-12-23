@@ -122,21 +122,31 @@ test "every run starts fresh, also for a pipe that appears twice" {
     try log.expect(&.{ 1, 1, 7, 7 });
 }
 
-test "explicitly raising an error item fails the run before completion" {
+test "recover a mapping failure and continue" {
+    const H = struct {
+        fn recover(item: error{Three}!u32) u32 {
+            return item catch 30;
+        }
+    };
     var log: Log = .{};
-    const p = z.pipe(.{ z.map(failOnThree), support.raise, z.fold(@as(u32, 0), add), z.forEach(store) });
-    try std.testing.expectError(error.Three, p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log}));
-    try log.expect(&.{});
+    const p = z.pipe(.{ z.map(failOnThree), z.map(H.recover), z.fold(0, add), z.forEach(store) });
+    p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log}) catch |err| switch (err) {};
+    try log.expect(&.{37});
 }
 
-test "only explicit push errors reach the run" {
-    var log: Log = .{};
-    const plain = z.pipe(.{ z.map(double), z.forEach(store) });
-    plain.run(z.fromSlice(&[_]u32{1}), .{&log}) catch |err| switch (err) {};
-    const failing = z.pipe(.{ z.map(failOnThree), support.raise, z.forEach(store) });
-    failing.run(z.fromSlice(&[_]u32{1}), .{&log}) catch |err| switch (err) {
-        error.Three => {},
+test "fallible effects produce error!void items which a typed sink must consume" {
+    const H = struct {
+        fn write(item: u32) error{Failed}!void {
+            if (item == 2) return error.Failed;
+        }
+        fn record(log: *Log, result: error{Failed}!void) void {
+            result catch return store(log, 9);
+            store(log, 1);
+        }
     };
+    var log: Log = .{};
+    try z.pipe(.{ z.map(H.write), z.forEach(H.record) }).run(z.fromSlice(&[_]u32{ 1, 2, 3 }), .{&log});
+    try log.expect(&.{ 1, 9, 1 });
 }
 
 // --- branch -------------------------------------------------------------------
@@ -261,26 +271,16 @@ test "a routed take remembers a stop from a later operator" {
     try std.testing.expectEqual(1, seen.get());
 }
 
-test "a failed push cannot reopen a routed take" {
+test "a handled error item cannot reopen a routed take" {
     const H = struct {
-        fn emit(out: anytype) !void {
-            try std.testing.expectError(error.Three, out.push(.{ .item = 3 }));
-            // Deliberately continue after failure to exercise the counter guard.
-            _ = try out.push(.{ .item = 5 });
-            _ = try out.push(.{ .item = 2 });
+        fn record(log: *Log, result: error{Three}!u32) void {
+            store(log, result catch return);
         }
     };
-    inline for (.{ 1, 2 }) |limit| {
-        var log: Log = .{};
-        const p = z.pipe(.{
-            z.route(.{ z.when(even, z.take(1)), z.otherwise(z.take(limit)) }),
-            z.map(failOnThree),
-            support.raise,
-            z.forEach(store),
-        });
-        try p.run(z.fromProducer(u32, H.emit), .{&log});
-        try log.expect(&.{2});
-    }
+    var log: Log = .{};
+    const p = z.pipe(.{ z.route(.{ z.when(even, z.take(1)), z.otherwise(z.take(1)) }), z.map(failOnThree), z.forEach(H.record) });
+    try p.run(z.fromSlice(&[_]u32{ 3, 5, 2 }), .{&log});
+    try log.expect(&.{2});
 }
 
 test "a route is done when what follows it is" {
@@ -365,7 +365,7 @@ test "an error is an item, distinct from null and from skipping" {
         }
     };
     var log: Log = .{};
-    const p = z.pipe(.{ z.map(H.maybe), z.skip(1), z.take(4), z.forEach(H.record) });
+    const p = z.pipe(.{ z.skip(1), z.take(4), z.map(H.maybe), z.forEach(H.record) });
     p.run(z.fromSlice(&[_]u32{ 9, 0, 2, 3, 4, 5 }), .{&log}) catch |err| switch (err) {};
     try log.expect(&.{ 10, 2, 30, 4 });
 }
@@ -412,4 +412,24 @@ test "rejoining routes carry the same error union" {
     var log: Log = .{};
     try p.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{&log});
     try log.expect(&.{ 1, 2, 30, 4 });
+}
+
+test "a named handler can accept an inferred error set" {
+    const H = struct {
+        fn parse(x: u32) !u32 {
+            if (x == 2) return error.Bad;
+            return x;
+        }
+        fn resolve(x: error{Bad}!u32) u32 {
+            return x catch 20;
+        }
+        fn sum(total: u32, x: error{Bad}!u32) u32 {
+            return total + resolve(x);
+        }
+    };
+    const src = z.fromSlice(&[_]u32{ 1, 2, 3 });
+    var log = Log{};
+    try z.pipe(.{ z.map(H.parse), z.map(H.resolve), z.forEach(store) }).run(src, .{&log});
+    try z.pipe(.{ z.map(H.parse), z.fold(0, H.sum), z.forEach(store) }).run(src, .{&log});
+    try log.expect(&.{ 1, 20, 3, 24 });
 }
