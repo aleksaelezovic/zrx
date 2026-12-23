@@ -50,44 +50,30 @@ pub fn pipes(comptime ops: anytype, comptime kind: Kind) [ops.len]Pipe {
 }
 
 pub fn parallel(comptime children: []const Pipe) bool {
-    for (children) |child| if (@TypeOf(child.implementation.start) != @TypeOf(null)) return true;
+    for (children) |child| if (child.implementation.parallel) return true;
     return false;
 }
 
 // A state factory delays the layout of input buffers until run knows In.
-pub fn Initial(comptime p: Pipe, In: type, Env: type) type {
+pub fn Initial(comptime p: Pipe, In: type, Env: type, Out: type) type {
     const state = p.implementation.state;
     return struct {
-        pub const value = if (@typeInfo(@TypeOf(state)) == .@"fn") di.Resource(state(In, Env)){} else state;
+        pub const value = switch (@typeInfo(@TypeOf(state))) {
+            .@"fn" => |f| di.Resource(if (f.param_types.len == 2) state(In, Env) else state(In, Env, Out)){},
+            else => state,
+        };
     };
 }
 
-pub fn States(comptime children: []const Pipe, In: type, Env: type, comptime chain: bool) type {
-    @setEvalBranchQuota(100_000);
-    const initial = comptime blk: {
-        var fields: [children.len]type = undefined;
-        var T = In;
-        for (children, 0..) |child, i| {
-            fields[i] = @TypeOf(Initial(child, T, Env).value);
-            if (chain) T = output(child, T, Env);
-        }
-        var values: @Tuple(&fields) = undefined;
-        T = In;
-        for (children, 0..) |child, i| {
-            values[i] = Initial(child, T, Env).value;
-            if (chain) T = output(child, T, Env);
-        }
-        break :blk values;
-    };
+pub fn Paths(comptime children: []const Pipe, In: type, Env: type, Out: type) type {
     return struct {
-        pub const Input = In;
-        items: di.Values(@TypeOf(initial)) = undefined,
-        pub fn acquire(s: *@This(), env: anytype) !void {
-            try di.acquireAll(initial, &s.items, env, null);
-        }
-        pub fn release(s: *@This(), env: anytype) void {
-            di.releaseAll(initial, &s.items, env, null);
-        }
+        pub const initial = blk: {
+            var fields: [children.len]type = undefined;
+            for (children, 0..) |child, i| fields[i] = @TypeOf(Initial(child, In, Env, if (child.implementation.parallel) Out else void).value);
+            var values: @Tuple(&fields) = undefined;
+            for (children, 0..) |child, i| values[i] = Initial(child, In, Env, if (child.implementation.parallel) Out else void).value;
+            break :blk values;
+        };
     };
 }
 

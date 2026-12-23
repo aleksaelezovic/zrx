@@ -26,7 +26,7 @@ pub const Pipe = struct {
             pub const output = if (@hasField(C, "output")) config.output else null;
             pub const push = config.push;
             const stopped = if (@hasField(C, "stopped")) config.stopped else null;
-            pub const start = if (@hasField(C, "start")) config.start else null;
+            pub const parallel = @hasField(C, "parallel") and config.parallel;
         } };
     }
 
@@ -83,9 +83,9 @@ pub const Pipe = struct {
         const Source = di.Value(@TypeOf(source));
         comptime types.assertRun(self, Source, @TypeOf(deps));
         const Env = di.Env(@TypeOf(deps));
-        const parallel = comptime types.parallel(&.{self});
+        const parallel = self.implementation.parallel;
         const order = di.orderOf(deps);
-        const initial = types.Initial(self, Source.Item, Env).value;
+        const initial = types.Initial(self, Source.Item, Env, if (parallel) tasks.Root else void).value;
         const State = di.Value(@TypeOf(initial));
         var env: Env = undefined;
         try di.acquireAll(deps, &env.deps, &env, &order);
@@ -96,8 +96,6 @@ pub const Pipe = struct {
         try di.acquire(source, &src, &env);
         defer di.release(source, &src, &env);
         var state: State = undefined;
-        try di.acquire(initial, &state, &env);
-        defer di.release(initial, &state, &env);
 
         const Out = struct {
             e: *const Env,
@@ -139,99 +137,102 @@ pub const Pipe = struct {
                 o.push(.end);
             }
         };
+        var scope: if (parallel) tasks.Scope else void = undefined;
+        var out = Out{ .s = &state, .e = &env, .tail = if (parallel) .{ .scope = &scope } else {} };
+        if (parallel) state.out = out.tail;
+        try di.acquire(initial, &state, out.e);
+        defer di.release(initial, &state, out.e);
+
         if (parallel) {
-            const io = env.get(std.Io);
-            var scope = tasks.Scope{ .io = io };
-            var out = Out{ .s = &state, .e = &env, .tail = .{ .scope = &scope } };
-            errdefer scope.group.cancel(io);
-            if (comptime Env.has(*Cancellation)) try scope.watch(env.get(*Cancellation));
-            try self.implementation.start(&state, @as(*const Env, &env), out.tail);
+            const group = di.Resource(tasks.Scope){};
+            try group.acquire(&scope, .{ .state = &state, .env = out.e });
+            defer group.release(&scope, out.e);
             try scope.run(Out.produce, .{ &out, &src });
-        } else {
-            var out = Out{ .s = &state, .e = &env, .tail = {} };
-            try out.produce(&src);
-        }
+        } else try out.produce(&src);
         if (comptime Env.has(*Cancellation)) if (env.get(*Cancellation).isCanceled()) return error.Canceled;
     }
 };
 
-/// Only a task boundary may own state used from another thread.
+/// Compose from the sink back to the source. Each connection is itself a pipe.
 pub fn pipe(comptime ops: anytype) Pipe {
     @setEvalBranchQuota(100_000);
     const children = comptime types.pipes(ops, .pipe);
-    const Chain = struct {
-        fn State(In: type, Env: type) type {
-            return types.States(&children, In, Env, true);
-        }
+    const result = comptime connect(&children, 0);
+    const composite = Pipe{ .implementation = result.implementation };
+    return composite.withMetadata("name", "pipe");
+}
+
+fn connect(comptime children: []const Pipe, comptime i: usize) Pipe {
+    if (i + 1 == children.len) return children[i];
+    const Pair = struct {
+        const first = children[i];
+        const rest = connect(children, i + 1);
         fn output(In: type, Env: type) type {
-            var T = In;
-            for (children, 0..) |child, i| {
-                T = types.output(child, T, Env);
-                if (T == void and i + 1 < children.len) {
-                    const name = child.metadata.get("name");
-                    const label: []const u8 = if (@typeInfo(@TypeOf(name)) == .pointer) name else "this pipe";
-                    @compileError("nothing can follow " ++ label ++ ": it is a sink");
-                }
+            const T = types.output(first, In, Env);
+            if (T == void) {
+                const name = first.metadata.get("name");
+                const label: []const u8 = if (@typeInfo(@TypeOf(name)) == .pointer) name else "this pipe";
+                @compileError("nothing can follow " ++ label ++ ": it is a sink");
             }
-            return T;
+            return types.output(rest, T, Env);
         }
 
-        fn stopped(s: anytype) bool {
-            return stoppedFrom(s, 0, {});
-        }
-        fn stoppedFrom(s: anytype, comptime from: usize, out: anytype) bool {
-            inline for (from..children.len) |i| {
-                if (children[i].stopped(&s.items[i])) return true;
-                if (comptime types.parallel(&.{children[i]})) return false;
-            }
-            return @TypeOf(out) != void and out.stopped();
-        }
-        fn Next(comptime i: usize, T: type, States: type, Env: type, Down: type) type {
+        fn State(In: type, Env: type, Out: type) type {
+            const T = types.output(first, In, Env);
+            const tail = types.Initial(rest, T, Env, if (rest.implementation.parallel) Out else void).value;
+            const Down = Output(T, *di.Value(@TypeOf(tail)), *const Env, Out);
+            const head = types.Initial(first, In, Env, if (first.implementation.parallel) Down else void).value;
+            const initial = .{ head, tail };
             return struct {
-                s: States,
-                e: Env,
-                out: Down,
-                pub fn link(n: @This()) @TypeOf(n.out.link()) {
-                    return n.out.link();
+                pub const children_pipes = .{ first, rest };
+                out: Out = undefined,
+                items: di.Values(@TypeOf(initial)) = undefined,
+                pub fn acquire(s: *@This(), env: *const Env) !void {
+                    if (first.implementation.parallel) s.items[0].out = .{ .s = &s.items[1], .e = env, .out = s.out };
+                    if (rest.implementation.parallel) s.items[1].out = s.out;
+                    try di.acquireAll(initial, &s.items, env, null);
                 }
-                pub fn bindInput(n: *@This(), channel: *std.Io.TypeErasedQueue) void {
-                    n.out.bindInput(channel);
-                }
-                pub fn retire(n: @This()) void {
-                    if (Down != void) n.out.retire();
-                }
-                pub fn stopped(n: @This()) bool {
-                    return stoppedFrom(n.s, i, n.out);
-                }
-                pub fn push(n: @This(), input: Step(T)) void {
-                    if (input == .end) n.retire();
-                    if (i == children.len) return n.out.push(input);
-                    if (!children[i].stopped(&n.s.items[i])) children[i].push(&n.s.items[i], input, n.e, n.next());
-                }
-                fn next(n: @This()) Next(i + 1, types.output(children[i], T, @TypeOf(n.e.*)), States, Env, Down) {
-                    return .{ .s = n.s, .e = n.e, .out = n.out };
-                }
-                fn start(n: @This()) std.Io.ConcurrentError!void {
-                    if (i == children.len) return;
-                    const down = n.next();
-                    if (comptime types.parallel(&.{children[i]})) try children[i].implementation.start(&n.s.items[i], n.e, down);
-                    try down.start();
+                pub fn release(s: *@This(), env: *const Env) void {
+                    di.releaseAll(initial, &s.items, env, null);
                 }
             };
         }
-        fn push(s: anytype, input: anytype, e: anytype, out: anytype) void {
-            const First = Next(0, @TypeOf(input).Item, @TypeOf(s), @TypeOf(e), @TypeOf(out));
-            const first = First{ .s = s, .e = e, .out = out };
-            first.push(input);
+
+        fn stopped(s: anytype) bool {
+            return first.stopped(&s.items[0]) or (!first.implementation.parallel and rest.stopped(&s.items[1]));
         }
-        fn start(s: anytype, e: anytype, out: anytype) std.Io.ConcurrentError!void {
-            const First = Next(0, @TypeOf(s.*).Input, @TypeOf(s), @TypeOf(e), @TypeOf(out));
-            const first = First{ .s = s, .e = e, .out = out };
-            try first.start();
+
+        fn Output(T: type, S: type, E: type, Out: type) type {
+            return struct {
+                s: S,
+                e: E,
+                out: Out,
+                pub fn link(o: @This()) @TypeOf(o.out.link()) {
+                    return o.out.link();
+                }
+                pub fn bindInput(o: *@This(), q: *std.Io.TypeErasedQueue) void {
+                    o.out.bindInput(q);
+                }
+                pub fn retire(o: @This()) void {
+                    if (Out != void) o.out.retire();
+                }
+                pub fn stopped(o: @This()) bool {
+                    return rest.stopped(o.s) or (!rest.implementation.parallel and Out != void and o.out.stopped());
+                }
+                pub fn push(o: @This(), input: Step(T)) void {
+                    if (input == .end) o.retire();
+                    if (!rest.stopped(o.s)) rest.push(o.s, input, o.e, o.out);
+                }
+            };
+        }
+
+        fn push(s: anytype, input: anytype, env: anytype, out: anytype) void {
+            const T = types.output(first, @TypeOf(input).Item, @TypeOf(env.*));
+            const Down = Output(T, @TypeOf(&s.items[1]), @TypeOf(env), @TypeOf(out));
+            first.push(&s.items[0], input, env, Down{ .s = &s.items[1], .e = env, .out = out });
         }
     };
-    const p: Pipe = .init(.{ .state = Chain.State, .output = Chain.output, .push = Chain.push, .stopped = Chain.stopped, .start = if (types.parallel(&children)) Chain.start else null });
-    return p.withMetadata("name", "pipe");
+    return .init(.{ .state = Pair.State, .output = Pair.output, .push = Pair.push, .stopped = Pair.stopped, .parallel = Pair.first.implementation.parallel or Pair.rest.implementation.parallel });
 }
 
 pub const Cancellation = struct {

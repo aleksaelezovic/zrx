@@ -14,7 +14,7 @@ fn sum(a: *u64, b: u64) void {
 const data = [_]u64{ 1, 2, 3, 4, 5, 6 };
 test "ordered queue" {
     var v: u64 = 0;
-    try z.pipe(.{ z.queue(1, .{z.map(inc)}), z.forEach(sum) }).run(z.fromSlice(&data), .{ io, &v });
+    try z.pipe(.{ z.queue(1), z.map(inc), z.forEach(sum) }).run(z.fromSlice(&data), .{ io, &v });
     try eq(27, v);
 }
 test "workers" {
@@ -24,7 +24,7 @@ test "workers" {
 }
 test "branch" {
     var v: u64 = 0;
-    try z.pipe(.{ z.branch(.{ z.queue(1, .{z.map(inc)}), z.concurrent(2, z.map(inc)) }), z.fold(0, add), z.forEach(sum) }).run(z.fromSlice(&data), .{ io, &v });
+    try z.pipe(.{ z.branch(.{ .{ z.queue(1), z.map(inc) }, z.concurrent(2, z.map(inc)) }), z.fold(0, add), z.forEach(sum) }).run(z.fromSlice(&data), .{ io, &v });
     try eq(54, v);
 }
 
@@ -48,14 +48,22 @@ const Log = struct {
 };
 test "ordered queue, nested continuation and last item" {
     var log = Log{};
-    const p = z.pipe(.{ z.queue(1, .{z.queue(2, z.map(inc))}), z.forEach(Log.record) });
+    const p = z.pipe(.{ z.queue(1), z.queue(2), z.map(inc), z.forEach(Log.record) });
     try p.run(z.fromSlice(&data), .{ io, &log });
     try p.run(z.fromProducer(u64, finite), .{ io, &log });
     try std.testing.expectEqualSlices(u64, &.{ 2, 3, 4, 5, 6, 7, 9 }, log.items[0..log.n]);
 }
+test "a bare queue in each branch rejoins once per run" {
+    var log = Log{};
+    const path = z.queue(1);
+    const p = z.pipe(.{ z.branch(.{ path, path }), z.fold(0, add), z.forEach(Log.record) });
+    try p.run(z.fromSlice(&data), .{ io, &log });
+    try p.run(z.fromSlice(data[0..0]), .{ io, &log });
+    try std.testing.expectEqualSlices(u64, &.{ 42, 0 }, log.items[0..log.n]);
+}
 test "async exclusive route and broadcast join produce one final fold" {
     var log = Log{};
-    const route = z.route(.{ z.when(even, z.queue(1, z.map(inc))), z.otherwise(z.concurrent(3, z.map(inc))) });
+    const route = z.route(.{ z.when(even, .{ z.queue(1), z.map(inc) }), z.otherwise(z.concurrent(3, z.map(inc))) });
     const p = z.pipe(.{ z.branch(.{ route, z.map(inc) }), z.fold(0, add), z.forEach(Log.record) });
     try p.run(z.fromSlice(&data), .{ io, &log });
     try std.testing.expectEqualSlices(u64, &.{54}, log.items[0..log.n]);
@@ -77,17 +85,17 @@ test "terminal workers" {
 }
 test "early downstream stop after async join" {
     var v: u64 = 0;
-    try z.pipe(.{ z.branch(.{ z.queue(1, z.map(inc)), z.concurrent(3, z.map(inc)) }), z.take(5), z.forEach(sum) }).run(z.fromProducer(u64, endless), .{ io, &v });
+    try z.pipe(.{ z.branch(.{ .{ z.queue(1), z.map(inc) }, z.concurrent(3, z.map(inc)) }), z.take(5), z.forEach(sum) }).run(z.fromProducer(u64, endless), .{ io, &v });
     try eq(10, v);
 }
 test "one queued branch stopping leaves siblings open" {
     var v: u64 = 0;
-    try z.pipe(.{ z.branch(.{ z.queue(1, z.take(1)), z.queue(1, z.take(6)) }), z.fold(0, add), z.forEach(sum) }).run(z.fromProducer(u64, endless), .{ io, &v });
+    try z.pipe(.{ z.branch(.{ .{ z.queue(1), z.take(1) }, .{ z.queue(1), z.take(6) } }), z.fold(0, add), z.forEach(sum) }).run(z.fromProducer(u64, endless), .{ io, &v });
     try eq(7, v);
 }
 test "take before a queue flushes" {
     var v: u64 = 0;
-    try z.pipe(.{ z.take(3), z.queue(1, z.fold(2, add)), z.forEach(sum) }).run(z.fromProducer(u64, endless), .{ io, &v });
+    try z.pipe(.{ z.take(3), z.queue(1), z.fold(2, add), z.forEach(sum) }).run(z.fromProducer(u64, endless), .{ io, &v });
     try eq(5, v);
 }
 
@@ -113,7 +121,7 @@ const Wake = struct {
 test "a queued limit wakes a parked producer through two queues" {
     var w = Wake{};
     var v: u64 = 0;
-    const p = z.pipe(.{ z.queue(1, z.map(inc)), z.queue(1, z.take(1)), z.forEach(sum) });
+    const p = z.pipe(.{ z.queue(1), z.map(inc), z.queue(1), z.take(1), z.forEach(sum) });
     try p.run(z.fromProducer(u64, Wake.producer), .{ io, &w, &v });
     try eq(2, v);
     try std.testing.expect(w.returned.isSet());
@@ -208,6 +216,20 @@ test "external token and caller cancellation wake blocked tasks and join them" {
         try eq(2, s.exited.load(.acquire));
     }
 }
+test "downstream resources can use the only thread before a queue takes it" {
+    var backend: std.Io.Threaded = .init(std.testing.allocator, .{ .concurrent_limit = .limited(1) });
+    defer backend.deinit();
+    const Seed = struct {
+        fn acquire(clock: std.Io) !u64 {
+            var task = try clock.concurrent(inc, .{@as(u64, 0)});
+            try eq(1, task.await(clock));
+            return error.SeedRejected;
+        }
+    };
+    const seed = z.resource(u64, Seed.acquire, null);
+    const p = z.pipe(.{ z.queue(1), z.fold(seed, add), z.drain() });
+    try std.testing.expectError(error.SeedRejected, p.run(z.fromSlice(&data), .{backend.io()}));
+}
 test "partial worker startup reports unavailability and joins launched tasks" {
     var backend: std.Io.Threaded = .init(std.testing.allocator, .{ .concurrent_limit = .limited(2) });
     defer backend.deinit();
@@ -219,7 +241,7 @@ test "partial worker startup reports unavailability and joins launched tasks" {
         }
     };
     var started = false;
-    const p = z.pipe(.{ z.queue(1, z.map(inc)), z.concurrent(4, z.map(inc)), z.forEach(sum) });
+    const p = z.pipe(.{ z.queue(1), z.map(inc), z.concurrent(4, z.map(inc)), z.forEach(sum) });
     try std.testing.expectError(error.ConcurrencyUnavailable, p.run(z.fromProducer(u64, Probe.source), .{ backend.io(), &v, &started }));
     try std.testing.expect(!started);
     try eq(0, v);
@@ -289,7 +311,7 @@ test "a downstream limit wakes a blocked writer before final emission" {
     var w = Wake{};
     var f = Full{};
     var v: u64 = 0;
-    const p = z.pipe(.{ z.queue(1, z.map(Full.waitForFill)), z.take(1), z.fold(0, add), z.map(Wake.awaitSource), z.forEach(sum) });
+    const p = z.pipe(.{ z.queue(1), z.map(Full.waitForFill), z.take(1), z.fold(0, add), z.map(Wake.awaitSource), z.forEach(sum) });
     try p.run(z.fromProducer(u64, Full.emit), .{ io, &w, &f, &v });
     try eq(1, v);
     try std.testing.expect(!w.missed.load(.acquire));
@@ -305,7 +327,7 @@ fn resolve(v: Result) u64 {
 }
 test "error unions travel as queue items and through workers" {
     var v: u64 = 0;
-    const p = z.pipe(.{ z.map(parse), z.queue(2, z.concurrent(2, z.map(resolve))), z.forEach(sum) });
+    const p = z.pipe(.{ z.map(parse), z.queue(2), z.concurrent(2, z.map(resolve)), z.forEach(sum) });
     try p.run(z.fromSlice(&data), .{ io, &v });
     try eq(119, v);
 }
@@ -326,7 +348,7 @@ test "source error skips queue flush and releases worker resources" {
 }
 test "unmatched queued path still emits its seed and joins only once" {
     var log = Log{};
-    const r = z.route(.{ z.when(even, z.queue(2, z.fold(7, add))), z.otherwise(z.map(inc)) });
+    const r = z.route(.{ z.when(even, .{ z.queue(2), z.fold(7, add) }), z.otherwise(z.map(inc)) });
     const p = z.pipe(.{ r, z.fold(0, add), z.forEach(Log.record) });
     try p.run(z.fromSlice(&[_]u64{ 1, 3, 5 }), .{ io, &log });
     try std.testing.expectEqualSlices(u64, &.{19}, log.items[0..log.n]);
@@ -334,7 +356,7 @@ test "unmatched queued path still emits its seed and joins only once" {
 test "an ordinary early stop never cancels the caller's token" {
     var cancel = z.Cancellation{};
     var v: u64 = 0;
-    const p = z.pipe(.{ z.queue(1, z.take(1)), z.forEach(sum) });
+    const p = z.pipe(.{ z.queue(1), z.take(1), z.forEach(sum) });
     for (0..2) |_| try p.run(z.fromProducer(u64, endless), .{ io, &cancel, &v });
     try std.testing.expect(!cancel.isCanceled());
     try eq(2, v);

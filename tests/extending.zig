@@ -156,6 +156,14 @@ test "metadata is typed, persistent, and separate from execution" {
     try log.expect(&.{ 1, 2 });
 }
 
+test "a single-child pipe keeps its metadata separate" {
+    const child = z.take(2).withMetadata("purpose", "sampling");
+    const parent = z.pipe(.{child});
+    try std.testing.expectEqualStrings("pipe", parent.metadata.get("name"));
+    try std.testing.expect(parent.metadata.get("purpose") == null);
+    try std.testing.expectEqualStrings("sampling", child.metadata.get("purpose"));
+}
+
 test "metadata preserves the configured count and seed" {
     const items = z.fromSlice(&[_]u32{ 1, 2, 3, 4 });
     inline for ([_]usize{ 1, 2, 3 }) |n| {

@@ -22,7 +22,29 @@ pub const Scope = struct {
         s.finished.set(s.io);
     }
 
-    pub fn start(s: *Scope, comptime f: anytype, args: anytype) !void {
+    // The group is acquired last, so user resources have the full Io capacity.
+    pub fn acquire(s: *Scope, ctx: anytype) !void {
+        s.* = .{ .io = ctx.env.get(Io) };
+        errdefer s.group.cancel(s.io);
+        if (comptime @TypeOf(ctx.env.*).has(*core.Cancellation))
+            try s.group.concurrent(s.io, watchToken, .{ s, ctx.env.get(*core.Cancellation) });
+        try s.add(ctx.state, ctx.env);
+    }
+
+    fn add(s: *Scope, state: anytype, env: anytype) Io.ConcurrentError!void {
+        const T = @TypeOf(state.*);
+        if (@hasDecl(T, "children_pipes")) {
+            inline for (T.children_pipes, 0..) |child, i| {
+                if (child.implementation.parallel) try s.add(&state.items[i], env);
+            }
+        } else for (0..T.worker_count) |i| try s.spawn(T.work, .{ state, i, env });
+    }
+
+    pub fn release(s: *Scope, _: anytype) void {
+        s.group.cancel(s.io);
+    }
+
+    fn spawn(s: *Scope, comptime f: anytype, args: anytype) !void {
         const Task = struct {
             fn run(scope: *Scope, params: @TypeOf(args)) void {
                 @call(.auto, f, params) catch |err| scope.fail(err);
@@ -32,10 +54,6 @@ pub const Scope = struct {
         _ = s.active.fetchAdd(1, .monotonic);
         errdefer _ = s.active.fetchSub(1, .monotonic);
         try s.group.concurrent(s.io, Task.run, .{ s, args });
-    }
-
-    pub fn watch(s: *Scope, token: *core.Cancellation) !void {
-        try s.group.concurrent(s.io, watchToken, .{ s, token });
     }
 
     fn watchToken(s: *Scope, token: *core.Cancellation) void {
@@ -55,7 +73,7 @@ pub const Scope = struct {
             }
         };
         var result: Result = {};
-        try s.start(Source.run, .{ &result, args });
+        try s.spawn(Source.run, .{ &result, args });
         const status = s.finished.wait(s.io);
         if (status == error.Canceled) s.finished.set(s.io);
         s.group.cancel(s.io);
@@ -86,18 +104,17 @@ pub const Root = struct {
     }
 };
 
-/// One ordered worker. The entire continuation runs on that worker.
-pub fn queue(comptime capacity: usize, comptime ops: anytype) Pipe {
+/// A bounded queue. The remaining pipe runs on its single worker.
+pub fn queue(comptime capacity: usize) Pipe {
     if (capacity == 0) @compileError("queue needs a positive capacity");
-    const child = if (types.isTuple(@TypeOf(ops))) core.pipe(ops) else ops;
-    return core.pipe(.{ pool(capacity, 1, null), child }).withMetadata("name", "queue");
+    return pool(capacity, 1, null).withMetadata("name", "queue");
 }
 
 /// Each worker has its own synchronous pipe. Output is serialized, in completion order.
 pub fn concurrent(comptime n: usize, comptime ops: anytype) Pipe {
     if (n == 0) @compileError("concurrent needs a positive worker count");
     const child = if (types.isTuple(@TypeOf(ops))) core.pipe(ops) else ops;
-    if (comptime types.parallel(&.{child})) @compileError("concurrent expects synchronous workers");
+    if (child.implementation.parallel) @compileError("concurrent expects synchronous workers");
     return pool(n, n, child).withMetadata("name", "concurrent");
 }
 
@@ -106,13 +123,15 @@ fn pool(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) P
         fn output(In: type, Env: type) type {
             return if (body) |child| types.output(child, In, Env) else In;
         }
-        fn State(In: type, Env: type) type {
+        fn State(In: type, Env: type, Out: type) type {
             if (!Env.has(Io)) @compileError("queue and concurrent need std.Io in run dependencies");
             if (@sizeOf(In) == 0) @compileError("queue and concurrent need nonempty input items");
-            const initial = if (body) |child| types.Initial(child, In, Env).value else {};
+            const initial = if (body) |child| types.Initial(child, In, Env, void).value else {};
             const T = output(In, Env);
             return struct {
                 const Self = @This();
+                pub const worker_count = count;
+                out: Out,
                 buffer: [capacity]In = undefined,
                 q: Io.Queue(In) = undefined,
                 local: [count]di.Value(@TypeOf(initial)) = undefined,
@@ -123,7 +142,7 @@ fn pool(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) P
                 lock: Io.Mutex = .init,
 
                 pub fn acquire(s: *Self, env: anytype) !void {
-                    s.* = .{};
+                    s.* = .{ .out = s.out };
                     s.q = .init(&s.buffer);
                     var ready: usize = 0;
                     errdefer s.releaseFirst(env, ready);
@@ -131,6 +150,7 @@ fn pool(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) P
                         try di.acquire(initial, st, env);
                         ready += 1;
                     }
+                    s.out.link().retain();
                 }
 
                 pub fn release(s: *Self, env: anytype) void {
@@ -142,10 +162,11 @@ fn pool(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) P
                     for (0..ready) |i| di.release(initial, &s.local[ready - i - 1], env);
                 }
 
-                fn work(s: *Self, i: usize, env: *const Env, out: anytype) Io.Cancelable!void {
+                pub fn work(s: *Self, i: usize, env: *const Env) Io.Cancelable!void {
+                    const out = s.out;
                     const Gate = struct {
                         state: *Self,
-                        down: @TypeOf(out),
+                        down: Out,
                         retired: *bool,
 
                         pub fn retire(g: @This()) void {
@@ -209,10 +230,6 @@ fn pool(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) P
             };
         }
 
-        fn start(s: anytype, env: anytype, out: anytype) !void {
-            out.link().retain();
-            for (0..count) |i| try out.link().scope.start(@TypeOf(s.*).work, .{ s, i, env, out });
-        }
         fn stopped(s: anytype) bool {
             return s.closed.load(.acquire);
         }
@@ -229,7 +246,7 @@ fn pool(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) P
             }
         }
     };
-    return .init(.{ .start = Pool.start, .state = Pool.State, .output = Pool.output, .push = Pool.push, .stopped = Pool.stopped });
+    return .init(.{ .parallel = true, .state = Pool.State, .output = Pool.output, .push = Pool.push, .stopped = Pool.stopped });
 }
 
 /// The caller and each outstanding pool hold a reference. Input demand can
@@ -247,7 +264,7 @@ pub fn Join(comptime n: usize) type {
         pub fn path(s: *Self, T: type, i: usize, out: anytype) Path(T, @TypeOf(out)) {
             return .{ .shared = s, .i = i, .out = out, .scope = out.link().scope };
         }
-        fn Path(T: type, Down: type) type {
+        pub fn Path(T: type, Down: type) type {
             return struct {
                 shared: *Self,
                 i: usize,
