@@ -61,6 +61,13 @@ test "a bare queue in each branch rejoins once per run" {
     try p.run(z.fromSlice(data[0..0]), .{ io, &log });
     try std.testing.expectEqualSlices(u64, &.{ 42, 0 }, log.items[0..log.n]);
 }
+test "reused queues keep independent state after a synchronous branch" {
+    var log = Log{};
+    const path = z.pipe(.{ z.queue(1), z.take(2), z.fold(0, add) });
+    const p = z.pipe(.{ z.branch(.{ z.map(inc), path, path }), z.fold(0, add), z.forEach(Log.record) });
+    try p.run(z.fromSlice(&data), .{ io, &log });
+    try std.testing.expectEqualSlices(u64, &.{33}, log.items[0..log.n]);
+}
 test "async exclusive route and broadcast join produce one final fold" {
     var log = Log{};
     const route = z.route(.{ z.when(even, .{ z.queue(1), z.map(inc) }), z.otherwise(z.concurrent(3, z.map(inc))) });

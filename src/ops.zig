@@ -192,23 +192,22 @@ pub fn route(comptime cases: anytype) Pipe {
 
 fn fanOut(comptime mode: types.Kind, comptime paths: anytype) Pipe {
     const children = comptime types.pipes(paths, mode);
-    const parallel = comptime types.parallel(&children);
+    const jobs = comptime workers.combine(&children);
     const Fan = struct {
         fn State(In: type, Env: type, Out: type) type {
-            const Path = if (parallel) workers.Join(paths.len).Path(output(In, Env), Out) else void;
+            const Path = if (jobs != null) workers.Join(paths.len).Path(output(In, Env), Out) else void;
             return struct {
-                pub const children_pipes = children;
                 const initial = types.Paths(&children, In, Env, Path).initial;
                 out: Out = undefined,
                 items: di.Values(@TypeOf(initial)) = undefined,
                 ended: bool = false,
-                shared: if (parallel) workers.Join(paths.len) else void = if (parallel) .{} else {},
+                shared: if (jobs != null) workers.Join(paths.len) else void = if (jobs != null) .{} else {},
                 pub fn acquire(s: *@This(), env: anytype) !void {
-                    if (parallel) {
+                    if (jobs != null) {
                         s.shared = .{};
                         s.out.link().retain();
                         inline for (children, 0..) |child, i| {
-                            if (child.implementation.parallel) s.items[i].out = s.shared.path(output(In, Env), i, s.out);
+                            if (child.implementation.jobs != null) s.items[i].out = s.shared.path(output(In, Env), i, s.out);
                         }
                     }
                     try di.acquireAll(initial, &s.items, env, null);
@@ -239,7 +238,7 @@ fn fanOut(comptime mode: types.Kind, comptime paths: anytype) Pipe {
             return s.ended;
         }
         fn allStopped(s: anytype) bool {
-            if (parallel) return false;
+            if (jobs != null) return false;
             inline for (children, 0..) |child, i| if (!child.stopped(&s.items[i])) return false;
             return true;
         }
@@ -265,18 +264,18 @@ fn fanOut(comptime mode: types.Kind, comptime paths: anytype) Pipe {
                 }
                 const state = &s.items[i];
                 if (send and !child.stopped(state)) {
-                    const down = if (parallel) s.shared.path(T, i, out) else Joined{ .parent = out };
+                    const down = if (jobs != null) s.shared.path(T, i, out) else Joined{ .parent = out };
                     child.push(state, input, env, down);
-                    if (parallel) {
+                    if (jobs != null) {
                         if (child.stopped(state)) down.retire();
                     } else if (down.stopped()) return;
                 }
             }
             if (input != .end and !allStopped(s)) return;
             s.ended = true;
-            if (parallel) s.shared.path(T, 0, out).release() else if (T != void) out.push(.end);
+            if (jobs != null) s.shared.path(T, 0, out).release() else if (T != void) out.push(.end);
         }
     };
-    const p: Pipe = .init(.{ .state = Fan.State, .output = Fan.output, .push = Fan.push, .stopped = Fan.stopped, .parallel = parallel });
+    const p: Pipe = .init(.{ .state = Fan.State, .output = Fan.output, .push = Fan.push, .stopped = Fan.stopped, .jobs = jobs });
     return p.withMetadata("name", @tagName(mode));
 }

@@ -49,11 +49,6 @@ pub fn pipes(comptime ops: anytype, comptime kind: Kind) [ops.len]Pipe {
     return children;
 }
 
-pub fn parallel(comptime children: []const Pipe) bool {
-    for (children) |child| if (child.implementation.parallel) return true;
-    return false;
-}
-
 // A state factory delays the layout of input buffers until run knows In.
 pub fn Initial(comptime p: Pipe, In: type, Env: type, Out: type) type {
     const state = p.implementation.state;
@@ -69,9 +64,9 @@ pub fn Paths(comptime children: []const Pipe, In: type, Env: type, Out: type) ty
     return struct {
         pub const initial = blk: {
             var fields: [children.len]type = undefined;
-            for (children, 0..) |child, i| fields[i] = @TypeOf(Initial(child, In, Env, if (child.implementation.parallel) Out else void).value);
+            for (children, 0..) |child, i| fields[i] = @TypeOf(Initial(child, In, Env, if (child.implementation.jobs != null) Out else void).value);
             var values: @Tuple(&fields) = undefined;
-            for (children, 0..) |child, i| values[i] = Initial(child, In, Env, if (child.implementation.parallel) Out else void).value;
+            for (children, 0..) |child, i| values[i] = Initial(child, In, Env, if (child.implementation.jobs != null) Out else void).value;
             break :blk values;
         };
     };

@@ -26,7 +26,7 @@ pub const Pipe = struct {
             pub const output = if (@hasField(C, "output")) config.output else null;
             pub const push = config.push;
             const stopped = if (@hasField(C, "stopped")) config.stopped else null;
-            pub const parallel = @hasField(C, "parallel") and config.parallel;
+            pub const jobs: ?tasks.Workers = if (@hasField(C, "jobs")) config.jobs else null;
         } };
     }
 
@@ -83,10 +83,7 @@ pub const Pipe = struct {
         const Source = di.Value(@TypeOf(source));
         comptime types.assertRun(self, Source, @TypeOf(deps));
         const Env = di.Env(@TypeOf(deps));
-        const parallel = self.implementation.parallel;
         const order = di.orderOf(deps);
-        const initial = types.Initial(self, Source.Item, Env, if (parallel) tasks.Root else void).value;
-        const State = di.Value(@TypeOf(initial));
         var env: Env = undefined;
         try di.acquireAll(deps, &env.deps, &env, &order);
         defer di.releaseAll(deps, &env.deps, &env, &order);
@@ -95,61 +92,65 @@ pub const Pipe = struct {
         var src: Source = undefined;
         try di.acquire(source, &src, &env);
         defer di.release(source, &src, &env);
-        var state: State = undefined;
 
-        const Out = struct {
-            e: *const Env,
-            s: *State,
-            tail: if (parallel) tasks.Root else void,
+        var input: Input(self, Source, Env) = .{ .env = &env };
+        try input.acquire();
+        defer input.release();
+        try input.run(&src);
+        if (comptime Env.has(*Cancellation)) if (env.get(*Cancellation).isCanceled()) return error.Canceled;
+    }
+
+    // The source pushes into this run's pipe state. Workers borrow it until release.
+    fn Input(comptime self: Pipe, Source: type, Env: type) type {
+        const jobs = self.implementation.jobs;
+        const initial = types.Initial(self, Source.Item, Env, if (jobs != null) tasks.Root else void).value;
+        return struct {
+            env: *const Env,
+            state: di.Value(@TypeOf(initial)) = undefined,
+            scope: if (jobs != null) tasks.Scope else void = undefined,
             ended: bool = false,
 
+            fn acquire(o: *@This()) !void {
+                if (jobs != null) o.state.out = .{ .scope = &o.scope };
+                try di.acquire(initial, &o.state, o.env);
+                errdefer di.release(initial, &o.state, o.env);
+                if (jobs) |workers| try o.scope.acquire(workers, &o.state, o.env);
+            }
+            fn release(o: *@This()) void {
+                if (jobs != null) o.scope.release();
+                di.release(initial, &o.state, o.env);
+            }
+            fn run(o: *@This(), ptr: *Source) !void {
+                if (jobs != null) return o.scope.run(produce, .{ o, ptr });
+                return o.produce(ptr);
+            }
             fn canceled(o: *const @This()) bool {
-                if (parallel and o.tail.scope.finished.isSet()) return true;
-                if (comptime Env.has(*Cancellation)) return o.e.get(*Cancellation).isCanceled();
+                if (jobs != null and o.scope.finished.isSet()) return true;
+                if (comptime Env.has(*Cancellation)) return o.env.get(*Cancellation).isCanceled();
                 return false;
             }
             pub fn stopped(o: *const @This()) bool {
-                return o.ended or o.canceled() or (parallel and o.tail.scope.input.isSet());
+                return o.ended or o.canceled() or (jobs != null and o.scope.input.isSet());
             }
             pub inline fn push(o: *@This(), input: Step(Source.Item)) void {
                 if (o.ended or o.canceled()) return;
-                if (parallel and input == .item and o.tail.scope.input.isSet()) return;
-                self.push(o.s, input, o.e, o.tail);
-                o.ended = input == .end or self.stopped(o.s);
+                if (jobs != null and input == .item and o.scope.input.isSet()) return;
+                self.push(&o.state, input, o.env, if (jobs != null) o.state.out else {});
+                o.ended = input == .end or self.stopped(&o.state);
             }
             pub fn wait(o: *@This(), io: std.Io) !void {
                 if (o.stopped()) return;
-                if (parallel) return o.tail.scope.input.wait(io);
-                if (comptime Env.has(*Cancellation)) return o.e.get(*Cancellation).wait(io);
+                if (jobs != null) return o.scope.input.wait(io);
+                if (comptime Env.has(*Cancellation)) return o.env.get(*Cancellation).wait(io);
                 @compileError("a waiting source needs a worker or cancellation token");
             }
             fn produce(o: *@This(), ptr: *Source) !void {
-                if (comptime parallel or Env.has(*Cancellation)) if (o.canceled()) return error.Canceled;
-                o.ended = self.stopped(o.s);
-                if (Source == sources.Producer(Source.Item, Source.run)) {
-                    try o.e.call(Source.run, .{o});
-                } else {
-                    const params = @typeInfo(@TypeOf(Source.run)).@"fn".param_types;
-                    if (params.len < 2) @compileError("source run expects self and out after any dependencies");
-                    const receiver = if (params[params.len - 2] == Source) ptr.* else ptr;
-                    try o.e.call(Source.run, .{ receiver, o });
-                }
+                if (comptime jobs != null or Env.has(*Cancellation)) if (o.canceled()) return error.Canceled;
+                o.ended = self.stopped(&o.state);
+                try sources.produce(ptr, o.env, o);
                 o.push(.end);
             }
         };
-        var scope: if (parallel) tasks.Scope else void = undefined;
-        var out = Out{ .s = &state, .e = &env, .tail = if (parallel) .{ .scope = &scope } else {} };
-        if (parallel) state.out = out.tail;
-        try di.acquire(initial, &state, out.e);
-        defer di.release(initial, &state, out.e);
-
-        if (parallel) {
-            const group = di.Resource(tasks.Scope){};
-            try group.acquire(&scope, .{ .state = &state, .env = out.e });
-            defer group.release(&scope, out.e);
-            try scope.run(Out.produce, .{ &out, &src });
-        } else try out.produce(&src);
-        if (comptime Env.has(*Cancellation)) if (env.get(*Cancellation).isCanceled()) return error.Canceled;
     }
 };
 
@@ -179,17 +180,16 @@ fn connect(comptime children: []const Pipe, comptime i: usize) Pipe {
 
         fn State(In: type, Env: type, Out: type) type {
             const T = types.output(first, In, Env);
-            const tail = types.Initial(rest, T, Env, if (rest.implementation.parallel) Out else void).value;
+            const tail = types.Initial(rest, T, Env, if (rest.implementation.jobs != null) Out else void).value;
             const Down = Output(T, *di.Value(@TypeOf(tail)), *const Env, Out);
-            const head = types.Initial(first, In, Env, if (first.implementation.parallel) Down else void).value;
+            const head = types.Initial(first, In, Env, if (first.implementation.jobs != null) Down else void).value;
             const initial = .{ head, tail };
             return struct {
-                pub const children_pipes = .{ first, rest };
                 out: Out = undefined,
                 items: di.Values(@TypeOf(initial)) = undefined,
                 pub fn acquire(s: *@This(), env: *const Env) !void {
-                    if (first.implementation.parallel) s.items[0].out = .{ .s = &s.items[1], .e = env, .out = s.out };
-                    if (rest.implementation.parallel) s.items[1].out = s.out;
+                    if (first.implementation.jobs != null) s.items[0].out = .{ .s = &s.items[1], .e = env, .out = s.out };
+                    if (rest.implementation.jobs != null) s.items[1].out = s.out;
                     try di.acquireAll(initial, &s.items, env, null);
                 }
                 pub fn release(s: *@This(), env: *const Env) void {
@@ -199,7 +199,7 @@ fn connect(comptime children: []const Pipe, comptime i: usize) Pipe {
         }
 
         fn stopped(s: anytype) bool {
-            return first.stopped(&s.items[0]) or (!first.implementation.parallel and rest.stopped(&s.items[1]));
+            return first.stopped(&s.items[0]) or (first.implementation.jobs == null and rest.stopped(&s.items[1]));
         }
 
         fn Output(T: type, S: type, E: type, Out: type) type {
@@ -217,7 +217,7 @@ fn connect(comptime children: []const Pipe, comptime i: usize) Pipe {
                     if (Out != void) o.out.retire();
                 }
                 pub fn stopped(o: @This()) bool {
-                    return rest.stopped(o.s) or (!rest.implementation.parallel and Out != void and o.out.stopped());
+                    return rest.stopped(o.s) or (rest.implementation.jobs == null and Out != void and o.out.stopped());
                 }
                 pub fn push(o: @This(), input: Step(T)) void {
                     if (input == .end) o.retire();
@@ -232,7 +232,7 @@ fn connect(comptime children: []const Pipe, comptime i: usize) Pipe {
             first.push(&s.items[0], input, env, Down{ .s = &s.items[1], .e = env, .out = out });
         }
     };
-    return .init(.{ .state = Pair.State, .output = Pair.output, .push = Pair.push, .stopped = Pair.stopped, .parallel = Pair.first.implementation.parallel or Pair.rest.implementation.parallel });
+    return .init(.{ .state = Pair.State, .output = Pair.output, .push = Pair.push, .stopped = Pair.stopped, .jobs = tasks.combine(&.{ Pair.first, Pair.rest }) });
 }
 
 pub const Cancellation = struct {

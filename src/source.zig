@@ -31,3 +31,12 @@ pub fn Producer(T: type, comptime f: anytype) type {
         pub const run = f;
     };
 }
+
+pub fn produce(ptr: anytype, env: anytype, out: anytype) !void {
+    const Source = @TypeOf(ptr.*);
+    if (Source == Producer(Source.Item, Source.run)) return env.call(Source.run, .{out});
+    const params = @typeInfo(@TypeOf(Source.run)).@"fn".param_types;
+    if (params.len < 2) @compileError("source run expects self and out after any dependencies");
+    const receiver = if (params[params.len - 2] == Source) ptr.* else ptr;
+    try env.call(Source.run, .{ receiver, out });
+}

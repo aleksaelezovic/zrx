@@ -9,6 +9,26 @@ const Pipe = core.Pipe;
 
 const Step = core.Step;
 
+/// A group reuses its child pipes in state order, including synchronous children.
+pub const Workers = union(enum) {
+    pool: usize,
+    group: []const Pipe,
+
+    fn launch(comptime jobs: Workers, state: anytype, scope: *Scope, env: anytype) Io.ConcurrentError!void {
+        switch (jobs) {
+            .pool => |n| for (0..n) |i| try scope.spawn(@TypeOf(state.*).work, .{ state, i, env }),
+            .group => |pipes| inline for (pipes, 0..) |pipe, i| {
+                if (pipe.implementation.jobs) |child| try child.launch(&state.items[i], scope, env);
+            },
+        }
+    }
+};
+
+pub fn combine(comptime children: []const Pipe) ?Workers {
+    for (children) |child| if (child.implementation.jobs != null) return .{ .group = children };
+    return null;
+}
+
 pub const Scope = struct {
     io: Io,
     group: Io.Group = .init,
@@ -23,24 +43,15 @@ pub const Scope = struct {
     }
 
     // The group is acquired last, so user resources have the full Io capacity.
-    pub fn acquire(s: *Scope, ctx: anytype) !void {
-        s.* = .{ .io = ctx.env.get(Io) };
+    pub fn acquire(s: *Scope, comptime jobs: Workers, state: anytype, env: anytype) !void {
+        s.* = .{ .io = env.get(Io) };
         errdefer s.group.cancel(s.io);
-        if (comptime @TypeOf(ctx.env.*).has(*core.Cancellation))
-            try s.group.concurrent(s.io, watchToken, .{ s, ctx.env.get(*core.Cancellation) });
-        try s.add(ctx.state, ctx.env);
+        if (comptime @TypeOf(env.*).has(*core.Cancellation))
+            try s.group.concurrent(s.io, watchToken, .{ s, env.get(*core.Cancellation) });
+        try jobs.launch(state, s, env);
     }
 
-    fn add(s: *Scope, state: anytype, env: anytype) Io.ConcurrentError!void {
-        const T = @TypeOf(state.*);
-        if (@hasDecl(T, "children_pipes")) {
-            inline for (T.children_pipes, 0..) |child, i| {
-                if (child.implementation.parallel) try s.add(&state.items[i], env);
-            }
-        } else for (0..T.worker_count) |i| try s.spawn(T.work, .{ state, i, env });
-    }
-
-    pub fn release(s: *Scope, _: anytype) void {
+    pub fn release(s: *Scope) void {
         s.group.cancel(s.io);
     }
 
@@ -114,7 +125,7 @@ pub fn queue(comptime capacity: usize) Pipe {
 pub fn concurrent(comptime n: usize, comptime ops: anytype) Pipe {
     if (n == 0) @compileError("concurrent needs a positive worker count");
     const child = if (types.isTuple(@TypeOf(ops))) core.pipe(ops) else ops;
-    if (child.implementation.parallel) @compileError("concurrent expects synchronous workers");
+    if (child.implementation.jobs != null) @compileError("concurrent expects synchronous workers");
     return pool(n, n, child).withMetadata("name", "concurrent");
 }
 
@@ -130,7 +141,6 @@ fn pool(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) P
             const T = output(In, Env);
             return struct {
                 const Self = @This();
-                pub const worker_count = count;
                 out: Out,
                 buffer: [capacity]In = undefined,
                 q: Io.Queue(In) = undefined,
@@ -246,7 +256,7 @@ fn pool(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) P
             }
         }
     };
-    return .init(.{ .parallel = true, .state = Pool.State, .output = Pool.output, .push = Pool.push, .stopped = Pool.stopped });
+    return .init(.{ .jobs = Workers{ .pool = count }, .state = Pool.State, .output = Pool.output, .push = Pool.push, .stopped = Pool.stopped });
 }
 
 /// The caller and each outstanding pool hold a reference. Input demand can
