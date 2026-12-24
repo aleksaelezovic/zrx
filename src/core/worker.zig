@@ -2,7 +2,7 @@
 const std = @import("std");
 const Io = std.Io;
 const atomic = std.atomic.Value;
-const core = @import("pipe.zig");
+const core = @import("../core.zig");
 const Pipe = core.Pipe;
 
 const Step = core.Step;

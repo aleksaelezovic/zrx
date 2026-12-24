@@ -162,3 +162,14 @@ pub inline fn orderOf(inputs: anytype) [inputs.len]usize {
         break :blk result;
     };
 }
+
+pub fn State(comptime seed: anytype) type {
+    if (isResource(@TypeOf(seed)) or @typeInfo(@TypeOf(seed)) == .@"fn")
+        @compileError("pass the resource to run and use its provided type as the initial state");
+    return if (@TypeOf(seed) == type) seed else @TypeOf(seed);
+}
+
+/// A type asks for a binding. A value supplies its own initial state.
+pub fn initialValue(T: type, env: anytype, comptime seed: anytype) T {
+    return if (@TypeOf(seed) == type) env.get(seed) else seed;
+}

@@ -2,9 +2,9 @@
 //! items. The connection delivers the result and handles normal completion.
 const std = @import("std");
 const sources = @import("source.zig");
-const core = @import("pipe.zig");
+const core = @import("../core.zig");
 const di = @import("di.zig");
-const types = @import("utils.zig");
+const types = @import("check.zig");
 const Pipe = core.Pipe;
 const Step = core.Step;
 
@@ -43,7 +43,7 @@ pub fn custom(Op: type) Pipe {
 
 fn Linear(H: type, comptime mode: enum { apply, push }) type {
     const initial = if (mode == .push and @hasDecl(H, "initial")) H.initial else {};
-    const State = if (mode == .apply) H else types.State(initial);
+    const State = if (mode == .apply) H else di.State(initial);
     return struct {
         pub const parallel = false;
 
@@ -55,14 +55,14 @@ fn Linear(H: type, comptime mode: enum { apply, push }) type {
 
         fn init(env: anytype) State {
             if (mode == .apply) return if (@hasDecl(H, "init")) H.init(env) else .{};
-            return if (@TypeOf(initial) == type) env.get(initial) else initial;
+            return di.initialValue(State, env, initial);
         }
 
         pub fn run(env: anytype, up: anytype, out: anytype) !void {
             const Up = @TypeOf(up.*);
             // Only the original slice can be replaced by a view. Release
             // still sees the acquired source, and no earlier call is elided.
-            if (mode == .apply and @hasDecl(H, "slice") and Up == core.SourceRun(sources.Slice(Up.Item))) {
+            if (mode == .apply and @hasDecl(H, "slice") and Up == sources.SourceRun(sources.Slice(Up.Item))) {
                 var view = sources.fromSlice(H.slice(up.src.items));
                 return (Up{ .src = &view }).run(env, out);
             }

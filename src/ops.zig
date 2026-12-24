@@ -1,29 +1,24 @@
 //! Handlers take injected arguments first. A fallible mapping emits an error union.
 //! A typed map or forEach handler must consume it before it can be discarded.
-const core = @import("pipe.zig");
-const di = @import("di.zig");
-const types = @import("utils.zig");
-const sources = @import("source.zig");
-const linear = @import("transform.zig");
-const transform = linear.transform;
-const Emit = linear.Emit;
-const fork = @import("fork.zig").fork;
-const workers = @import("workers.zig");
+const core = @import("core.zig");
+const check = core.check;
+const transform = core.transform;
+const Emit = core.Emit;
 
 pub const Pipe = core.Pipe;
 pub const pipe = core.pipe;
 pub const Step = core.Step;
 pub const Cancellation = core.Cancellation;
-pub const Resource = di.Resource;
-pub const resource = di.resource;
-pub const fromSlice = sources.fromSlice;
-pub const fromProducer = sources.fromProducer;
+pub const Resource = core.Resource;
+pub const resource = core.resource;
+pub const fromSlice = core.fromSlice;
+pub const fromProducer = core.fromProducer;
 
 pub fn map(comptime f: anytype) Pipe {
     return transform(struct {
         fn Result(In: type) type {
-            const T = di.Output(f, &.{In});
-            types.assertHandled(In, types.parameter(f, 1));
+            const T = core.HandlerOutput(f, &.{In});
+            check.handlerInput(In, f);
             if (T == void) @compileError("map expects a handler that returns a value: use tap or forEach for an effect");
             return Emit(T);
         }
@@ -37,9 +32,7 @@ pub fn map(comptime f: anytype) Pipe {
 pub fn filter(comptime predicate: anytype) Pipe {
     return transform(struct {
         pub fn apply(_: *@This(), env: anytype, item: anytype) Emit(@TypeOf(item)) {
-            comptime types.assertHandled(@TypeOf(item), types.parameter(predicate, 1));
-            const keep = env.call(predicate, .{item});
-            comptime types.assertPredicate("filter", @TypeOf(keep));
+            const keep = matches("filter", env, predicate, item);
             return if (keep) .{ .one = item } else .skip;
         }
     }).withMetadata("name", "filter");
@@ -62,16 +55,23 @@ pub fn forEach(comptime f: anytype) Pipe {
     }).withMetadata("name", "forEach");
 }
 
+fn matches(comptime name: []const u8, env: anytype, comptime predicate: anytype, item: anytype) bool {
+    comptime check.handlerInput(@TypeOf(item), predicate);
+    const result = env.call(predicate, .{item});
+    comptime check.assertPredicate(name, @TypeOf(result));
+    return result;
+}
+
 fn effect(comptime name: []const u8, env: anytype, comptime f: anytype, item: anytype) void {
-    comptime types.assertHandled(@TypeOf(item), types.parameter(f, 1));
-    comptime types.assertEffect(name, di.Output(f, &.{@TypeOf(item)}));
+    comptime check.handlerInput(@TypeOf(item), f);
+    comptime check.assertEffect(name, core.HandlerOutput(f, &.{@TypeOf(item)}));
     env.call(f, .{item});
 }
 
 pub fn drain() Pipe {
     return transform(struct {
         pub fn apply(_: *@This(), _: anytype, item: anytype) void {
-            comptime types.assertHandled(@TypeOf(item), null);
+            comptime check.assertHandled(@TypeOf(item), null);
         }
     }).withMetadata("name", "drain");
 }
@@ -90,7 +90,7 @@ pub fn take(comptime n: usize) Pipe {
         }
 
         pub fn apply(self: *@This(), _: anytype, item: anytype) Emit(@TypeOf(item)) {
-            comptime types.assertHandled(@TypeOf(item), null);
+            comptime check.assertHandled(@TypeOf(item), null);
             self.left -= 1;
             if (n == 0) return .stop;
             return if (self.left == 0) .{ .last = item } else .{ .one = item };
@@ -111,9 +111,7 @@ pub fn takeWhile(comptime predicate: anytype) Pipe {
         }
 
         pub fn apply(self: *@This(), env: anytype, item: anytype) Emit(@TypeOf(item)) {
-            comptime types.assertHandled(@TypeOf(item), types.parameter(predicate, 1));
-            const keep = env.call(predicate, .{item});
-            comptime types.assertPredicate("takeWhile", @TypeOf(keep));
+            const keep = matches("takeWhile", env, predicate, item);
             self.done = !keep;
             return if (keep) .{ .one = item } else .stop;
         }
@@ -125,7 +123,7 @@ pub fn skip(comptime n: usize) Pipe {
         left: usize = n,
 
         fn Result(In: type) type {
-            types.assertHandled(In, null);
+            check.assertHandled(In, null);
             return Emit(In);
         }
 
@@ -143,7 +141,7 @@ pub fn skip(comptime n: usize) Pipe {
 
 pub fn flatten() Pipe {
     return transform(struct {
-        pub fn apply(_: *@This(), _: anytype, items: anytype) linear.Many(@TypeOf(items)) {
+        pub fn apply(_: *@This(), _: anytype, items: anytype) core.Many(@TypeOf(items)) {
             return .{ .many = items };
         }
     }).withMetadata("name", "flatten");
@@ -161,18 +159,18 @@ pub fn fold(comptime seed: anytype, comptime f: anytype) Pipe {
 
 fn reduce(comptime mode: enum { scan, fold }, comptime seed: anytype, comptime f: anytype) Pipe {
     const name = @tagName(mode);
-    const A = types.Accumulator(name, seed, f);
+    const A = check.Accumulator(name, seed, f);
     return transform(struct {
         acc: A,
 
         pub fn init(env: anytype) @This() {
-            return .{ .acc = if (@TypeOf(seed) == type) env.get(seed) else seed };
+            return .{ .acc = core.initialValue(A, env, seed) };
         }
 
         pub fn apply(self: *@This(), env: anytype, item: anytype) Emit(A) {
-            comptime types.assertHandled(@TypeOf(item), types.parameter(f, 1));
+            comptime check.handlerInput(@TypeOf(item), f);
             const next = env.call(f, .{ self.acc, item });
-            comptime types.assertReducer(name, A, @TypeOf(next));
+            comptime check.assertReducer(name, A, @TypeOf(next));
             self.acc = next;
             return if (mode == .scan) .{ .one = next } else .skip;
         }
@@ -193,23 +191,23 @@ pub fn otherwise(comptime ops: anytype) @TypeOf(when(null, ops)) {
 }
 
 pub fn branch(comptime paths: anytype) Pipe {
-    return fork(.branch, paths);
+    return core.fork(.branch, paths);
 }
 
 pub fn route(comptime cases: anytype) Pipe {
-    return fork(.route, cases);
+    return core.fork(.route, cases);
 }
 
 /// A bounded queue. The remaining pipe runs on its single worker.
 pub fn queue(comptime capacity: usize) Pipe {
     if (capacity == 0) @compileError("queue needs a positive capacity");
-    return workers.worker(capacity, 1, null).withMetadata("name", "queue");
+    return core.worker(capacity, 1, null).withMetadata("name", "queue");
 }
 
 /// Each worker has its own synchronous pipe. Output is serialized, in completion order.
 pub fn concurrent(comptime n: usize, comptime ops: anytype) Pipe {
     if (n == 0) @compileError("concurrent needs a positive worker count");
-    const child = if (types.isTuple(@TypeOf(ops))) core.pipe(ops) else ops;
+    const child = core.normalize(ops);
     if (child.implementation.parallel) @compileError("concurrent expects synchronous workers");
-    return workers.worker(n, n, child).withMetadata("name", "concurrent");
+    return core.worker(n, n, child).withMetadata("name", "concurrent");
 }

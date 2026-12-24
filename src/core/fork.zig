@@ -1,15 +1,16 @@
 //! A single input feeds independent paths that may share an output.
-const core = @import("pipe.zig");
+const core = @import("../core.zig");
+const composition = @import("pipe.zig");
 const di = @import("di.zig");
-const types = @import("utils.zig");
-const workers = @import("workers.zig");
+const types = @import("check.zig");
+const workers = @import("worker.zig");
 const Pipe = core.Pipe;
 const Step = core.Step;
 
-pub fn fork(comptime mode: types.Kind, comptime paths: anytype) Pipe {
-    const children = comptime types.pipes(paths, mode);
+pub fn fork(comptime mode: composition.Kind, comptime paths: anytype) Pipe {
+    const children = comptime composition.pipes(paths, mode);
     const p: Pipe = .init(struct {
-        pub const parallel = core.hasWorkers(&children);
+        pub const parallel = hasWorkers(&children);
         pub fn Output(In: type, Env: type) type {
             if (mode == .route and types.fallible(In) and @TypeOf(paths[paths.len - 1].predicate) != @TypeOf(null))
                 @compileError("route needs otherwise to handle every error item");
@@ -124,4 +125,9 @@ pub fn fork(comptime mode: types.Kind, comptime paths: anytype) Pipe {
         }
     });
     return p.withMetadata("name", @tagName(mode));
+}
+
+fn hasWorkers(comptime children: []const Pipe) bool {
+    for (children) |child| if (child.implementation.parallel) return true;
+    return false;
 }
