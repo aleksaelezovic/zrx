@@ -466,3 +466,19 @@ test "a leading skip accepts the largest count and flushes an empty fold" {
     try p.run(z.fromSlice(&[_]u32{ 1, 2, 3 }), .{&log});
     try log.expect(&.{7});
 }
+
+test "flatten accepts array values and pointers and respects a stop within a row" {
+    const H = struct {
+        fn row(x: u32) [3]u32 {
+            return .{ x, x + 1, x + 2 };
+        }
+    };
+    const rows = [_][3]u32{ H.row(1), H.row(4) };
+    const refs = [_]*const [3]u32{ &rows[0], &rows[1] };
+    const total = z.pipe(.{ z.flatten(), z.take(4), z.fold(0, add), z.forEach(store) });
+    var log: Log = .{};
+    try z.pipe(.{ z.map(H.row), total }).run(z.fromSlice(&[_]u32{ 1, 4 }), .{&log});
+    try total.run(z.fromSlice(&refs), .{&log});
+    try total.run(z.fromSlice(&[_][0]u32{.{}}), .{&log});
+    try log.expect(&.{ 10, 10, 0 });
+}

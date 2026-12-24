@@ -2,27 +2,14 @@
 const std = @import("std");
 const Io = std.Io;
 const atomic = std.atomic.Value;
-const types = @import("utils.zig");
 const core = @import("pipe.zig");
 const Pipe = core.Pipe;
 
 const Step = core.Step;
 
-/// A bounded queue. The remaining pipe runs on its single worker.
-pub fn queue(comptime capacity: usize) Pipe {
-    if (capacity == 0) @compileError("queue needs a positive capacity");
-    return pool(capacity, 1, null).withMetadata("name", "queue");
-}
-
-/// Each worker has its own synchronous pipe. Output is serialized, in completion order.
-pub fn concurrent(comptime n: usize, comptime ops: anytype) Pipe {
-    if (n == 0) @compileError("concurrent needs a positive worker count");
-    const child = if (types.isTuple(@TypeOf(ops))) core.pipe(ops) else ops;
-    if (child.implementation.parallel) @compileError("concurrent expects synchronous workers");
-    return pool(n, n, child).withMetadata("name", "concurrent");
-}
-
-fn pool(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) Pipe {
+/// One bounded handoff. A queue drains directly into the continuation;
+/// a pool runs a fresh child pipe on each reader and joins its outputs.
+pub fn worker(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) Pipe {
     return .init(struct {
         pub const parallel = true;
         pub fn Output(In: type, Env: type) type {
@@ -32,32 +19,12 @@ fn pool(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) P
         pub fn run(env: anytype, up: anytype, out: anytype) !void {
             const In = @TypeOf(up.*).Item;
             if (@sizeOf(In) == 0) @compileError("queue and concurrent need nonempty input items");
-            const C = Channel(In, @TypeOf(env.*), @TypeOf(out));
-            const io = env.get(Io);
-            var buffer: [capacity]In = undefined;
-            var input = [_]Demand{.{ .io = io }};
-            var channel = C{ .queue = .init(&buffer), .demand = &input[0] };
-            out.demand.queue = &channel.queue.type_erased;
-            out.demand.upstream = &input;
+            var channel: Channel(In, @TypeOf(env.*), @TypeOf(out)) = undefined;
             defer out.demand.stop();
-            if (body != null) {
-                channel.join = .init(out.demand);
-                for (&channel.join.paths) |*worker| worker.last = &channel.join.last;
-            }
-
-            var workers: Io.Group = .init;
-            errdefer {
-                channel.closed.store(true, .release);
-                channel.queue.close(io);
-                workers.cancel(io);
-            }
-            for (0..count) |i| try workers.concurrent(io, C.drain, .{ &channel, env, out, i });
+            try channel.init(env, out);
+            errdefer channel.cancel();
             try up.run(env, &channel);
-            channel.queue.close(io);
-            // A handler can consume cancellation. Mark the queue closed
-            // before canceling workers so they cannot take another item.
-            for (0..count) |_| try channel.finished.wait(io);
-            try workers.await(io);
+            try channel.wait();
             if (body != null and Output(In, @TypeOf(env.*)) != void and !out.stopped()) out.push(.end);
         }
 
@@ -66,11 +33,51 @@ fn pool(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) P
             const T = Output(In, Env);
             return struct {
                 pub const Item = In;
+                buffer: [capacity]In = undefined,
+                input: [1]Demand,
+                group: Io.Group = .init,
                 queue: Io.Queue(In),
                 demand: *Demand,
                 closed: atomic(bool) = .init(false),
                 finished: Io.Semaphore = .{},
                 join: if (body != null) Join(count) else void = undefined,
+
+                // Initialize in place: both the queue and the workers borrow
+                // fields of this channel until the group has been joined.
+                fn init(c: *@This(), env: *const Env, down: Out) !void {
+                    const io = env.get(Io);
+                    c.* = .{
+                        .input = .{.{ .io = io }},
+                        .demand = &c.input[0],
+                        .queue = .init(&c.buffer),
+                    };
+                    down.demand.queue = &c.queue.type_erased;
+                    down.demand.upstream = &c.input;
+                    if (body != null) {
+                        c.join = .init(down.demand);
+                        for (&c.join.paths) |*path| path.last = &c.join.last;
+                    }
+
+                    errdefer c.cancel();
+                    for (0..count) |i| try c.group.concurrent(io, drain, .{ c, env, down, i });
+                }
+
+                fn cancel(c: *@This()) void {
+                    // A handler may catch cancellation. Stop further reads first.
+                    const io = c.demand.io;
+                    c.closed.store(true, .release);
+                    c.queue.close(io);
+                    c.group.cancel(io);
+                }
+
+                fn wait(c: *@This()) !void {
+                    const io = c.demand.io;
+                    c.queue.close(io);
+                    // Wait cancellably so cancel() can close the channel before
+                    // the group delivers cancellation to a running handler.
+                    for (0..count) |_| try c.finished.wait(io);
+                    try c.group.await(io);
+                }
 
                 pub fn stopped(c: *@This()) bool {
                     return c.closed.load(.acquire);

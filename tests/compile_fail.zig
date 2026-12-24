@@ -10,6 +10,7 @@ pub const cases = .{
     .{ "error_to_generic", "unhandled error item: consume it with an explicitly typed handler" },
     .{ "error_to_take", "unhandled error item: consume it with an explicitly typed handler" },
     .{ "error_to_skip", "unhandled error item: consume it with an explicitly typed handler" },
+    .{ "error_slice_to_skip", "unhandled error item: consume it with an explicitly typed handler" },
     .{ "error_to_generic_map", "unhandled error item: consume it with an explicitly typed handler" },
     .{ "error_void_to_drain", "unhandled error item: consume it with an explicitly typed handler" },
     .{ "error_to_worker_drain", "unhandled error item: consume it with an explicitly typed handler" },

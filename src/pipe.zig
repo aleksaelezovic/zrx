@@ -2,6 +2,7 @@
 const std = @import("std");
 const di = @import("di.zig");
 const types = @import("utils.zig");
+const linear = @import("transform.zig");
 const tasks = @import("workers.zig");
 const sources = @import("source.zig");
 
@@ -21,34 +22,36 @@ pub const Pipe = struct {
     /// value is local to a run. A type asks for its seed through DI.
     pub fn init(comptime config: anytype) Pipe {
         const Op = if (@TypeOf(config) == type) config else Callback(config);
-        return .{ .implementation = if (@hasDecl(Op, "run")) Op else Operator(Op) };
+        return if (@hasDecl(Op, "run")) .{ .implementation = Op } else linear.custom(Op);
     }
 
     /// A step receives only items. Return ?T to emit or skip, or void for a sink.
     pub fn step(comptime config: anytype) Pipe {
         const initial = if (@hasField(@TypeOf(config), "state")) config.state else {};
         const State = types.State(initial);
-        const Adapter = struct {
-            fn output(In: type, Env: type) type {
+        return linear.transform(struct {
+            value: State,
+
+            pub fn init(env: anytype) @This() {
+                return .{ .value = if (@TypeOf(initial) == type) env.get(initial) else initial };
+            }
+
+            fn Result(In: type, Env: type) type {
                 types.assertHandled(In, types.parameter(config.step, 2));
-                const R = di.Output(config.step, &.{ *State, In, *const Env });
+                const R = di.Output(config.step, &.{ *State, In, Env });
                 if (R == void) return void;
                 if (@typeInfo(R) != .optional) @compileError("step expects ?T or void");
-                if (@typeInfo(R).optional.child == void) @compileError("a step sink must return void");
-                return @typeInfo(R).optional.child;
+                const T = @typeInfo(R).optional.child;
+                if (T == void) @compileError("a step sink must return void");
+                return linear.Emit(T);
             }
-            fn push(state: *State, input: anytype, env: anytype, out: anytype) void {
-                const T = output(@TypeOf(input).Item, @TypeOf(env.*));
-                switch (input) {
-                    .end => if (T != void) out.push(.end),
-                    .item => |v| {
-                        const result = env.invoke(.always_inline, config.step, .{ state, v, env });
-                        if (T != void) if (result) |item| out.push(.{ .item = item });
-                    },
-                }
+
+            pub fn apply(self: *@This(), env: anytype, item: anytype) Result(@TypeOf(item), @TypeOf(env)) {
+                const result = env.invoke(.always_inline, config.step, .{ &self.value, item, env });
+                if (@TypeOf(result) == void) return;
+                return if (result) |v| .{ .one = v } else .skip;
             }
-        };
-        return .init(.{ .state = initial, .output = Adapter.output, .push = Adapter.push });
+        });
     }
 
     pub fn withMetadata(comptime self: Pipe, comptime key: []const u8, comptime value: anytype) Pipe {
@@ -84,66 +87,6 @@ pub const Pipe = struct {
     }
 };
 
-fn Operator(Op: type) type {
-    const initial = if (@hasDecl(Op, "initial")) Op.initial else {};
-    const State = types.State(initial);
-    return struct {
-        pub const parallel = false;
-
-        pub fn Output(In: type, Env: type) type {
-            if (@hasDecl(Op, "Output")) return Op.Output(In, Env);
-            return In;
-        }
-
-        pub fn run(env: anytype, up: anytype, out: anytype) !void {
-            const Input = Context(@TypeOf(up.*).Item, @TypeOf(env), @TypeOf(out), @TypeOf(out.demand));
-            var input = Input{
-                .state = if (@TypeOf(initial) == type) env.get(initial) else initial,
-                .env = env,
-                .down = out,
-                .demand = out.demand,
-            };
-            return up.run(env, &input);
-        }
-
-        pub fn stopped(state: *const State) bool {
-            return @hasDecl(Op, "stopped") and Op.stopped(state);
-        }
-
-        pub fn push(state: *State, input: anytype, env: anytype, out: anytype) void {
-            if (@hasDecl(Op, "callback")) return Op.callback(state, input, env, out);
-            const Input = Context(@TypeOf(input).Item, @TypeOf(env), @TypeOf(out), void);
-            var ctx = Input{ .state = state.*, .env = env, .down = out, .demand = undefined };
-            Op.push(&ctx, input);
-            state.* = ctx.state;
-        }
-
-        fn Context(In: type, Env: type, Out: type, Demand: type) type {
-            const T = Output(In, @typeInfo(Env).pointer.child);
-            const Self = @This();
-            return struct {
-                state: State,
-                env: Env,
-                down: Out,
-                demand: Demand,
-
-                pub fn stopped(ctx: *@This()) bool {
-                    return Self.stopped(&ctx.state) or ctx.down.stopped();
-                }
-
-                pub fn push(ctx: *@This(), step: Step(In)) void {
-                    if (@TypeOf(ctx.demand) != void and step == .end) ctx.demand.stop();
-                    if (!ctx.stopped()) Op.push(ctx, step);
-                }
-
-                pub fn emit(ctx: *@This(), step: Step(T)) void {
-                    ctx.down.push(step);
-                }
-            };
-        }
-    };
-}
-
 // Adapt the original callback contract to the same operator context.
 fn Callback(comptime config: anytype) type {
     const C = @TypeOf(config);
@@ -162,7 +105,7 @@ fn Callback(comptime config: anytype) type {
             callback(&ctx.state, step, ctx.env, ctx.down);
         }
 
-        fn callback(state: anytype, step: anytype, env: anytype, down: anytype) void {
+        pub fn callback(state: anytype, step: anytype, env: anytype, down: anytype) void {
             const T = Output(@TypeOf(step).Item, @TypeOf(env.*));
             const result = env.invoke(.always_inline, config.push, .{ state, step, env, if (T == void) {} else down });
             if (@TypeOf(result) != void) @compileError("push must return void: emit a typed error item instead");

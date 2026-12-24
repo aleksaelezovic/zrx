@@ -507,3 +507,50 @@ test "explicitly typed resources can depend on a later binding and the injected 
     const deps = .{ factor, @as(u32, 7), &token };
     try z.drain().run(z.fromProducer(u32, H.produce), deps);
 }
+
+test "a custom pipe can push into a limit using its bare counter" {
+    const Inner = struct {
+        fn push(left: *usize, input: z.Step(u32), env: anytype, out: anytype) void {
+            const limit = z.take(3);
+            limit.push(left, input, env, out);
+            if (input == .end) env.get(*bool).* = limit.stopped(left);
+        }
+    };
+    const custom: z.Pipe = .init(.{ .state = @as(usize, 3), .push = Inner.push });
+    var log: Log = .{};
+    var stopped = false;
+    try z.pipe(.{ custom, z.forEach(store) }).run(z.fromSlice(&[_]u32{ 1, 2 }), .{ &log, &stopped });
+    try log.expect(&.{ 1, 2 });
+    try std.testing.expect(stopped);
+}
+
+test "direct pushes accept void state, a void destination and a receiver with just push" {
+    const Receiver = struct {
+        value: u32 = 0,
+        ends: usize = 0,
+
+        pub fn push(self: *@This(), input: z.Step(u32)) void {
+            switch (input) {
+                .item => |v| self.value += v,
+                .end => self.ends += 1,
+            }
+        }
+    };
+    const Inner = struct {
+        fn step(_: *void, item: u32, _: anytype) ?u32 {
+            return if (even(item)) item else null;
+        }
+        fn push(state: *void, input: z.Step(u32), env: anytype, _: void) void {
+            const keep: z.Pipe = .step(.{ .step = step });
+            keep.push(state, input, env, env.get(*Receiver));
+            z.forEach(store).push(state, input, env, {});
+        }
+    };
+    const custom: z.Pipe = .init(.{ .output = void, .push = Inner.push });
+    var log: Log = .{};
+    var receiver: Receiver = .{};
+    try custom.run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{ &log, &receiver });
+    try log.expect(&.{ 1, 2, 3, 4 });
+    try std.testing.expectEqual(6, receiver.value);
+    try std.testing.expectEqual(1, receiver.ends);
+}

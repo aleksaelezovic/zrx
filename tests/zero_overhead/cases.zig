@@ -402,6 +402,38 @@ export fn same_flatten(ptr: [*]const []const u32, len: usize, out: *u64) void {
     flattened(exported_with_zrx, ptr[0..len], out);
 }
 
+// A step can skip its input or create a row by value. Nothing should need
+// to store the row between the step and the flatten that consumes it.
+fn evenRow(_: *void, value: u32, _: anytype) ?[3]u32 {
+    if (!isEven(value)) return null;
+    return .{ value, increment(value), triple(value) };
+}
+
+pub fn stepArrays(comptime with_zrx: bool, items: []const u32, out: *u64) void {
+    if (with_zrx) {
+        const total = z.pipe(.{
+            z.Pipe.step(.{ .step = evenRow }),
+            z.flatten(),
+            z.fold(@as(u64, 0), add),
+            z.forEach(store),
+        });
+        run(total, z.fromSlice(items), .{Result{ .out = out }});
+    } else {
+        var sum: u64 = 0;
+        for (items) |value| {
+            if (value % 2 != 0) continue;
+            sum +%= value;
+            sum +%= value +% 1;
+            sum +%= value *% 3;
+        }
+        out.* = sum;
+    }
+}
+
+export fn same_step_arrays(ptr: [*]const u32, len: usize, out: *u64) void {
+    stepArrays(exported_with_zrx, ptr[0..len], out);
+}
+
 // A typed sink stops at the first failed item. The caller reads the result.
 const Checked = struct {
     sum: u64 = 0,

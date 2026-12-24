@@ -315,6 +315,38 @@ test "partial worker startup reports unavailability and joins launched tasks" {
     try std.testing.expect(!started);
     try eq(0, v);
 }
+
+test "a failed worker in a branch joins its sibling without starting the source or flushing" {
+    var backend: std.Io.Threaded = .init(std.testing.allocator, .{ .concurrent_limit = .limited(1) });
+    defer backend.deinit();
+    const Probe = struct {
+        started: bool = false,
+        exited: std.Io.Event = .unset,
+
+        fn source(probe: *@This(), _: anytype) !void {
+            probe.started = true;
+        }
+
+        // Observe the worker returning even when it never received an item.
+        pub const parallel = false;
+        pub fn Output(In: type, _: type) type {
+            return In;
+        }
+        pub fn run(env: anytype, up: anytype, out: anytype) !void {
+            defer env.get(*@This()).exited.set(env.get(std.Io));
+            try up.run(env, out);
+        }
+    };
+    var probe: Probe = .{};
+    var v: u64 = 0;
+    const path = z.concurrent(1, .{ z.Pipe.init(Probe), z.fold(7, add) });
+    const p = z.pipe(.{ z.branch(.{ path, path }), z.forEach(sum) });
+    try std.testing.expectError(error.ConcurrencyUnavailable, p.run(z.fromProducer(u64, Probe.source), .{ backend.io(), &v, &probe }));
+    try std.testing.expect(!probe.started);
+    try std.testing.expect(probe.exited.isSet());
+    try eq(0, v);
+}
+
 test "worker startup failure releases the injected seed" {
     var backend: std.Io.Threaded = .init(std.testing.allocator, .{ .concurrent_limit = .limited(1) });
     defer backend.deinit();
@@ -326,10 +358,12 @@ test "worker startup failure releases the injected seed" {
     var started = false;
     var s = State{};
     const seed = z.resource(u64, State.open, State.close);
-    const p = z.pipe(.{ z.concurrent(2, z.fold(u64, add)), z.drain() });
-    const result: error{ Canceled, ConcurrencyUnavailable, NoState }!void = p.run(z.fromProducer(u64, Probe.source), .{ backend.io(), &started, &s, seed });
+    var v: u64 = 0;
+    const p = z.pipe(.{ z.concurrent(2, z.fold(u64, add)), z.forEach(sum) });
+    const result: error{ Canceled, ConcurrencyUnavailable, NoState }!void = p.run(z.fromProducer(u64, Probe.source), .{ backend.io(), &started, &s, seed, &v });
     try std.testing.expectError(error.ConcurrencyUnavailable, result);
     try std.testing.expect(!started);
+    try eq(0, v);
     try eq(1, s.opens);
     try eq(1, s.closes);
 }

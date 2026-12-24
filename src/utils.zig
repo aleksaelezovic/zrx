@@ -68,7 +68,7 @@ pub fn assertReducer(comptime name: []const u8, A: type, T: type) void {
     if (A != T) @compileError(name ++ " expects a reducer that returns its state, a " ++ @typeName(A) ++ ", found one that returns " ++ @typeName(T));
 }
 
-pub fn element(In: type, _: type) type {
+pub fn element(In: type) type {
     switch (@typeInfo(In)) {
         .pointer => |p| if (p.size == .slice or (p.size == .one and @typeInfo(p.child) == .array)) return std.meta.Elem(In),
         .array => return std.meta.Elem(In),

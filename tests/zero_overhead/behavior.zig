@@ -65,6 +65,11 @@ test "flattened" {
     for (rows) |row| try expectSame(cases.flattened, .{row});
 }
 
+test "a step emitting arrays by value" {
+    for (inputs) |items| try expectSame(cases.stepArrays, .{items});
+    try expectSame(cases.stepArrays, .{@as([]const u32, &.{ 0xffff_fffe, 0xffff_ffff })});
+}
+
 test "sumChecked" {
     for (inputs) |items| {
         var with: u64 = 99;
