@@ -144,8 +144,12 @@ pub fn SourceRun(Source: type) type {
                     return o.ended or o.canceled() or (parallel and o.down.demand.done.isSet());
                 }
                 pub inline fn push(o: *@This(), input: Step(Item)) void {
-                    if (o.ended or o.canceled()) return;
-                    if (parallel and input == .item and o.down.demand.done.isSet()) return;
+                    // Slice.run checks stopped immediately before every item.
+                    // User producers can push without polling, and .end is sent separately.
+                    if (!parallel or Source != sources.Slice(Item) or input == .end) {
+                        if (o.ended or o.canceled()) return;
+                        if (parallel and input == .item and o.down.demand.done.isSet()) return;
+                    }
                     o.down.push(input);
                     o.ended = input == .end or o.down.stopped();
                 }
