@@ -78,9 +78,13 @@ pub fn build(b: *std.Build) void {
         const compare = b.addRunArtifact(same_code);
         compare.setName("same code on " ++ triple);
         inline for (.{ true, false }) |with_zrx| {
+            // Strip debug metadata only for the IR comparison, keeping the
+            // behavioral fixture consistent with its importing test module.
+            const cases = casesModule(b, resolved, .ReleaseFast, with_zrx);
+            cases.strip = true;
             const object = b.addObject(.{
                 .name = "cases-" ++ triple ++ (if (with_zrx) "-zrx" else "-hand"),
-                .root_module = casesModule(b, resolved, .ReleaseFast, with_zrx),
+                .root_module = cases,
                 .use_llvm = true,
             });
             compare.addFileArg(object.getEmittedLlvmIr());
@@ -129,7 +133,6 @@ fn casesModule(
         .root_source_file = b.path("tests/zero_overhead/cases.zig"),
         .target = target,
         .optimize = optimize,
-        .strip = true,
         .imports = &.{
             .{ .name = "zrx", .module = b.createModule(.{
                 .root_source_file = b.path("src/ops.zig"),

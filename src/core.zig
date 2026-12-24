@@ -26,6 +26,10 @@ pub fn transform(H: type) Pipe {
     return .{ .transform = H };
 }
 
+pub fn flatten() Pipe {
+    return .flatten;
+}
+
 pub fn Emit(T: type) type {
     return union(enum) {
         skip,
@@ -50,123 +54,142 @@ fn Slice(T: type) type {
 
         pub fn run(self: @This(), out: anytype) void {
             for (self.items) |item| {
-                if (out.process(item) == .done) break;
+                if (out.push(item) == .done) break;
             }
         }
     };
 }
 
-pub fn run(source: anytype, comptime p: Pipe) void {
-    var r: Run(@TypeOf(source), p) = .init(source);
-    r.start();
-}
-
-fn Run(Source: type, comptime p: Pipe) type {
+pub fn run(input: anytype, comptime p: Pipe) void {
+    const Source = @TypeOf(input);
     if (!std.meta.hasFn(Source, "run") or !@hasDecl(Source, "Item"))
         @compileError("run expects a source first, such as fromSlice(items), found " ++ @typeName(Source));
-    const State = stateType(p, Source.Item);
 
+    var source = input;
+    var root: Sequence(Source.Item, p) = .init();
+    source.run(&root);
+    root.finish();
+}
+
+// Instantiate a single sequence for the whole path, including nested groups.
+fn Sequence(In: type, comptime p: Pipe) type {
+    const stages = stageTypes(In, p);
+    const Stages = @Tuple(stages);
     return struct {
         const Self = @This();
 
-        source: Source,
-        state: State,
-
+        children: Stages,
         // Number of leading stages that no longer need finish().
-        // Nested pipes group stages without taking a slot themselves.
         closed_stages: usize = 0,
 
-        fn init(source: Source) Self {
-            var self: Self = .{ .source = source, .state = undefined };
-            inline for (comptime std.meta.fieldTypes(State), 0..) |H, i| {
-                if (H != void) self.state[i] = .{};
-            }
+        fn init() Self {
+            var self: Self = .{ .children = undefined };
+            inline for (stages, 0..) |_, i| self.children[i] = .{};
             return self;
         }
 
-        fn start(self: *Self) void {
-            self.source.run(self);
-            self.finish(&.{p}, 0);
-            self.closed_stages = self.state.len;
-        }
-
-        pub fn process(self: *Self, item: Source.Item) Flow {
+        pub fn push(self: *Self, item: In) Flow {
             if (self.closed_stages != 0) return .done;
-            self.propagate(&.{p}, 0, item);
-            return if (self.closed_stages == 0) .more else .done;
+            return self.apply(0, item);
         }
 
-        fn propagate(self: *Self, comptime steps: []const Pipe, comptime i: usize, item: anytype) void {
-            const tail = steps[1..];
-            switch (steps[0]) {
-                .pipe => |children| self.propagate(children ++ tail, i, item),
-                .transform => self.emit(tail, i + 1, self.state[i].apply(item)),
-                .flatten => for (item) |x| {
-                    self.propagate(tail, i + 1, x);
-                    if (self.closed_stages > i + 1) break;
-                },
-            }
+        fn apply(self: *Self, comptime i: usize, item: anytype) Flow {
+            const flow = self.children[i].apply(item, Next(i + 1){ .path = self });
+            if (flow == .done) self.closed_stages = @max(self.closed_stages, i + 1);
+            return flow;
         }
 
-        // A final value can stop a later stage. Recheck the counter at each step.
-        fn finish(self: *Self, comptime steps: []const Pipe, comptime i: usize) void {
-            if (steps.len == 0) return;
-            const tail = steps[1..];
-            switch (steps[0]) {
-                .pipe => |children| return self.finish(children ++ tail, i),
-                .transform => |H| if (@hasDecl(H, "finish") and i >= self.closed_stages) {
-                    self.emit(tail, i + 1, self.state[i].finish());
-                },
-                .flatten => {},
+        fn finish(self: *Self) void {
+            inline for (stages, 0..) |S, i| {
+                if (@hasDecl(S, "finish") and i >= self.closed_stages) {
+                    self.children[i].finish(Next(i + 1){ .path = self });
+                }
             }
-            self.finish(tail, i + 1);
+            self.closed_stages = stages.len;
         }
 
-        fn emit(self: *Self, comptime tail: []const Pipe, comptime next: usize, result: anytype) void {
-            if (@TypeOf(result) == void) return;
-            switch (result) {
-                .skip => {},
-                .one => |x| self.propagate(tail, next, x),
-                .last => |x| {
-                    self.closed_stages = next;
-                    self.propagate(tail, next, x);
-                },
-                .end => self.closed_stages = next,
-            }
+        fn Next(comptime i: usize) type {
+            return struct {
+                path: *Self,
+
+                fn push(next: @This(), item: anytype) Flow {
+                    return next.path.apply(i, item);
+                }
+            };
         }
     };
 }
 
-// Check the chain in execution order and allocate one state slot per leaf.
-fn stateType(p: Pipe, Input: type) type {
-    var fields: []const type = &.{};
-    var item: ?type = Input;
+fn Transform(In: type, H: type) type {
+    const h: *H = undefined;
+    const Out = output(@TypeOf(h.apply(@as(In, undefined))));
+    if (@hasDecl(H, "finish")) {
+        const final = output(@TypeOf(h.finish()));
+        if (final != null and final != Out)
+            @compileError("finish must emit the same item type as apply");
+    }
+
+    return struct {
+        const Output = Out;
+        handler: H = .{},
+
+        fn apply(self: *@This(), item: In, down: anytype) Flow {
+            return emit(self.handler.apply(item), down);
+        }
+
+        pub fn finish(self: *@This(), down: anytype) void {
+            if (@hasDecl(H, "finish")) _ = emit(self.handler.finish(), down);
+        }
+    };
+}
+
+fn Flatten(In: type) type {
+    return struct {
+        const Output = check.element(In);
+
+        fn apply(_: *@This(), items: In, down: anytype) Flow {
+            for (items) |item| {
+                if (down.push(item) == .done) return .done;
+            }
+            return .more;
+        }
+    };
+}
+
+fn emit(result: anytype, down: anytype) Flow {
+    if (@TypeOf(result) == void) return .more;
+    return switch (result) {
+        .skip => .more,
+        .one => |x| down.push(x),
+        .last => |x| {
+            _ = down.push(x);
+            return .done;
+        },
+        .end => .done,
+    };
+}
+
+fn stageTypes(In: type, p: Pipe) []const type {
+    var types: []const type = &.{};
+    var item: ?type = In;
     var steps: []const Pipe = &.{p};
     while (steps.len != 0) {
         const stage = steps[0];
         steps = steps[1..];
-        switch (stage) {
-            .pipe => |children| steps = children ++ steps,
-            .flatten => {
-                const In = item orelse @compileError("nothing can follow a sink");
-                fields = fields ++ &[_]type{void};
-                item = check.element(In);
+        const Input = item orelse @compileError("nothing can follow a sink");
+        const S = switch (stage) {
+            .pipe => |children| {
+                steps = children ++ steps;
+                continue;
             },
-            .transform => |H| {
-                const In = item orelse @compileError("nothing can follow a sink");
-                fields = fields ++ &[_]type{H};
-                const h: *H = undefined;
-                item = output(@TypeOf(h.apply(@as(In, undefined))));
-                if (@hasDecl(H, "finish")) {
-                    const final = output(@TypeOf(h.finish()));
-                    if (final != null and final != item)
-                        @compileError("finish must emit the same item type as apply");
-                }
-            },
-        }
+            .transform => |H| Transform(Input, H),
+            .flatten => Flatten(Input),
+        };
+        types = types ++ &[_]type{S};
+        item = S.Output;
     }
     if (item != null) @compileError("end the pipe with forEach");
-    return @Tuple(fields);
+    return types;
 }
 
 fn output(Result: type) ?type {

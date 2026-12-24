@@ -144,9 +144,9 @@ test "a stopped source stays stopped and the fold flushes after the source retur
         pub fn run(_: @This(), out: anytype) void {
             while (sent < 5) {
                 sent += 1;
-                if (out.process(sent) == .done) break;
+                if (out.push(sent) == .done) break;
             }
-            after_stop = out.process(42);
+            after_stop = out.push(42);
             before_finish = total;
         }
 
@@ -379,4 +379,29 @@ test "a typed handler consumes error items before the fold" {
     const p = z.pipe(.{ z.map(H.parse), z.map(H.recover), z.fold(0, add), z.forEach(H.save) });
     z.run(z.fromSlice(&[_]u32{ 1, 0, 3 }), p);
     try std.testing.expectEqual(14, H.result);
+}
+
+test "each run gives a mutable source its own cursor" {
+    const Counter = struct {
+        pub const Item = u32;
+        cursor: u32 = 0,
+
+        pub fn run(self: *@This(), out: anytype) void {
+            while (self.cursor < 5) {
+                self.cursor += 1;
+                if (out.push(self.cursor) == .done) break;
+            }
+        }
+
+        var total: u64 = 0;
+        fn save(x: u64) void {
+            total = x;
+        }
+    };
+    const source = Counter{};
+    const p = z.pipe(.{ z.take(2), z.fold(0, add), z.forEach(Counter.save) });
+    for (0..2) |_| {
+        z.run(source, p);
+        try std.testing.expectEqual(3, Counter.total);
+    }
 }

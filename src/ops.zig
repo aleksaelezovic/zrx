@@ -8,6 +8,7 @@ pub const Emit = core.Emit;
 pub const run = core.run;
 pub const pipe = core.pipe;
 pub const transform = core.transform;
+pub const flatten = core.flatten;
 pub const fromSlice = core.fromSlice;
 
 pub fn map(comptime f: anytype) Pipe {
@@ -69,10 +70,6 @@ pub fn fold(comptime seed: anytype, comptime reducer: anytype) Pipe {
             return .{ .one = self.value };
         }
     });
-}
-
-pub fn flatten() Pipe {
-    return .flatten;
 }
 
 pub fn forEach(comptime f: anytype) Pipe {
