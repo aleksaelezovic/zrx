@@ -3,29 +3,81 @@ const std = @import("std");
 const fields = std.meta.fieldTypes;
 
 pub fn Env(Inputs: type) type {
+    const types = fields(Inputs);
+    var values: [types.len]type = undefined;
+    for (types, 0..) |Input, i| {
+        const T = Value(Input);
+        values[i] = T;
+        if (std.mem.indexOfScalar(type, values[0..i], T) != null)
+            @compileError("run expects one dependency of type " ++ @typeName(T) ++ ", found two");
+    }
+    const keys = values;
     return struct {
-        deps: Values(Inputs),
+        deps: @Tuple(&keys),
+
+        // Share the lookup for repeated handler and resource requirements.
+        fn Slot(T: type) type {
+            return struct {
+                const index = std.mem.indexOfScalar(type, &keys, T);
+            };
+        }
 
         pub fn has(T: type) bool {
-            return std.mem.indexOfScalar(type, fields(Values(Inputs)), T) != null;
+            return Slot(T).index != null;
         }
 
         pub fn get(self: *const @This(), T: type) T {
-            const index = comptime std.mem.indexOfScalar(type, fields(Values(Inputs)), T) orelse
-                @compileError("run was given no " ++ @typeName(T) ++ ", which the pipe or its source asks for: add one to its dependencies");
+            const index = comptime Slot(T).index orelse
+                @compileError("run was given no " ++ @typeName(T) ++
+                    ", which the pipe or its source asks for: add one to its dependencies");
             return self.deps[index];
         }
 
         pub fn call(self: *const @This(), comptime f: anytype, args: anytype) Output(f, fields(@TypeOf(args))) {
             return self.invoke(.auto, f, args);
         }
-        pub inline fn invoke(self: *const @This(), comptime mode: std.builtin.CallModifier, comptime f: anytype, args: anytype) Output(f, fields(@TypeOf(args))) {
-            const Deps = Dependencies(f, args.len);
-            var leading: Deps = undefined;
-            inline for (comptime fields(Deps), 0..) |T, i| leading[i] = self.get(T);
+
+        pub inline fn invoke(
+            self: *const @This(),
+            comptime mode: std.builtin.CallModifier,
+            comptime f: anytype,
+            args: anytype,
+        ) Output(f, fields(@TypeOf(args))) {
+            const Leading = Dependencies(f, args.len);
+            var leading: Leading = undefined;
+            inline for (comptime fields(Leading), 0..) |T, i| leading[i] = self.get(T);
             return @call(mode, f, leading ++ args);
         }
     };
+}
+
+// Pick the first ready binding at compile time. Each defer releases one
+// successful acquisition after its users, even if a later acquisition fails.
+pub inline fn bind(
+    env: anytype,
+    inputs: anytype,
+    comptime ready: [inputs.len]bool,
+    comptime body: anytype,
+    args: anytype,
+) !void {
+    if (comptime std.mem.allEqual(bool, &ready, true)) return @call(.auto, body, .{env} ++ args);
+
+    find: inline for (inputs, 0..) |input, i| {
+        if (ready[i]) continue;
+        const needs = if (comptime isResource(@TypeOf(input))) input.needs else &.{};
+        inline for (needs) |T| {
+            const j = comptime @TypeOf(env.*).Slot(T).index orelse
+                @compileError("missing dependency of type " ++ @typeName(T));
+            if (!ready[j]) continue :find;
+        }
+
+        try acquire(input, &env.deps[i], env);
+        defer release(input, &env.deps[i], env);
+        comptime var next = ready;
+        next[i] = true;
+        return bind(env, inputs, next, body, args);
+    }
+    @compileError("circular resource dependencies");
 }
 
 fn Dependencies(comptime f: anytype, comptime arity: usize) type {
@@ -33,7 +85,8 @@ fn Dependencies(comptime f: anytype, comptime arity: usize) type {
     const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
     if (params.len < arity) @compileError("the handler takes fewer parameters than the operator has data for it");
     var keys: [params.len - arity]type = undefined;
-    for (&keys, 0..) |*key, i| key.* = params[i] orelse @compileError("give each dependency of a handler a concrete type");
+    for (&keys, 0..) |*key, i| key.* = params[i] orelse
+        @compileError("give each dependency of a handler a concrete type");
     return @Tuple(&keys);
 }
 
@@ -103,73 +156,8 @@ pub fn release(input: anytype, out: *Value(@TypeOf(input)), ctx: anytype) void {
     if (comptime isResource(@TypeOf(input))) input.release(out, ctx);
 }
 
-pub fn Values(Inputs: type) type {
-    var values: [fields(Inputs).len]type = undefined;
-    for (fields(Inputs), 0..) |T, i| values[i] = Value(T);
-    return @Tuple(&values);
-}
-
-/// Acquire a tuple in order. On failure only the completed entries are released.
-pub fn acquireAll(inputs: anytype, out: anytype, ctx: anytype, comptime order: []const usize) !void {
-    var ready: usize = 0;
-    errdefer releaseFirst(inputs, out, ctx, order, ready);
-    inline for (order) |i| {
-        try acquire(inputs[i], &out[i], ctx);
-        ready += 1;
-    }
-}
-
-pub fn releaseAll(inputs: anytype, out: anytype, ctx: anytype, comptime order: []const usize) void {
-    releaseFirst(inputs, out, ctx, order, inputs.len);
-}
-
-fn releaseFirst(inputs: anytype, out: anytype, ctx: anytype, comptime order: []const usize, ready: usize) void {
-    inline for (0..inputs.len) |n| {
-        const j = inputs.len - 1 - n;
-        const i = order[j];
-        if (j < ready) release(inputs[i], &out[i], ctx);
-    }
-}
-
-// Only injected resources need dependency ordering. Both acquisition and
-// release can use earlier bindings. No graph is kept at runtime.
-pub inline fn orderOf(inputs: anytype) [inputs.len]usize {
-    comptime var needs: [inputs.len][]const type = @splat(&.{});
-    inline for (inputs, 0..) |input, i| {
-        if (comptime isResource(@TypeOf(input))) needs[i] = input.needs;
-    }
-    const keys = comptime fields(Values(@TypeOf(inputs)));
-    return comptime blk: {
-        var ready: [keys.len]bool = @splat(false);
-
-        var result: [needs.len]usize = undefined;
-        for (keys, 0..) |T, i| {
-            if (std.mem.indexOfScalar(type, keys[0..i], T) != null)
-                @compileError("run expects one dependency of type " ++ @typeName(T) ++ ", found two");
-        }
-        for (&result) |*next| {
-            find: for (needs, 0..) |deps, i| {
-                if (ready[i]) continue;
-                for (deps) |T| {
-                    const j = std.mem.indexOfScalar(type, keys, T) orelse @compileError("missing dependency of type " ++ @typeName(T));
-                    if (!ready[j]) continue :find;
-                }
-                ready[i] = true;
-                next.* = i;
-                break;
-            } else @compileError("circular resource dependencies");
-        }
-        break :blk result;
-    };
-}
-
 pub fn State(comptime seed: anytype) type {
     if (isResource(@TypeOf(seed)) or @typeInfo(@TypeOf(seed)) == .@"fn")
         @compileError("pass the resource to run and use its provided type as the initial state");
     return if (@TypeOf(seed) == type) seed else @TypeOf(seed);
-}
-
-/// A type asks for a binding. A value supplies its own initial state.
-pub fn initialValue(T: type, env: anytype, comptime seed: anytype) T {
-    return if (@TypeOf(seed) == type) env.get(seed) else seed;
 }

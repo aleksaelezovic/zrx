@@ -1,74 +1,59 @@
-//! A transform owns one handler per occurrence per run. The handler sees
-//! items. The connection delivers the result and handles normal completion.
+//! A transform gives each occurrence its own state on each run.
+//! The handler sees items. The connection forwards the result and ends the stream.
 const std = @import("std");
 const sources = @import("source.zig");
-const core = @import("../core.zig");
+const composition = @import("pipe.zig");
+const check = @import("check.zig");
 const di = @import("di.zig");
-const types = @import("check.zig");
-const Pipe = core.Pipe;
-const Step = core.Step;
+const Pipe = composition.Pipe;
+const Step = composition.Step;
 
 pub fn Emit(T: type) type {
-    return Emission(T, []const T);
+    return Many([]const T);
 }
 
-// A slice already borrows its elements. An array must travel by value until
-// the last push: a slice of the handler's local copy would dangle.
+// An array travels by value until the last push. A slice of the handler's
+// local copy would dangle.
 pub fn Many(Items: type) type {
-    return Emission(types.element(Items), Items);
-}
-
-fn Emission(T: type, Items: type) type {
     return union(enum) {
-        pub const Item = T;
+        pub const Item = check.element(Items);
         skip,
-        one: T,
+        one: Item,
         many: Items,
-        last: T,
-        stop,
     };
 }
 
-/// apply returns Emit(T) or void. init can read dependencies and finish
-/// can emit a final value. A handler that can stop early exposes stopped()
-/// from its own state so other stages need no extra flag.
+/// apply(state, env, item) returns Emit(T) or void. An initial type asks for
+/// a dependency. A handler can declare a closed state to end the stream early.
 pub fn transform(H: type) Pipe {
-    return .{ .implementation = Linear(H, .apply) };
+    return .{ .implementation = Stage(H, .apply) };
 }
 
-/// The public push contract can emit directly, including its own end.
-pub fn custom(Op: type) Pipe {
-    return .{ .implementation = Linear(Op, .push) };
-}
-
-fn Linear(H: type, comptime mode: enum { apply, push }) type {
-    const initial = if (mode == .push and @hasDecl(H, "initial")) H.initial else {};
-    const State = if (mode == .apply) H else di.State(initial);
+fn Stage(H: type, comptime protocol: enum { apply, push }) type {
+    const initial = if (@hasDecl(H, "initial")) H.initial else {};
+    const State = di.State(initial);
     return struct {
+        const Self = @This();
         pub const parallel = false;
 
         pub fn Output(In: type, Env: type) type {
-            if (mode == .push) return if (@hasDecl(H, "Output")) H.Output(In, Env) else In;
-            const R = di.Output(H.apply, &.{ *H, *const Env, In });
+            if (@hasDecl(H, "Output")) return H.Output(In, Env);
+            if (protocol == .push) return In;
+            const R = di.Output(H.apply, &.{ *State, *const Env, In });
             return if (R == void) void else R.Item;
         }
 
-        fn init(env: anytype) State {
-            if (mode == .apply) return if (@hasDecl(H, "init")) H.init(env) else .{};
-            return di.initialValue(State, env, initial);
-        }
-
-        pub fn run(env: anytype, up: anytype, out: anytype) !void {
+        pub inline fn run(env: anytype, up: anytype, out: anytype) !void {
             const Up = @TypeOf(up.*);
             // Only the original slice can be replaced by a view. Release
             // still sees the acquired source, and no earlier call is elided.
-            if (mode == .apply and @hasDecl(H, "slice") and Up == sources.SourceRun(sources.Slice(Up.Item))) {
+            const has_view = protocol == .apply and @hasDecl(H, "slice");
+            if (has_view and Up == sources.SourceRun(sources.Slice(Up.Item))) {
                 var view = sources.fromSlice(H.slice(up.src.items));
                 return (Up{ .src = &view }).run(env, out);
             }
-            const Input = Context(Up.Item, @TypeOf(env), @TypeOf(out), @TypeOf(out.demand));
-            var input = Input{
-                .state = init(env),
+            var input = Context(Up.Item, @TypeOf(env), @TypeOf(out), @TypeOf(out.demand)){
+                .state = if (@TypeOf(initial) == type) env.get(initial) else initial,
                 .env = env,
                 .down = out,
                 .demand = out.demand,
@@ -76,91 +61,129 @@ fn Linear(H: type, comptime mode: enum { apply, push }) type {
             return up.run(env, &input);
         }
 
-        // Direct Pipe.push calls use the public state type. The transform
-        // wraps a bare seed or counter in a handler only for the call.
-        const fields = if (mode == .apply) @typeInfo(H).@"struct".field_names else &.{};
-        const Raw = if (mode == .push) State else switch (fields.len) {
-            0 => void,
-            1 => @FieldType(H, fields[0]),
-            else => H,
-        };
-
-        fn wrap(value: Raw) State {
-            if (State == Raw) return value;
-            if (fields.len == 0) return .{};
-            var handler: H = undefined;
-            @field(handler, fields[0]) = value;
-            return handler;
+        pub fn stopped(state: *const State) bool {
+            if (protocol == .push) return @hasDecl(H, "stopped") and H.stopped(state);
+            return @hasDecl(H, "closed") and state.* == H.closed;
         }
 
-        pub fn stopped(state: *const Raw) bool {
-            if (!@hasDecl(H, "stopped")) return false;
-            return if (Raw == State) H.stopped(state) else H.stopped(&wrap(state.*));
-        }
-
-        pub fn push(state: *Raw, input: anytype, env: anytype, out: anytype) void {
-            if (mode == .push and @hasDecl(H, "callback")) return H.callback(state, input, env, out);
+        // A direct push borrows state from the caller and has no demand signal.
+        pub fn push(state: *State, input: anytype, env: anytype, out: anytype) void {
+            if (protocol == .push and @hasDecl(H, "callback")) return H.callback(state, input, env, out);
             const Input = Context(@TypeOf(input).Item, @TypeOf(env), @TypeOf(out), void);
-            var ctx = Input{ .state = wrap(state.*), .env = env, .down = out, .demand = {} };
-            if (mode == .push) H.push(&ctx, input) else ctx.push(input);
-            if (Raw == State) {
-                state.* = ctx.state;
-            } else if (fields.len == 1) {
-                state.* = @field(ctx.state, fields[0]);
-            }
+            var ctx = Input{ .state = state.*, .env = env, .down = out, .demand = {} };
+            if (protocol == .push) H.push(&ctx, input) else ctx.push(input);
+            state.* = ctx.state;
         }
 
-        fn Context(In: type, Env: type, Out: type, Demand: type) type {
-            const T = Output(In, @typeInfo(Env).pointer.child);
+        fn Context(In: type, EnvPtr: type, Out: type, Demand: type) type {
+            const T = Output(In, @typeInfo(EnvPtr).pointer.child);
             return struct {
                 state: State,
-                env: Env,
+                env: EnvPtr,
                 down: Out,
                 demand: Demand,
 
                 // A direct Pipe.push receiver may implement just push.
                 fn downStopped(ctx: *@This()) bool {
-                    if (comptime std.meta.hasMethod(Out, "stopped")) return ctx.down.stopped();
-                    return false;
+                    return (comptime std.meta.hasMethod(Out, "stopped")) and ctx.down.stopped();
                 }
 
                 pub fn stopped(ctx: *@This()) bool {
-                    return (@hasDecl(H, "stopped") and H.stopped(&ctx.state)) or ctx.downStopped();
+                    return Self.stopped(&ctx.state) or ctx.downStopped();
                 }
 
                 pub fn push(ctx: *@This(), step: Step(In)) void {
                     if (Demand != void and step == .end) ctx.demand.stop();
                     if (ctx.stopped()) return;
-                    if (mode == .push) return H.push(ctx, step);
-                    switch (step) {
-                        .item => |item| ctx.deliver(ctx.state.apply(ctx.env, item), false),
-                        .end => {
-                            if (@hasDecl(H, "finish")) {
-                                const final = ctx.state.finish();
-                                if (@TypeOf(final) != void) return ctx.deliver(final, true);
-                            }
-                            if (T != void and !ctx.downStopped()) ctx.emit(.end);
-                        },
+                    if (protocol == .push) return H.push(ctx, step);
+
+                    if (step == .item) {
+                        ctx.deliver(H.apply(&ctx.state, ctx.env, step.item));
+                        if (!Self.stopped(&ctx.state)) return;
+                    } else {
+                        if (@hasDecl(H, "closed")) ctx.state = H.closed;
+                        if (@hasDecl(H, "finish")) ctx.deliver(H.finish(&ctx.state));
                     }
+                    if (T != void and !ctx.downStopped()) ctx.emit(.end);
                 }
 
-                fn deliver(ctx: *@This(), result: anytype, comptime end: bool) void {
+                fn deliver(ctx: *@This(), result: anytype) void {
                     if (T == void) return;
                     switch (result) {
-                        .skip, .stop => {},
-                        .one, .last => |x| ctx.emit(.{ .item = x }),
+                        .skip => {},
+                        .one => |x| ctx.emit(.{ .item = x }),
                         .many => |xs| for (xs) |x| {
                             if (ctx.downStopped()) break;
                             ctx.emit(.{ .item = x });
                         },
                     }
-                    if ((end or result == .stop or result == .last) and !ctx.downStopped()) ctx.emit(.end);
                 }
 
                 pub fn emit(ctx: *@This(), step: Step(T)) void {
                     ctx.down.push(step);
                 }
             };
+        }
+    };
+}
+
+/// Declare push(ctx, step) and forward .end once. An optional initial
+/// value is local to a run. A type asks for its seed through DI.
+pub fn init(comptime config: anytype) Pipe {
+    const Op = if (@TypeOf(config) == type) config else Callback(config);
+    return .{ .implementation = if (@hasDecl(Op, "run")) Op else Stage(Op, .push) };
+}
+
+/// A step receives only items. Return ?T to emit or skip, or void for a sink.
+pub fn fromStep(comptime config: anytype) Pipe {
+    return transform(struct {
+        pub const initial = if (@hasField(@TypeOf(config), "state")) config.state else {};
+        const State = di.State(initial);
+
+        fn Result(In: type, Env: type) type {
+            check.assertHandled(In, check.parameter(config.step, 2));
+            const R = di.Output(config.step, &.{ *State, In, Env });
+            if (R == void) return void;
+            if (@typeInfo(R) != .optional) @compileError("step expects ?T or void");
+            const T = @typeInfo(R).optional.child;
+            if (T == void) @compileError("a step sink must return void");
+            return Emit(T);
+        }
+
+        pub fn apply(state: *State, env: anytype, item: anytype) Result(@TypeOf(item), @TypeOf(env)) {
+            const result = env.invoke(.always_inline, config.step, .{ state, item, env });
+            if (@TypeOf(result) == void) return;
+            return if (result) |v| .{ .one = v } else .skip;
+        }
+    });
+}
+
+// Direct pushes pass the caller's state pointer straight to the callback.
+fn Callback(comptime config: anytype) type {
+    const C = @TypeOf(config);
+    return struct {
+        pub const initial = if (@hasField(C, "state")) config.state else {};
+
+        pub fn Output(In: type, Env: type) type {
+            if (!@hasField(C, "output") or @TypeOf(config.output) == @TypeOf(null)) return In;
+            if (@TypeOf(config.output) != type) return config.output(In, Env);
+            if (config.output != In and check.fallible(In) and check.parameter(config.push, 3) != Step(In))
+                check.assertHandled(In, null);
+            return config.output;
+        }
+
+        pub fn push(ctx: anytype, step: anytype) void {
+            callback(&ctx.state, step, ctx.env, ctx.down);
+        }
+
+        pub fn callback(state: anytype, step: anytype, env: anytype, down: anytype) void {
+            const T = Output(@TypeOf(step).Item, @TypeOf(env.*));
+            const result = env.invoke(.always_inline, config.push, .{ state, step, env, if (T == void) {} else down });
+            if (@TypeOf(result) != void) @compileError("push must return void: emit a typed error item instead");
+        }
+
+        pub fn stopped(state: anytype) bool {
+            return @hasField(C, "stopped") and @TypeOf(config.stopped) != @TypeOf(null) and config.stopped(state);
         }
     };
 }

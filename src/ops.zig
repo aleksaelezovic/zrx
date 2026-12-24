@@ -8,22 +8,23 @@ const Emit = core.Emit;
 pub const Pipe = core.Pipe;
 pub const pipe = core.pipe;
 pub const Step = core.Step;
-pub const Cancellation = core.Cancellation;
-pub const Resource = core.Resource;
-pub const resource = core.resource;
-pub const fromSlice = core.fromSlice;
-pub const fromProducer = core.fromProducer;
+pub const Cancellation = core.source.Cancellation;
+pub const Resource = core.di.Resource;
+pub const resource = core.di.resource;
+pub const fromSlice = core.source.fromSlice;
+pub const fromProducer = core.source.fromProducer;
 
 pub fn map(comptime f: anytype) Pipe {
     return transform(struct {
         fn Result(In: type) type {
-            const T = core.HandlerOutput(f, &.{In});
+            const T = core.di.Output(f, &.{In});
             check.handlerInput(In, f);
-            if (T == void) @compileError("map expects a handler that returns a value: use tap or forEach for an effect");
+            if (T == void)
+                @compileError("map expects a handler that returns a value: use tap or forEach for an effect");
             return Emit(T);
         }
 
-        pub fn apply(_: *@This(), env: anytype, item: anytype) Result(@TypeOf(item)) {
+        pub fn apply(_: *void, env: anytype, item: anytype) Result(@TypeOf(item)) {
             return .{ .one = env.call(f, .{item}) };
         }
     }).withMetadata("name", "map");
@@ -31,28 +32,10 @@ pub fn map(comptime f: anytype) Pipe {
 
 pub fn filter(comptime predicate: anytype) Pipe {
     return transform(struct {
-        pub fn apply(_: *@This(), env: anytype, item: anytype) Emit(@TypeOf(item)) {
-            const keep = matches("filter", env, predicate, item);
-            return if (keep) .{ .one = item } else .skip;
+        pub fn apply(_: *void, env: anytype, item: anytype) Emit(@TypeOf(item)) {
+            return if (matches("filter", env, predicate, item)) .{ .one = item } else .skip;
         }
     }).withMetadata("name", "filter");
-}
-
-pub fn tap(comptime f: anytype) Pipe {
-    return transform(struct {
-        pub fn apply(_: *@This(), env: anytype, item: anytype) Emit(@TypeOf(item)) {
-            effect("tap", env, f, item);
-            return .{ .one = item };
-        }
-    }).withMetadata("name", "tap");
-}
-
-pub fn forEach(comptime f: anytype) Pipe {
-    return transform(struct {
-        pub fn apply(_: *@This(), env: anytype, item: anytype) void {
-            effect("forEach", env, f, item);
-        }
-    }).withMetadata("name", "forEach");
 }
 
 fn matches(comptime name: []const u8, env: anytype, comptime predicate: anytype, item: anytype) bool {
@@ -62,78 +45,79 @@ fn matches(comptime name: []const u8, env: anytype, comptime predicate: anytype,
     return result;
 }
 
-fn effect(comptime name: []const u8, env: anytype, comptime f: anytype, item: anytype) void {
-    comptime check.handlerInput(@TypeOf(item), f);
-    comptime check.assertEffect(name, core.HandlerOutput(f, &.{@TypeOf(item)}));
-    env.call(f, .{item});
+pub fn tap(comptime f: anytype) Pipe {
+    return effect(.tap, f);
+}
+
+pub fn forEach(comptime f: anytype) Pipe {
+    return effect(.forEach, f);
+}
+
+fn effect(comptime mode: enum { tap, forEach }, comptime f: anytype) Pipe {
+    const name = @tagName(mode);
+    return transform(struct {
+        pub fn apply(_: *void, env: anytype, item: anytype) if (mode == .tap) Emit(@TypeOf(item)) else void {
+            comptime check.handlerInput(@TypeOf(item), f);
+            const T = core.di.Output(f, &.{@TypeOf(item)});
+            if (T != void)
+                @compileError(name ++ " expects a handler that returns nothing, found one that returns " ++
+                    @typeName(T) ++ ": use map to emit it");
+            env.call(f, .{item});
+            if (mode == .tap) return .{ .one = item };
+        }
+    }).withMetadata("name", name);
 }
 
 pub fn drain() Pipe {
     return transform(struct {
-        pub fn apply(_: *@This(), _: anytype, item: anytype) void {
+        pub fn apply(_: *void, _: anytype, item: anytype) void {
             comptime check.assertHandled(@TypeOf(item), null);
         }
     }).withMetadata("name", "drain");
 }
 
+// A leading skip can bypass apply. Check the input when inferring the result.
+fn CheckedEmit(In: type) type {
+    check.assertHandled(In, null);
+    return Emit(In);
+}
+
 pub fn take(comptime n: usize) Pipe {
     return transform(struct {
         // A zero limit still receives one event to close its output.
-        left: usize = @max(n, 1),
+        pub const initial: usize = @max(n, 1);
+        pub const closed = 0;
 
-        pub fn stopped(self: *const @This()) bool {
-            return self.left == 0;
-        }
-
-        pub fn finish(self: *@This()) void {
-            self.left = 0;
-        }
-
-        pub fn apply(self: *@This(), _: anytype, item: anytype) Emit(@TypeOf(item)) {
-            comptime check.assertHandled(@TypeOf(item), null);
-            self.left -= 1;
-            if (n == 0) return .stop;
-            return if (self.left == 0) .{ .last = item } else .{ .one = item };
+        pub fn apply(left: *usize, _: anytype, item: anytype) CheckedEmit(@TypeOf(item)) {
+            left.* -= 1;
+            return if (n == 0) .skip else .{ .one = item };
         }
     }).withMetadata("name", "take");
 }
 
 pub fn takeWhile(comptime predicate: anytype) Pipe {
     return transform(struct {
-        done: bool = false,
+        pub const initial = false;
+        pub const closed = true;
 
-        pub fn stopped(self: *const @This()) bool {
-            return self.done;
-        }
-
-        pub fn finish(self: *@This()) void {
-            self.done = true;
-        }
-
-        pub fn apply(self: *@This(), env: anytype, item: anytype) Emit(@TypeOf(item)) {
-            const keep = matches("takeWhile", env, predicate, item);
-            self.done = !keep;
-            return if (keep) .{ .one = item } else .stop;
+        pub fn apply(done: *bool, env: anytype, item: anytype) Emit(@TypeOf(item)) {
+            done.* = !matches("takeWhile", env, predicate, item);
+            return if (done.*) .skip else .{ .one = item };
         }
     }).withMetadata("name", "takeWhile");
 }
 
 pub fn skip(comptime n: usize) Pipe {
     return transform(struct {
-        left: usize = n,
-
-        fn Result(In: type) type {
-            check.assertHandled(In, null);
-            return Emit(In);
-        }
+        pub const initial = n;
 
         pub fn slice(items: anytype) @TypeOf(items) {
             return items[@min(n, items.len)..];
         }
 
-        pub fn apply(self: *@This(), _: anytype, item: anytype) Result(@TypeOf(item)) {
-            if (self.left == 0) return .{ .one = item };
-            self.left -= 1;
+        pub fn apply(left: *usize, _: anytype, item: anytype) CheckedEmit(@TypeOf(item)) {
+            if (left.* == 0) return .{ .one = item };
+            left.* -= 1;
             return .skip;
         }
     }).withMetadata("name", "skip");
@@ -141,7 +125,7 @@ pub fn skip(comptime n: usize) Pipe {
 
 pub fn flatten() Pipe {
     return transform(struct {
-        pub fn apply(_: *@This(), _: anytype, items: anytype) core.Many(@TypeOf(items)) {
+        pub fn apply(_: *void, _: anytype, items: anytype) core.Many(@TypeOf(items)) {
             return .{ .many = items };
         }
     }).withMetadata("name", "flatten");
@@ -161,22 +145,20 @@ fn reduce(comptime mode: enum { scan, fold }, comptime seed: anytype, comptime f
     const name = @tagName(mode);
     const A = check.Accumulator(name, seed, f);
     return transform(struct {
-        acc: A,
+        pub const initial = if (@TypeOf(seed) == type) seed else @as(A, seed);
 
-        pub fn init(env: anytype) @This() {
-            return .{ .acc = core.initialValue(A, env, seed) };
-        }
-
-        pub fn apply(self: *@This(), env: anytype, item: anytype) Emit(A) {
+        pub fn apply(acc: *A, env: anytype, item: anytype) Emit(A) {
             comptime check.handlerInput(@TypeOf(item), f);
-            const next = env.call(f, .{ self.acc, item });
-            comptime check.assertReducer(name, A, @TypeOf(next));
-            self.acc = next;
+            const next = env.call(f, .{ acc.*, item });
+            if (@TypeOf(next) != A)
+                @compileError(name ++ " expects a reducer that returns its state, a " ++
+                    @typeName(A) ++ ", found one that returns " ++ @typeName(@TypeOf(next)));
+            acc.* = next;
             return if (mode == .scan) .{ .one = next } else .skip;
         }
 
-        pub fn finish(self: *@This()) Emit(A) {
-            return if (mode == .fold) .{ .one = self.acc } else .skip;
+        pub fn finish(acc: *A) Emit(A) {
+            return if (mode == .fold) .{ .one = acc.* } else .skip;
         }
     }).withMetadata("name", name);
 }

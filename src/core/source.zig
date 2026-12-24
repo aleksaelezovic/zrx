@@ -1,7 +1,7 @@
 //! A source declares Item and run(deps..., self, out). Return normally to end
 //! the stream or push .end explicitly. Stop when out.stopped() is true.
 const std = @import("std");
-const Step = @import("../core.zig").Step;
+const Step = @import("pipe.zig").Step;
 
 pub fn fromSlice(items: anytype) Slice(std.meta.Elem(@TypeOf(items))) {
     return .{ .items = items };

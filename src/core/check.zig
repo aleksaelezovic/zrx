@@ -19,20 +19,14 @@ pub fn assertHandled(In: type, declared: ?type) void {
 }
 
 pub fn assertPredicate(comptime name: []const u8, T: type) void {
-    if (T != bool) @compileError(name ++ " expects a predicate that returns bool, found one that returns " ++ @typeName(T));
-}
-
-pub fn assertEffect(comptime name: []const u8, T: type) void {
-    if (T != void) @compileError(name ++ " expects a handler that returns nothing, found one that returns " ++ @typeName(T) ++ ": use map to emit it");
-}
-
-pub fn assertReducer(comptime name: []const u8, A: type, T: type) void {
-    if (A != T) @compileError(name ++ " expects a reducer that returns its state, a " ++ @typeName(A) ++ ", found one that returns " ++ @typeName(T));
+    if (T != bool)
+        @compileError(name ++ " expects a predicate that returns bool, found one that returns " ++ @typeName(T));
 }
 
 pub fn element(In: type) type {
     switch (@typeInfo(In)) {
-        .pointer => |p| if (p.size == .slice or (p.size == .one and @typeInfo(p.child) == .array)) return std.meta.Elem(In),
+        .pointer => |p| if (p.size == .slice or (p.size == .one and @typeInfo(p.child) == .array))
+            return std.meta.Elem(In),
         .array => return std.meta.Elem(In),
         else => {},
     }
@@ -44,7 +38,8 @@ pub fn handlerInput(In: type, comptime f: anytype) void {
 }
 
 pub fn Accumulator(comptime name: []const u8, comptime seed: anytype, comptime f: anytype) type {
-    if (@typeInfo(@TypeOf(f)) != .@"fn") @compileError(name ++ " expects a reducer function, found " ++ @typeName(@TypeOf(f)));
+    if (@typeInfo(@TypeOf(f)) != .@"fn")
+        @compileError(name ++ " expects a reducer function, found " ++ @typeName(@TypeOf(f)));
     const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
     if (params.len < 2) @compileError(name ++ " expects a reducer that takes the state and an item");
     const Seed = di.State(seed);

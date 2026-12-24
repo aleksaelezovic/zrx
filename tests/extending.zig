@@ -554,3 +554,54 @@ test "direct pushes accept void state, a void destination and a receiver with ju
     try std.testing.expectEqual(6, receiver.value);
     try std.testing.expectEqual(1, receiver.ends);
 }
+
+test "a direct drain needs neither dependencies nor a receiver" {
+    const env = struct {}{};
+    var state: void = {};
+    z.drain().push(&state, z.Step(u32){ .item = 2 }, &env, {});
+    z.drain().push(&state, @as(z.Step(u32), .end), &env, {});
+}
+
+test "adjacent custom pipes can inline their run functions" {
+    const Pass = struct {
+        pub const parallel = false;
+
+        pub fn Output(In: type, _: type) type {
+            return In;
+        }
+
+        pub inline fn run(env: anytype, up: anytype, down: anytype) !void {
+            return up.run(env, down);
+        }
+    };
+    const pass = z.Pipe.init(Pass);
+    const pair = z.pipe(.{ pass, pass });
+    var log: Log = .{};
+    try z.pipe(.{ pair, pair, z.forEach(store) }).run(z.fromSlice(&[_]u32{3}), .{&log});
+    try log.expect(&.{3});
+}
+
+test "a dependency used only at release outlives the resource that needs it" {
+    const H = struct {
+        fn open() u32 {
+            return 7;
+        }
+
+        fn close(log: *Log, scale: Scale, value: *u32) void {
+            store(log, value.* * scale.by);
+        }
+
+        fn openScale() Scale {
+            return .{ .by = 3 };
+        }
+
+        fn closeScale(log: *Log, scale: *Scale) void {
+            store(log, scale.by);
+        }
+    };
+    const value = z.resource(u32, H.open, H.close);
+    const scale = z.resource(Scale, H.openScale, H.closeScale);
+    var log: Log = .{};
+    try z.drain().run(z.fromSlice(&[_]u32{}), .{ value, scale, &log });
+    try log.expect(&.{ 21, 3 });
+}

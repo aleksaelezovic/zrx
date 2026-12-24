@@ -2,16 +2,17 @@
 const std = @import("std");
 const Io = std.Io;
 const atomic = std.atomic.Value;
-const core = @import("../core.zig");
-const Pipe = core.Pipe;
+const composition = @import("pipe.zig");
+const Cancellation = @import("source.zig").Cancellation;
+const Pipe = composition.Pipe;
+const Step = composition.Step;
 
-const Step = core.Step;
-
-/// One bounded handoff. A queue drains directly into the continuation;
-/// a pool runs a fresh child pipe on each reader and joins its outputs.
+/// A queue drains directly into the continuation. A pool runs a fresh
+/// child pipe on each reader and joins its outputs.
 pub fn worker(comptime capacity: usize, comptime count: usize, comptime body: ?Pipe) Pipe {
     return .init(struct {
         pub const parallel = true;
+
         pub fn Output(In: type, Env: type) type {
             return if (body) |child| child.implementation.Output(In, Env) else In;
         }
@@ -21,8 +22,9 @@ pub fn worker(comptime capacity: usize, comptime count: usize, comptime body: ?P
             if (@sizeOf(In) == 0) @compileError("queue and concurrent need nonempty input items");
             var channel: Channel(In, @TypeOf(env.*), @TypeOf(out)) = undefined;
             defer out.demand.stop();
-            try channel.init(env, out);
+            // init fills every field needed by cancel before launching any worker.
             errdefer channel.cancel();
+            try channel.init(env, out);
             try up.run(env, &channel);
             try channel.wait();
             if (body != null and Output(In, @TypeOf(env.*)) != void and !out.stopped()) out.push(.end);
@@ -42,8 +44,8 @@ pub fn worker(comptime capacity: usize, comptime count: usize, comptime body: ?P
                 finished: Io.Semaphore = .{},
                 join: if (body != null) Join(count) else void = undefined,
 
-                // Initialize in place: both the queue and the workers borrow
-                // fields of this channel until the group has been joined.
+                // Both the queue and the workers borrow fields of this
+                // channel until the group has been joined.
                 fn init(c: *@This(), env: *const Env, down: Out) !void {
                     const io = env.get(Io);
                     c.* = .{
@@ -55,10 +57,9 @@ pub fn worker(comptime capacity: usize, comptime count: usize, comptime body: ?P
                     down.demand.upstream = &c.input;
                     if (body != null) {
                         c.join = .init(down.demand);
-                        for (&c.join.paths) |*path| path.last = &c.join.last;
+                        for (&c.join.paths) |*lane| lane.last = &c.join.last;
                     }
 
-                    errdefer c.cancel();
                     for (0..count) |i| try c.group.concurrent(io, drain, .{ c, env, down, i });
                 }
 
@@ -82,6 +83,7 @@ pub fn worker(comptime capacity: usize, comptime count: usize, comptime body: ?P
                 pub fn stopped(c: *@This()) bool {
                     return c.closed.load(.acquire);
                 }
+
                 pub fn push(c: *@This(), step: Step(In)) void {
                     const io = c.demand.io;
                     switch (step) {
@@ -96,11 +98,11 @@ pub fn worker(comptime capacity: usize, comptime count: usize, comptime body: ?P
 
                 fn drain(c: *@This(), e: *const Env, down: Out, i: usize) Io.Cancelable!void {
                     defer c.finished.post(c.demand.io);
-                    const dest = if (body != null) c.join.path(T, i, down) else down;
+                    const dest = if (body != null) path(T, &c.join, i, down) else down;
                     defer dest.demand.stop();
-                    if (body) |child| return child.implementation.run(e, c, dest);
-                    return c.run(e, dest);
+                    return if (body) |child| child.implementation.run(e, c, dest) else c.run(e, dest);
                 }
+
                 pub fn run(c: *@This(), _: anytype, receiver: anytype) Io.Cancelable!void {
                     while (!c.stopped()) {
                         const v = c.queue.getOne(c.demand.io) catch |err| switch (err) {
@@ -143,32 +145,46 @@ pub fn Join(comptime n: usize) type {
             inline for (inputs) |input| input.demand.last = &s.last;
             return s.last.input;
         }
+    };
+}
 
-        pub fn path(s: *Self, T: type, i: usize, out: anytype) Path(T, @TypeOf(out)) {
-            return .{ .shared = s, .demand = &s.paths[i], .out = out };
+// Each child forwards values and consumes its own end. Synchronous paths
+// share the destination directly. Parallel paths share a lock as well.
+pub fn path(T: type, join: anytype, i: usize, out: anytype) Path(T, @TypeOf(join), @TypeOf(out)) {
+    return .{
+        .shared = join,
+        .demand = if (@TypeOf(join) == void) {} else &join.paths[i],
+        .out = out,
+    };
+}
+
+fn Path(T: type, Shared: type, Down: type) type {
+    const parallel = Shared != void;
+    return struct {
+        shared: Shared,
+        demand: if (parallel) *Demand else void,
+        out: Down,
+
+        pub fn stopped(p: @This()) bool {
+            if (parallel) return p.shared.stopped.load(.acquire);
+            return T != void and p.out.stopped();
         }
-        fn Path(T: type, Down: type) type {
-            return struct {
-                shared: *Self,
-                demand: *Demand,
-                out: Down,
 
-                pub fn stopped(l: @This()) bool {
-                    return l.shared.stopped.load(.acquire);
-                }
-                pub fn push(l: @This(), step: Step(T)) void {
-                    if (step == .end) return l.demand.stop();
-                    const io = l.demand.io;
-                    l.shared.lock.lock(io) catch return io.recancel();
-                    defer l.shared.lock.unlock(io);
-                    if (l.stopped()) return;
-                    l.out.push(step);
-                    if (l.out.stopped()) {
-                        l.shared.stopped.store(true, .release);
-                        l.out.demand.stop();
-                    }
-                }
-            };
+        pub fn push(p: @This(), step: Step(T)) void {
+            if (step == .end) {
+                if (parallel) p.demand.stop();
+                return;
+            }
+            if (!parallel) return p.out.push(step);
+            const io = p.demand.io;
+            p.shared.lock.lock(io) catch return io.recancel();
+            defer p.shared.lock.unlock(io);
+            if (p.stopped()) return;
+            p.out.push(step);
+            if (p.out.stopped()) {
+                p.shared.stopped.store(true, .release);
+                p.out.demand.stop();
+            }
         }
     };
 }
@@ -202,8 +218,13 @@ pub const Demand = struct {
 pub fn run(Program: type, env: anytype, up: anytype) !void {
     const Root = struct {
         demand: if (Program.parallel) *Demand else void,
+
         pub fn stopped(_: @This()) bool {
             return false;
+        }
+
+        fn start(e: @TypeOf(env), source: @TypeOf(up), out: @This()) @TypeOf(Program.run(e, source, out)) {
+            return Program.run(e, source, out);
         }
     };
     if (!Program.parallel) return Program.run(env, up, Root{ .demand = {} });
@@ -213,23 +234,18 @@ pub fn run(Program: type, env: anytype, up: anytype) !void {
     const io = env.get(Io);
     var demand = Demand{ .io = io };
     const root = Root{ .demand = &demand };
-    if (comptime !Env.has(*core.Cancellation)) {
+    if (comptime !Env.has(*Cancellation)) {
         try Program.run(env, up, root);
         return io.checkCancel();
     }
 
     const Result = @TypeOf(Program.run(env, up, root));
-    const Task = struct {
-        fn start(e: *const Env, source: @TypeOf(up), out: Root) Result {
-            return Program.run(e, source, out);
-        }
-    };
     const Outcome = union(enum) { ran: Result, canceled: Io.Cancelable!void };
     var results: [2]Outcome = undefined;
     var select = Io.Select(Outcome).init(io, &results);
     defer select.cancelDiscard();
-    try select.concurrent(.canceled, core.Cancellation.wait, .{ env.get(*core.Cancellation), io });
-    try select.concurrent(.ran, Task.start, .{ env, up, root });
+    try select.concurrent(.canceled, Cancellation.wait, .{ env.get(*Cancellation), io });
+    try select.concurrent(.ran, Root.start, .{ env, up, root });
     switch (try select.await()) {
         .ran => |result| try result,
         .canceled => {
