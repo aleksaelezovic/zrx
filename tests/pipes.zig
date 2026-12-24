@@ -405,3 +405,55 @@ test "each run gives a mutable source its own cursor" {
         try std.testing.expectEqual(3, Counter.total);
     }
 }
+
+test "each pipe variant can run as an open stage" {
+    const Out = struct {
+        sum: u64 = 0,
+
+        pub fn push(self: *@This(), item: u64) z.Flow {
+            self.sum += item;
+            return .more;
+        }
+    };
+    const group = z.pipe(.{ z.map(square), z.take(2), z.fold(0, add) });
+    const Group = group.Stage(u32);
+    try std.testing.expect(Group.Output == u64);
+
+    var out: Out = .{};
+    var stage: Group = .{};
+    try std.testing.expectEqual(.more, stage.apply(2, &out));
+    try std.testing.expectEqual(.done, stage.apply(3, &out));
+    try std.testing.expectEqual(0, out.sum);
+    stage.finish(&out);
+    try std.testing.expectEqual(13, out.sum);
+
+    var map: z.map(square).Stage(u32) = .{};
+    try std.testing.expectEqual(0, @sizeOf(@TypeOf(map)));
+    try std.testing.expectEqual(.more, map.apply(4, &out));
+    map.finish(&out);
+    try std.testing.expectEqual(29, out.sum);
+
+    var flatten: z.flatten().Stage([2]u32) = .{};
+    try std.testing.expectEqual(0, @sizeOf(@TypeOf(flatten)));
+    try std.testing.expectEqual(.more, flatten.apply(.{ 1, 2 }, &out));
+    flatten.finish(&out);
+    try std.testing.expectEqual(32, out.sum);
+}
+
+test "an open pipe respects a downstream stop during apply" {
+    const Out = struct {
+        received: u32 = 0,
+
+        pub fn push(self: *@This(), item: u32) z.Flow {
+            self.received += item;
+            return .done;
+        }
+    };
+    const group = z.pipe(.{ z.flatten(), z.map(square) });
+    var stage: group.Stage([2]u32) = .{};
+    var out: Out = .{};
+    try std.testing.expectEqual(.done, stage.apply(.{ 2, 3 }, &out));
+    try std.testing.expectEqual(.done, stage.apply(.{ 4, 5 }, &out));
+    stage.finish(&out);
+    try std.testing.expectEqual(4, out.received);
+}

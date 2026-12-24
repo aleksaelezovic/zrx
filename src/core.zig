@@ -1,19 +1,24 @@
 //! A pipe describes a program at comptime. Each run owns its mutable state.
 const std = @import("std");
-const check = @import("core/check.zig");
+const assert = @import("core/assert.zig");
 
 pub const Pipe = union(enum) {
     transform: type,
     flatten,
     pipe: []const Pipe,
+
+    pub fn Stage(comptime self: Pipe, In: type) type {
+        return switch (self) {
+            .transform => |H| Transform(In, H),
+            .flatten => Flatten(In),
+            .pipe => |children| Sequence(In, children),
+        };
+    }
 };
 
 pub fn pipe(comptime ops: anytype) Pipe {
-    const info = @typeInfo(@TypeOf(ops));
-    if (info != .@"struct" or !info.@"struct".is_tuple)
-        @compileError("expected a pipe or a tuple of pipes, found " ++ @typeName(@TypeOf(ops)));
-    if (ops.len == 0)
-        @compileError("pipe expects a tuple of at least one pipe, found " ++ @typeName(@TypeOf(ops)));
+    comptime assert.pipe(@TypeOf(ops));
+
     var children: [ops.len]Pipe = undefined;
     inline for (ops, 0..) |op, i| children[i] = if (@TypeOf(op) == Pipe) op else pipe(op);
     const result = children;
@@ -21,8 +26,8 @@ pub fn pipe(comptime ops: anytype) Pipe {
 }
 
 pub fn transform(H: type) Pipe {
-    if (@typeInfo(H) != .@"struct" or !@hasDecl(H, "apply"))
-        @compileError("transform requires a struct with an apply method");
+    comptime assert.transform(H);
+
     return .{ .transform = H };
 }
 
@@ -62,78 +67,107 @@ fn Slice(T: type) type {
 
 pub fn run(input: anytype, comptime p: Pipe) void {
     const Source = @TypeOf(input);
-    if (!std.meta.hasFn(Source, "run") or !@hasDecl(Source, "Item"))
-        @compileError("run expects a source first, such as fromSlice(items), found " ++ @typeName(Source));
+    comptime assert.source(Source);
+
+    const Root = p.Stage(Source.Item);
+    comptime assert.terminated(Root.Output);
 
     var source = input;
-    var root: Sequence(Source.Item, p) = .init();
-    source.run(&root);
-    root.finish();
+    var out = struct {
+        root: Root = .{},
+
+        pub fn push(self: *@This(), item: Source.Item) Flow {
+            return self.root.apply(item, {});
+        }
+    }{};
+    source.run(&out);
+    out.root.finish({});
 }
 
-// Instantiate a single sequence for the whole path, including nested groups.
-fn Sequence(In: type, comptime p: Pipe) type {
-    const stages = stageTypes(In, p);
+fn Sequence(In: type, comptime children: []const Pipe) type {
+    const stages = stageTypes(In, children);
     const Stages = @Tuple(stages);
+
     return struct {
         const Self = @This();
+        pub const Output = stages[stages.len - 1].Output;
 
-        children: Stages,
+        children: Stages = initial,
         // Number of leading stages that no longer need finish().
         closed_stages: usize = 0,
 
-        fn init() Self {
-            var self: Self = .{ .children = undefined };
-            inline for (stages, 0..) |_, i| self.children[i] = .{};
-            return self;
-        }
+        const initial = blk: {
+            var values: Stages = undefined;
+            for (stages, 0..) |_, i| values[i] = .{};
+            break :blk values;
+        };
 
-        pub fn push(self: *Self, item: In) Flow {
+        pub fn apply(self: *Self, item: In, down: anytype) Flow {
             if (self.closed_stages != 0) return .done;
-            return self.apply(0, item);
+            return self.at(0, down).push(item);
         }
 
-        fn apply(self: *Self, comptime i: usize, item: anytype) Flow {
-            const flow = self.children[i].apply(item, Next(i + 1){ .path = self });
-            if (flow == .done) self.closed_stages = @max(self.closed_stages, i + 1);
-            return flow;
-        }
-
-        fn finish(self: *Self) void {
-            inline for (stages, 0..) |S, i| {
-                if (@hasDecl(S, "finish") and i >= self.closed_stages) {
-                    self.children[i].finish(Next(i + 1){ .path = self });
-                }
+        pub fn finish(self: *Self, down: anytype) void {
+            inline for (stages, 0..) |_, i| {
+                if (i >= self.closed_stages)
+                    self.children[i].finish(self.at(i + 1, down));
             }
             self.closed_stages = stages.len;
         }
 
-        fn Next(comptime i: usize) type {
+        fn at(self: *Self, comptime i: usize, down: anytype) Next(i, @TypeOf(down)) {
+            return .{ .path = self, .down = down };
+        }
+
+        fn Next(comptime i: usize, Down: type) type {
             return struct {
                 path: *Self,
+                down: Down,
 
-                fn push(next: @This(), item: anytype) Flow {
-                    return next.path.apply(i, item);
+                pub fn push(next: @This(), item: anytype) Flow {
+                    if (i == stages.len) return next.down.push(item);
+
+                    const path = next.path;
+                    const flow = path.children[i].apply(item, path.at(i + 1, next.down));
+                    if (flow == .done) path.closed_stages = @max(path.closed_stages, i + 1);
+                    return flow;
                 }
             };
         }
     };
 }
 
+// Adjacent sequences share a single stop position, even across nested groups.
+fn stageTypes(In: type, children: []const Pipe) []const type {
+    var types: []const type = &.{};
+    var item: ?type = In;
+    var steps = children;
+    while (steps.len != 0) {
+        const child = steps[0];
+        steps = steps[1..];
+        if (child == .pipe) {
+            steps = child.pipe ++ steps;
+            continue;
+        }
+
+        const S = child.Stage(assert.input(item));
+        types = types ++ &[_]type{S};
+        item = S.Output;
+    }
+    return types;
+}
+
 fn Transform(In: type, H: type) type {
     const h: *H = undefined;
-    const Out = output(@TypeOf(h.apply(@as(In, undefined))));
-    if (@hasDecl(H, "finish")) {
-        const final = output(@TypeOf(h.finish()));
-        if (final != null and final != Out)
-            @compileError("finish must emit the same item type as apply");
-    }
+    const Apply = @TypeOf(h.apply(@as(In, undefined)));
+    const Finish = if (@hasDecl(H, "finish")) @TypeOf(h.finish()) else void;
+    const Out = assert.output(Apply, Finish);
 
     return struct {
-        const Output = Out;
+        pub const Output = Out;
         handler: H = .{},
 
-        fn apply(self: *@This(), item: In, down: anytype) Flow {
+        pub fn apply(self: *@This(), item: In, down: anytype) Flow {
             return emit(self.handler.apply(item), down);
         }
 
@@ -145,14 +179,16 @@ fn Transform(In: type, H: type) type {
 
 fn Flatten(In: type) type {
     return struct {
-        const Output = check.element(In);
+        pub const Output = assert.element(In);
 
-        fn apply(_: *@This(), items: In, down: anytype) Flow {
+        pub fn apply(_: *@This(), items: In, down: anytype) Flow {
             for (items) |item| {
                 if (down.push(item) == .done) return .done;
             }
             return .more;
         }
+
+        pub fn finish(_: *@This(), _: anytype) void {}
     };
 }
 
@@ -167,34 +203,4 @@ fn emit(result: anytype, down: anytype) Flow {
         },
         .end => .done,
     };
-}
-
-fn stageTypes(In: type, p: Pipe) []const type {
-    var types: []const type = &.{};
-    var item: ?type = In;
-    var steps: []const Pipe = &.{p};
-    while (steps.len != 0) {
-        const stage = steps[0];
-        steps = steps[1..];
-        const Input = item orelse @compileError("nothing can follow a sink");
-        const S = switch (stage) {
-            .pipe => |children| {
-                steps = children ++ steps;
-                continue;
-            },
-            .transform => |H| Transform(Input, H),
-            .flatten => Flatten(Input),
-        };
-        types = types ++ &[_]type{S};
-        item = S.Output;
-    }
-    if (item != null) @compileError("end the pipe with forEach");
-    return types;
-}
-
-fn output(Result: type) ?type {
-    if (Result == void) return null;
-    if (@typeInfo(Result) != .@"union" or !@hasDecl(Result, "Item") or Result != Emit(Result.Item))
-        @compileError("a transform must return Emit(T) or void");
-    return Result.Item;
 }
