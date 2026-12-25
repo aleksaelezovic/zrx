@@ -2,14 +2,20 @@
 const std = @import("std");
 const Emit = @import("pipe.zig").Emit;
 
-pub fn paths(comptime kind: anytype, Ops: type) void {
+pub fn pipe(Ops: type) void {
     const info = @typeInfo(Ops);
-    if (kind == .branch and info != .@"struct")
-        @compileError("branch expects a tuple or named paths, found " ++ @typeName(Ops));
-    if (info != .@"struct" or (kind == .pipe and !info.@"struct".is_tuple))
+    if (info != .@"struct" or !info.@"struct".is_tuple)
         @compileError("expected a pipe or a tuple of pipes, found " ++ @typeName(Ops));
     if (info.@"struct".field_types.len == 0)
-        @compileError(@tagName(kind) ++ " expects a tuple of at least one pipe, found " ++ @typeName(Ops));
+        @compileError("pipe expects a tuple of at least one pipe, found " ++ @typeName(Ops));
+}
+
+pub fn branch(Paths: type) void {
+    const info = @typeInfo(Paths);
+    if (info != .@"struct")
+        @compileError("branch expects a tuple or named paths, found " ++ @typeName(Paths));
+    if (info.@"struct".field_types.len == 0)
+        @compileError("branch expects a tuple of at least one pipe, found " ++ @typeName(Paths));
 }
 
 pub fn transform(H: type) void {

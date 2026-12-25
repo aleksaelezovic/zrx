@@ -10,9 +10,12 @@ pub const Emit = transforms.Emit;
 
 pub const Flow = enum { more, done };
 
+/// No downstream receiver. A sink still finishes its own work.
+pub const End = struct {};
+
 pub const Paths = struct {
     items: []const Pipe,
-    names: ?[]const [:0]const u8,
+    names: ?[]const [:0]const u8 = null,
 };
 
 pub const Pipe = union(enum) {
@@ -54,9 +57,6 @@ fn Root(In: type, comptime p: Pipe) type {
     assert.terminated(Instance.Output);
 
     return struct {
-        // A terminated pipe has no downstream receiver.
-        const End = struct {};
-
         instance: Instance = .{},
 
         pub fn push(self: *@This(), item: In) Flow {
@@ -80,39 +80,37 @@ pub fn flatten() Pipe {
 }
 
 pub fn pipe(comptime ops: anytype) Pipe {
-    return .{ .pipe = normalize(.pipe, ops).items };
+    comptime assert.pipe(@TypeOf(ops));
+
+    return .{ .pipe = normalize(ops) };
 }
 
 /// Visit open paths in order. In a tuple, sinks consume their own items and
 /// the other paths emit one common type. A tuple of only sinks is terminal.
 /// Named paths must all emit and produce a tagged union keyed by field name.
 pub fn branch(comptime paths: anytype) Pipe {
-    return .{ .branch = normalize(.branch, paths) };
+    comptime assert.branch(@TypeOf(paths));
+
+    if (@typeInfo(@TypeOf(paths)).@"struct".is_tuple)
+        return .{ .branch = .{ .items = normalize(paths) } };
+    return .{ .branch = normalizeNamed(paths) };
 }
 
-fn normalize(comptime kind: enum { pipe, branch }, comptime ops: anytype) Paths {
-    comptime assert.paths(kind, @TypeOf(ops));
-
-    const fields = @typeInfo(@TypeOf(ops)).@"struct";
-    var children: [fields.field_names.len]Pipe = undefined;
-    inline for (fields.field_names, 0..) |name, i| {
-        const op = @field(ops, name);
-        children[i] = if (@TypeOf(op) == Pipe) op else pipe(op);
-    }
+fn normalize(comptime ops: anytype) []const Pipe {
+    var children: [ops.len]Pipe = undefined;
+    inline for (ops, 0..) |op, i| children[i] = asPipe(op);
     const result = children;
-    return .{ .items = &result, .names = if (fields.is_tuple) null else fields.field_names };
+    return &result;
 }
 
-pub fn finishOnStop(Child: type) bool {
-    return Child.Output == null or @hasDecl(Child, "finishSinks");
+fn normalizeNamed(comptime paths: anytype) Paths {
+    const names = @typeInfo(@TypeOf(paths)).@"struct".field_names;
+    var children: [names.len]Pipe = undefined;
+    inline for (names, 0..) |name, i| children[i] = asPipe(@field(paths, name));
+    const result = children;
+    return .{ .items = &result, .names = names };
 }
 
-// Once the shared output closes, only independent sinks can still consume.
-pub fn finishSinks(child: anytype) void {
-    const Child = @TypeOf(child.*);
-    if (Child.Output == null) {
-        child.finish(.{});
-    } else if (@hasDecl(Child, "finishSinks")) {
-        child.finishSinks();
-    }
+fn asPipe(comptime op: anytype) Pipe {
+    return if (@TypeOf(op) == Pipe) op else pipe(op);
 }

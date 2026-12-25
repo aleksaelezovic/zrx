@@ -427,6 +427,8 @@ test "each pipe variant can run as an open pipe instance" {
     instance.finish(&out);
     try std.testing.expectEqual(13, out.sum);
 
+    try std.testing.expectEqual(@sizeOf(u64), @sizeOf(z.fold(0, add).Instance(u32)));
+
     var map: z.map(square).Instance(u32) = .{};
     try std.testing.expectEqual(0, @sizeOf(@TypeOf(map)));
     try std.testing.expectEqual(.more, map.push(4, &out));
@@ -800,4 +802,50 @@ test "an early fold rejoins at finish even while another path keeps emitting" {
     p.run(z.fromSlice(&[_]u32{ 1, 2, 3 }));
     try std.testing.expectEqual(4, H.n);
     try std.testing.expectEqualSlices(u32, &.{ 1, 4, 9, 3 }, &H.log);
+}
+
+test "an emitter that returned last or end has no pending finish" {
+    const H = struct {
+        var total: u32 = 0;
+
+        pub fn apply(_: *@This(), x: u32) z.Emit(u32) {
+            return if (x == 0) .end else .{ .last = x };
+        }
+        pub fn finish(_: *@This()) z.Emit(u32) {
+            @panic("stopped emitter was finished");
+        }
+        fn save(x: u32) void {
+            total += x;
+        }
+    };
+    const single = z.transform(H);
+    const fork = z.branch(.{ single, z.map(square) });
+    z.pipe(.{ single, z.forEach(H.save) }).run(z.fromSlice(&[_]u32{ 2, 3 }));
+    z.pipe(.{ fork, z.forEach(H.save) }).run(z.fromSlice(&[_]u32{ 0, 3 }));
+    try std.testing.expectEqual(11, H.total);
+}
+
+test "a stop during finish preserves a nested sink and suppresses its emitting sibling" {
+    const H = struct {
+        var shared: u64 = 0;
+        var local: u64 = 0;
+
+        fn saveShared(x: u64) void {
+            shared += x;
+        }
+        fn saveLocal(x: u64) void {
+            local += x;
+        }
+        fn fail(_: u64) u64 {
+            @panic("closed path emitted");
+        }
+    };
+    const inner = z.branch(.{
+        .{ z.fold(10, add), z.forEach(H.saveLocal) },
+        .{ z.fold(100, add), z.map(H.fail) },
+    });
+    const outer = z.branch(.{ z.fold(0, add), inner });
+    z.pipe(.{ outer, z.take(1), z.forEach(H.saveShared) }).run(z.fromSlice(&[_]u32{ 2, 3 }));
+    try std.testing.expectEqual(5, H.shared);
+    try std.testing.expectEqual(15, H.local);
 }

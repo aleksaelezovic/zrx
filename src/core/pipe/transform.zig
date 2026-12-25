@@ -1,5 +1,6 @@
 const assert = @import("../assert.zig");
-const Flow = @import("../pipe.zig").Flow;
+const pipes = @import("../pipe.zig");
+const Flow = pipes.Flow;
 
 pub fn Transform(In: type, H: type) type {
     const h: *H = undefined;
@@ -9,6 +10,8 @@ pub fn Transform(In: type, H: type) type {
 
     return struct {
         pub const Output = Out;
+        pub const has_children = false;
+
         handler: H = .{},
 
         pub fn push(self: *@This(), item: In, down: anytype) Flow {
@@ -16,7 +19,9 @@ pub fn Transform(In: type, H: type) type {
         }
 
         pub fn finish(self: *@This(), down: anytype) void {
-            if (@hasDecl(H, "finish")) _ = emit(self.handler.finish(), down);
+            if (!@hasDecl(H, "finish")) return;
+            if (Out != null and @TypeOf(down) == pipes.End) return;
+            _ = emit(self.handler.finish(), down);
         }
     };
 }
