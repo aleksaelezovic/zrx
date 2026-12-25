@@ -234,6 +234,44 @@ export fn same_route(ptr: [*]const u32, len: usize) u64 {
     return routed(with_zrx, ptr[0..len]);
 }
 
+fn divisibleByThree(x: u32) bool {
+    return x % 3 == 0;
+}
+
+fn square(x: u32) u32 {
+    return x *% x;
+}
+
+pub fn threeWay(comptime library: bool, items: []const u32, by: u32) u64 {
+    const Factor = struct {
+        by: u32,
+
+        fn multiply(self: @This(), x: u32) u32 {
+            return x *% self.by;
+        }
+    };
+    const factor = Factor{ .by = by };
+    if (library) {
+        const r = z.route(.{
+            z.when(even, z.map(Factor.multiply)),
+            z.when(divisibleByThree, z.map(square)),
+            z.otherwise(z.map(increment)),
+        });
+        z.pipe(.{ r, total }).run(z.fromSlice(items), .{factor}) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 0;
+    for (items) |x| {
+        const y = if (even(x)) factor.multiply(x) else if (divisibleByThree(x)) square(x) else increment(x);
+        sum +%= y;
+    }
+    return sum;
+}
+
+export fn same_three_way(ptr: [*]const u32, len: usize, by: u32) u64 {
+    return threeWay(with_zrx, ptr[0..len], by);
+}
+
 pub fn routedFolds(comptime library: bool, items: []const u32) u64 {
     if (library) {
         const r = z.route(.{ z.when(even, z.fold(7, add)), z.otherwise(z.fold(11, add)) });
@@ -256,4 +294,95 @@ pub const di = @import("di.zig");
 
 comptime {
     _ = di;
+}
+
+const Checksum = struct {
+    value: u64 = 0,
+
+    pub fn push(self: *@This(), x: u32) z.Flow {
+        self.value ^= x;
+        return .more;
+    }
+};
+
+pub fn receiver(comptime library: bool, items: []const u32) u64 {
+    if (!library) {
+        var hash: u64 = 0;
+        for (items) |x| {
+            const n = triple(x);
+            if (even(n)) hash ^= n;
+        }
+        return hash;
+    }
+
+    var out: Checksum = .{};
+    var root = transformed.asRootWithReceiver(u32, &z.empty_di, &out);
+    for (items) |item| {
+        if (root.push(item) == .done) break;
+    }
+    root.close();
+    return out.value;
+}
+
+export fn same_receiver(ptr: [*]const u32, len: usize) u64 {
+    return receiver(with_zrx, ptr[0..len]);
+}
+
+pub fn receiverRoute(comptime library: bool, items: []const u32) u64 {
+    if (!library) {
+        var hash: u64 = 0;
+        for (items) |x| hash ^= if (even(x)) triple(x) else increment(x);
+        return hash;
+    }
+
+    var out: Checksum = .{};
+    const paths = z.route(.{ z.when(even, z.map(triple)), z.otherwise(z.map(increment)) });
+    var root = paths.asRootWithReceiver(u32, &z.empty_di, &out);
+    for (items) |item| {
+        if (root.push(item) == .done) break;
+    }
+    root.close();
+    return out.value;
+}
+
+export fn same_receiver_route(ptr: [*]const u32, len: usize) u64 {
+    return receiverRoute(with_zrx, ptr[0..len]);
+}
+
+const FirstTwo = struct {
+    value: u64 = 0,
+    count: u32 = 0,
+
+    pub fn push(self: *@This(), x: u32) z.Flow {
+        self.value +%= x;
+        self.count += 1;
+        return if (self.count == 2) .done else .more;
+    }
+};
+
+pub fn receiverLimit(comptime library: bool, items: []const u32) u64 {
+    if (!library) {
+        var sum: u64 = 0;
+        var count: u32 = 0;
+        for (items) |x| {
+            const n = triple(x);
+            if (!even(n)) continue;
+            sum +%= n;
+            count += 1;
+            if (count == 2) break;
+        }
+        return sum;
+    }
+
+    var out: FirstTwo = .{};
+    var root = transformed.asRootWithReceiver(u32, &z.empty_di, &out);
+    for (items) |item| {
+        if (root.push(item) == .done) break;
+    }
+    root.close();
+    return out.value;
+}
+
+export fn same_receiver_limit(ptr: [*]const u32, len: usize) u64 {
+    return receiverLimit(with_zrx, ptr[0..len]);
 }

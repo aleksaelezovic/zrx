@@ -50,6 +50,14 @@ test "first match and rejoined folds match handwritten loops" {
     }
 }
 
+test "three-way dispatch selects and delivers in one pass" {
+    for (inputs) |items| {
+        for ([_]u32{ 0, 1, 3, 0xffffffff }) |by| {
+            try expectEqual(cases.threeWay(false, items, by), cases.threeWay(true, items, by));
+        }
+    }
+}
+
 test "bound handlers, predicates and source match runtime parameters used by hand" {
     const di = cases.di;
     for (inputs) |items| {
@@ -72,5 +80,13 @@ test "resource acquisition, failure and cleanup match handwritten defer" {
                 try expectEqual(cases.di.acquired(false, items, seed, k), cases.di.acquired(true, items, seed, k));
             }
         }
+    }
+}
+
+test "custom receivers match direct loops through the first stop" {
+    for (inputs) |items| {
+        try expectEqual(cases.receiver(false, items), cases.receiver(true, items));
+        try expectEqual(cases.receiverRoute(false, items), cases.receiverRoute(true, items));
+        try expectEqual(cases.receiverLimit(false, items), cases.receiverLimit(true, items));
     }
 }
