@@ -214,3 +214,40 @@ pub fn tagged(comptime library: bool, items: []const u32) u64 {
 export fn same_tagged(ptr: [*]const u32, len: usize) u64 {
     return tagged(with_zrx, ptr[0..len]);
 }
+
+fn increment(x: u32) u32 {
+    return x +% 1;
+}
+
+pub fn routed(comptime library: bool, items: []const u32) u64 {
+    if (library) {
+        const r = z.route(.{ z.when(even, .{z.map(triple)}), z.otherwise(z.map(increment)) });
+        z.pipe(.{ r, total }).run(z.fromSlice(items));
+        return result;
+    }
+    var sum: u64 = 0;
+    for (items) |x| sum +%= if (even(x)) triple(x) else increment(x);
+    return sum;
+}
+
+export fn same_route(ptr: [*]const u32, len: usize) u64 {
+    return routed(with_zrx, ptr[0..len]);
+}
+
+pub fn routedFolds(comptime library: bool, items: []const u32) u64 {
+    if (library) {
+        const r = z.route(.{ z.when(even, z.fold(7, add)), z.otherwise(z.fold(11, add)) });
+        z.pipe(.{ r, z.fold(0, addWide), z.forEach(store) }).run(z.fromSlice(items));
+        return result;
+    }
+    var a: u64 = 7;
+    var b: u64 = 11;
+    for (items) |x| {
+        if (even(x)) a +%= x else b +%= x;
+    }
+    return a +% b;
+}
+
+export fn same_route_folds(ptr: [*]const u32, len: usize) u64 {
+    return routedFolds(with_zrx, ptr[0..len]);
+}

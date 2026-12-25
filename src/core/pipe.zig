@@ -4,7 +4,7 @@ const transforms = @import("pipe/transform.zig");
 const Transform = transforms.Transform;
 const Flatten = @import("pipe/flatten.zig").Flatten;
 const Sequence = @import("pipe/sequence.zig").Sequence;
-const Branch = @import("pipe/branch.zig").Branch;
+const dispatch = @import("pipe/branch.zig");
 
 pub const Emit = transforms.Emit;
 
@@ -23,6 +23,7 @@ pub const Pipe = union(enum) {
     flatten,
     pipe: []const Pipe,
     branch: Paths,
+    route: []const Case,
 
     /// An open instance takes a downstream receiver on each push. Close it
     /// once with the last returned Flow, or .more if no items were pushed.
@@ -31,7 +32,8 @@ pub const Pipe = union(enum) {
             .transform => |H| Transform(In, H),
             .flatten => Flatten(In),
             .pipe => |children| Sequence(In, children),
-            .branch => |paths| Branch(In, paths),
+            .branch => |paths| dispatch.Branch(In, paths),
+            .route => |cases| dispatch.Route(In, cases),
         };
     }
 
@@ -98,6 +100,36 @@ pub fn branch(comptime paths: anytype) Pipe {
     if (@typeInfo(@TypeOf(paths)).@"struct".is_tuple)
         return .{ .branch = .{ .items = normalize(paths) } };
     return .{ .branch = normalizeNamed(paths) };
+}
+
+pub const Case = struct {
+    predicate: ?type,
+    path: Pipe,
+};
+
+/// Match an item with a bool predicate and pass it unchanged to the path.
+pub fn when(comptime predicate: anytype, comptime path: anytype) Case {
+    comptime _ = assert.handler(predicate, 1);
+
+    const Test = struct {
+        pub const call = predicate;
+    };
+    return .{ .predicate = Test, .path = asPipe(path) };
+}
+
+/// The optional final case receives items that matched no predicate.
+pub fn otherwise(comptime path: anytype) Case {
+    return .{ .predicate = null, .path = asPipe(path) };
+}
+
+/// The first matching case owns the item, even after that case stops.
+/// Unmatched items are dropped. Error items require an otherwise case.
+/// Sinks consume their own items. All emitting cases share one output type.
+pub fn route(comptime cases: anytype) Pipe {
+    comptime assert.route(cases);
+
+    const list: [cases.len]Case = cases;
+    return .{ .route = &list };
 }
 
 fn normalize(comptime ops: anytype) []const Pipe {

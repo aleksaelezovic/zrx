@@ -1,5 +1,11 @@
 //! Each invalid example must fail with the expected Zig or pipe diagnostic.
 pub const cases = .{
+    .{ "route_empty", "route expects a nonempty tuple of cases" },
+    .{ "route_bare", "route expects when(predicate, path) or otherwise(path)" },
+    .{ "route_otherwise_order", "otherwise must be the last case" },
+    .{ "route_predicate", "when expects a bool predicate, found u64" },
+    .{ "route_mixed", "route cases emit different types: map them to a common type" },
+    .{ "route_error", "route needs otherwise to handle every error item" },
     .{ "branch_named_sink", "named branch path .ignored must emit a value" },
     .{ "branch_empty", "branch expects a tuple of at least one pipe, found @TypeOf(.{})" },
     .{ "branch_open", "end the pipe with forEach" },

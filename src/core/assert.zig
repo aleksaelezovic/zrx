@@ -18,6 +18,23 @@ pub fn branch(Paths: type) void {
         @compileError("branch expects a tuple of at least one pipe, found " ++ @typeName(Paths));
 }
 
+pub fn route(comptime cases: anytype) void {
+    const info = @typeInfo(@TypeOf(cases));
+    if (info != .@"struct" or !info.@"struct".is_tuple or cases.len == 0)
+        @compileError("route expects a nonempty tuple of cases");
+    for (cases, 0..) |case, i| {
+        if (@TypeOf(case) != @import("pipe.zig").Case)
+            @compileError("route expects when(predicate, path) or otherwise(path)");
+        if (case.predicate == null and i + 1 != cases.len)
+            @compileError("otherwise must be the last case");
+    }
+}
+
+pub fn exhaustive(In: type, fallback: bool) void {
+    if (fallible(In) and !fallback)
+        @compileError("route needs otherwise to handle every error item");
+}
+
 pub fn transform(H: type) void {
     if (@typeInfo(H) != .@"struct" or !@hasDecl(H, "apply"))
         @compileError("transform requires a struct with an apply method");
@@ -94,10 +111,15 @@ pub fn foldResult(State: type, Result: type) void {
         @compileError("fold expects a reducer that returns its state, a " ++ @typeName(State) ++ ", found one that returns " ++ @typeName(Result));
 }
 
-pub fn sameOutput(Expected: type, Actual: type) void {
-    if (Expected != Actual)
-        @compileError("branch paths emit " ++ @typeName(Expected) ++ " and " ++ @typeName(Actual) ++
-            ". Name the paths for a tagged union or map them to a common type");
+pub fn predicate(T: type) void {
+    if (T != bool) @compileError("when expects a bool predicate, found " ++ @typeName(T));
+}
+
+pub fn sameOutput(Expected: type, Actual: type, comptime routed: bool) void {
+    if (Expected == Actual) return;
+    if (routed) @compileError("route cases emit different types: map them to a common type");
+    @compileError("branch paths emit " ++ @typeName(Expected) ++ " and " ++ @typeName(Actual) ++
+        ". Name the paths for a tagged union or map them to a common type");
 }
 
 pub fn emitting(comptime name: []const u8, Output: ?type) type {

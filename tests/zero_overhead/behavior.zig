@@ -42,3 +42,10 @@ test "rejoined items and tagged final values match their handwritten loops" {
         try expectEqual(cases.tagged(false, items), cases.tagged(true, items));
     }
 }
+
+test "first match and rejoined folds match handwritten loops" {
+    for (inputs) |items| {
+        try expectEqual(cases.routed(false, items), cases.routed(true, items));
+        try expectEqual(cases.routedFolds(false, items), cases.routedFolds(true, items));
+    }
+}
