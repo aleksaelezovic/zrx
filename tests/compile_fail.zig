@@ -1,5 +1,8 @@
 //! Each invalid example must fail with the expected Zig or pipe diagnostic.
 pub const cases = .{
+    .{ "branch_empty", "branch expects a tuple of at least one pipe, found @TypeOf(.{})" },
+    .{ "branch_open", "end the pipe with forEach" },
+    .{ "after_branch", "nothing can follow a sink" },
     .{ "pipe_empty", "pipe expects a tuple of at least one pipe, found @TypeOf(.{})" },
     .{ "not_a_pipe", "expected a pipe or a tuple of pipes, found fn (u32) u32" },
     .{ "run_without_source", "run expects a source, such as fromSlice(items), found *const [3]u32" },

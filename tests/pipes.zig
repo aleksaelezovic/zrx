@@ -521,3 +521,58 @@ test "a single terminal transform can be driven manually" {
     root.finish();
     try std.testing.expectEqual(5, Sink.result.?);
 }
+
+test "terminal branch visits live paths in order and stops after the last" {
+    const H = struct {
+        var log: [4]u32 = undefined;
+        var n: usize = 0;
+        fn record(x: u32) void {
+            log[n] = x;
+            n += 1;
+        }
+    };
+    const right = z.pipe(.{ z.take(3), z.forEach(H.record) });
+    const b = z.branch(.{ .{ z.take(1), z.map(square), z.forEach(H.record) }, right });
+    var root = b.asRoot(u32);
+    try std.testing.expectEqual(.more, root.push(2));
+    try std.testing.expectEqual(.more, root.push(3));
+    try std.testing.expectEqual(.done, root.push(4));
+    root.finish();
+    try std.testing.expectEqualSlices(u32, &.{ 4, 2, 3, 4 }, &H.log);
+}
+
+test "a branch in a sequence flushes every stopped path in order on finish" {
+    const H = struct {
+        var results: [2]u64 = undefined;
+        var count: usize = 0;
+        fn record(x: u64) void {
+            results[count] = x;
+            count += 1;
+        }
+    };
+    const total = z.pipe(.{ z.fold(0, add), z.forEach(H.record) });
+    const b = z.branch(.{ .{ z.take(2), total }, .{ z.take(1), total } });
+    const p = z.pipe(.{ z.map(square), b });
+    var root = p.asRoot(u32);
+    try std.testing.expectEqual(.more, root.push(2));
+    try std.testing.expectEqual(.done, root.push(3));
+    try std.testing.expectEqual(0, H.count);
+    root.finish();
+    try std.testing.expectEqual(2, H.count);
+    try std.testing.expectEqualSlices(u64, &.{ 13, 4 }, &H.results);
+}
+
+test "nested branches own fresh roots and flush empty folds" {
+    const H = struct {
+        var sum: u64 = 0;
+        fn record(x: u64) void {
+            sum += x;
+        }
+    };
+    const path = z.pipe(.{ z.fold(1, add), z.forEach(H.record) });
+    const p = z.branch(.{ path, z.branch(.{ path, path }) });
+    p.run(z.fromSlice(&[_]u32{}));
+    try std.testing.expectEqual(3, H.sum);
+    p.run(z.fromSlice(&[_]u32{ 2, 3 }));
+    try std.testing.expectEqual(21, H.sum);
+}

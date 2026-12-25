@@ -10,6 +10,7 @@ pub const Emit = pipes.Emit;
 pub const transform = pipes.transform;
 pub const flatten = pipes.flatten;
 pub const pipe = pipes.pipe;
+pub const branch = pipes.branch;
 
 pub const fromSlice = source.fromSlice;
 

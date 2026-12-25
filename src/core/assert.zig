@@ -2,12 +2,12 @@
 const std = @import("std");
 const Emit = @import("pipe.zig").Emit;
 
-pub fn pipe(Ops: type) void {
+pub fn pipe(comptime name: []const u8, Ops: type) void {
     const info = @typeInfo(Ops);
     if (info != .@"struct" or !info.@"struct".is_tuple)
         @compileError("expected a pipe or a tuple of pipes, found " ++ @typeName(Ops));
     if (info.@"struct".field_types.len == 0)
-        @compileError("pipe expects a tuple of at least one pipe, found " ++ @typeName(Ops));
+        @compileError(name ++ " expects a tuple of at least one pipe, found " ++ @typeName(Ops));
 }
 
 pub fn transform(H: type) void {

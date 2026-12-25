@@ -31,3 +31,7 @@ test "flatten on slices and arrays, including arrays produced by map" {
     try expectEqual(cases.flattened(false, &rows), cases.flattened(true, &rows));
     for (inputs) |items| try expectEqual(cases.arrays(false, items), cases.arrays(true, items));
 }
+
+test "terminal branch matches two handwritten accumulators" {
+    for (inputs) |items| try expectEqual(cases.branched(false, items), cases.branched(true, items));
+}

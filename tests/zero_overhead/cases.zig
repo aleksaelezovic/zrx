@@ -140,3 +140,27 @@ pub fn finished(comptime library: bool, items: []const u32) u64 {
 export fn same_finish(ptr: [*]const u32, len: usize) u64 {
     return finished(with_zrx, ptr[0..len]);
 }
+
+var other: u64 = 0;
+fn storeOther(x: u64) void {
+    other = x;
+}
+
+pub fn branched(comptime library: bool, items: []const u32) u64 {
+    if (library) {
+        const p = z.branch(.{ total, .{ z.filter(even), z.fold(7, add), z.forEach(storeOther) } });
+        p.run(z.fromSlice(items));
+        return result +% other;
+    }
+    var all: u64 = 0;
+    var selected: u64 = 7;
+    for (items) |x| {
+        all +%= x;
+        if (even(x)) selected +%= x;
+    }
+    return all +% selected;
+}
+
+export fn same_branch(ptr: [*]const u32, len: usize) u64 {
+    return branched(with_zrx, ptr[0..len]);
+}
