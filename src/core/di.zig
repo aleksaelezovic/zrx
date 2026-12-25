@@ -38,7 +38,14 @@ pub fn Scope(Parent: type, Bindings: type) type {
             return self;
         }
 
-        pub fn acquire(self: *Self) !void {
+        // An output type can depend on these errors before any dependencies are bound.
+        pub const AcquireError = blk: {
+            var errors: type = error{};
+            for (order) |i| errors = errors || bindings[i].AcquireError;
+            break :blk errors;
+        };
+
+        pub fn acquire(self: *Self) AcquireError!void {
             inline for (order, 0..) |i, n| {
                 self.values[i] = bindings[i].acquire(self) catch |err| {
                     self.releaseFirst(n);
@@ -151,9 +158,10 @@ fn Resource(comptime open: anytype, comptime close: anytype) type {
     return struct {
         pub const zrx_di: Marker = .resource;
         pub const Provides = T;
+        pub const AcquireError = if (@typeInfo(Result) == .error_union) @typeInfo(Result).error_union.error_set else error{};
         pub const needs = Open.needs ++ Close.needs;
 
-        fn acquire(di: anytype) !T {
+        fn acquire(di: anytype) AcquireError!T {
             const f: Open = .init(di);
             return f.call(.{});
         }

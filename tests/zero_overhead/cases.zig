@@ -69,9 +69,9 @@ pub fn manual(comptime library: bool, items: []const u32) u64 {
     const P = p.Instance(u32, @TypeOf(z.empty_di), z.End);
     var root = P.init(&z.empty_di, .{}) catch unreachable;
     for (items) |item| {
-        if ((root.push(item) catch unreachable) == .done) break;
+        if (root.push(item) == .done) break;
     }
-    root.deinit() catch unreachable;
+    root.deinit();
     return result;
 }
 

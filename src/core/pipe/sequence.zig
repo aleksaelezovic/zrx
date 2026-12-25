@@ -18,61 +18,55 @@ pub fn Sequence(In: type, comptime children: []const Pipe, Scope: type, Out: typ
     var output_type: ?type = In;
     for (stages, 0..) |stage, i| {
         inputs[i] = assert.input(output_type);
-        output_type = stage.Instance(inputs[i], Scope, void).Output;
+        output_type = pipes.Stage(stage, inputs[i], Scope, void).Output;
     }
     const output = output_type;
     var types: [stages.len]type = undefined;
     for (0..stages.len) |offset| {
         const i = stages.len - 1 - offset;
-        types[i] = stages[i].Instance(inputs[i], Scope, if (offset == 0) Out else types[i + 1]);
+        types[i] = pipes.Stage(stages[i], inputs[i], Scope, if (offset == 0) Out else types[i + 1]);
     }
     const Types = types;
 
     return struct {
         const Self = @This();
         pub const Output = output;
+        pub const InitError = blk: {
+            var errors: type = error{};
+            for (Types) |T| errors = errors || T.InitError;
+            break :blk errors;
+        };
         first: Types[0],
         stopped: bool = false,
 
-        fn at(self: *Self, comptime i: usize) *Types[i] {
-            if (i == 0) return &self.first;
-            return utils.out(Types[i], self.at(i - 1));
+        pub fn init(scope: anytype, out: Out) InitError!Self {
+            return .{ .first = try build(0, scope, out) };
         }
 
-        pub fn outPtr(self: *Self) *Out {
-            return utils.out(Out, self.at(stages.len - 1));
+        // Construct downstream first. Only the completed tail needs rollback.
+        inline fn build(comptime i: usize, scope: anytype, out: Out) !Types[i] {
+            if (i + 1 == stages.len) return Types[i].init(scope, out);
+            var tail = try build(i + 1, scope, out);
+            errdefer _ = unwind(i + 1, &tail, .release);
+            return Types[i].init(scope, tail);
         }
 
-        pub fn init(scope: anytype, out: Out) !Self {
-            var self = Self{ .first = undefined };
-            // Initialize left to right. The following iteration fills each pending out.
-            inline for (Types, 0..) |Stage, i| {
-                self.at(i).* = Stage.init(scope, if (i == stages.len - 1) out else undefined) catch |err| {
-                    inline for (0..i) |j| self.at(i - 1 - j).release();
-                    return err;
-                };
-            }
-            return self;
-        }
-
-        pub fn push(self: *Self, item: In) !Flow {
+        pub fn push(self: *Self, item: In) Flow {
             if (self.stopped) return .done;
-            const flow = try self.first.push(item);
+            const flow = self.first.push(item);
             if (flow == .done) self.stopped = true;
             return flow;
         }
 
-        pub fn flush(self: *Self, allow: bool) !void {
-            inline for (0..stages.len) |i| try self.at(i).flush(Output == null or allow);
+        pub fn deinit(self: *Self, comptime phase: pipes.Phase) *Out {
+            return unwind(0, &self.first, phase);
         }
 
-        pub fn deinit(self: *Self) !void {
-            defer self.release();
-            try self.flush(true);
-        }
-
-        pub fn release(self: *Self) void {
-            inline for (0..stages.len) |i| self.at(stages.len - 1 - i).release();
+        // Each stage hands back its output. Stop before the caller's receiver.
+        inline fn unwind(comptime i: usize, stage: *Types[i], comptime phase: pipes.Phase) *Out {
+            const tail = stage.deinit(phase);
+            if (i + 1 == stages.len) return tail;
+            return unwind(i + 1, tail, phase);
         }
     };
 }

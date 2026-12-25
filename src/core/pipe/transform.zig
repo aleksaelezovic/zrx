@@ -21,46 +21,41 @@ pub fn Transform(In: type, H: type, Out: type) type {
 
     return struct {
         pub const Output = ItemOut;
+        pub const InitError = error{};
 
         handler: H,
         out: Out,
         stopped: if (track) bool else void = if (track) false else {},
 
-        pub fn init(scope: anytype, out: Out) !@This() {
+        pub fn init(scope: anytype, out: Out) InitError!@This() {
             return .{ .handler = scope.bind(H), .out = out };
         }
 
-        pub fn push(self: *@This(), item: In) !Flow {
+        pub fn push(self: *@This(), item: In) Flow {
             if (track and self.stopped) return .done;
-            const flow = try self.emit(self.handler.apply(item));
+            const flow = self.emit(self.handler.apply(item));
             if (track and flow == .done) self.stopped = true;
             return flow;
         }
 
-        pub fn flush(self: *@This(), allow: bool) !void {
-            if (!@hasDecl(H, "flush")) return;
-            if (Output != null and (!allow or (track and self.stopped))) return;
-            _ = try self.emit(self.handler.flush());
-        }
-
-        inline fn emit(self: *@This(), result: anytype) !Flow {
+        inline fn emit(self: *@This(), result: anytype) Flow {
             if (@TypeOf(result) == void) return .more;
             return switch (result) {
                 .skip => .more,
                 .one => |x| self.out.push(x),
                 .last => |x| {
-                    _ = try self.out.push(x);
+                    _ = self.out.push(x);
                     return .done;
                 },
                 .end => .done,
             };
         }
 
-        pub fn deinit(self: *@This()) !void {
-            try self.flush(true);
+        pub fn deinit(self: *@This(), comptime phase: pipes.Phase) *Out {
+            if (phase == .flush and @hasDecl(H, "flush") and !(track and self.stopped))
+                _ = self.emit(self.handler.flush());
+            return &self.out;
         }
-
-        pub fn release(_: *@This()) void {}
     };
 }
 

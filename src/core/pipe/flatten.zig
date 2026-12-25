@@ -10,22 +10,23 @@ pub fn flatten() Pipe {
 pub fn Flatten(In: type, Out: type) type {
     return struct {
         pub const Output: ?type = assert.element(In);
+        pub const InitError = error{};
 
         out: Out,
 
-        pub fn init(_: anytype, out: Out) !@This() {
+        pub fn init(_: anytype, out: Out) InitError!@This() {
             return .{ .out = out };
         }
 
-        pub fn push(self: *@This(), items: In) !Flow {
+        pub fn push(self: *@This(), items: In) Flow {
             for (items) |item| {
-                if (try self.out.push(item) == .done) return .done;
+                if (self.out.push(item) == .done) return .done;
             }
             return .more;
         }
 
-        pub fn flush(_: *@This(), _: bool) !void {}
-        pub fn deinit(_: *@This()) !void {}
-        pub fn release(_: *@This()) void {}
+        pub fn deinit(self: *@This(), comptime _: pipes.Phase) *Out {
+            return &self.out;
+        }
     };
 }

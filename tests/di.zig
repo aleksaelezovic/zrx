@@ -240,7 +240,7 @@ test "a source and a sink see the same resource and failure never starts the sou
         pub fn run(db: DB, self: *@This(), out: anytype) !void {
             db.trace.event('S');
             self.index += 1;
-            _ = try out.push(self.index);
+            _ = out.push(self.index);
         }
 
         fn consume(db: DB, value: u32) void {
@@ -335,10 +335,26 @@ test "a manual root and an open instance borrow the same acquired resource" {
 
         var root: z.forEach(H.write).Instance(u32, @TypeOf(di), z.End) = try .init(&di, .{});
         var stage: z.map(H.read).Instance(u32, @TypeOf(di), @TypeOf(&root)) = try .init(&di, &root);
-        _ = try stage.push(4);
-        try stage.deinit();
-        try root.deinit();
+        _ = stage.push(4);
+        stage.deinit();
+        root.deinit();
         try trace.check("AR5");
     }
     try trace.check("AR5a");
+}
+
+test "using computes acquisition and child init errors without binding the parent" {
+    const H = struct {
+        fn open(_: Config) error{Unavailable}!u32 {
+            return 0;
+        }
+        fn close(_: u32) void {}
+        fn start(_: Limit) error{Busy}!u16 {
+            return 0;
+        }
+        fn stop(_: u16) void {}
+    };
+    const child = z.provide(.{z.resource(H.start, H.stop)}, .{ z.map(scale), z.filter(small) });
+    const p = z.using(.{z.resource(H.open, H.close)}, child);
+    try std.testing.expect(p.Instance(u32, void, void).Output == error{ Busy, Unavailable }!u32);
 }

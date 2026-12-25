@@ -21,9 +21,9 @@ fn Slice(T: type) type {
         pub const Item = T;
         items: []const T,
 
-        pub fn run(self: @This(), out: anytype) !void {
+        pub fn run(self: @This(), out: anytype) void {
             for (self.items) |item| {
-                if (try out.push(item) == .done) break;
+                if (out.push(item) == .done) break;
             }
         }
     };

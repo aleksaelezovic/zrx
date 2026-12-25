@@ -109,7 +109,7 @@ const Scaled = struct {
 
     pub fn run(s: Scale, self: *const @This(), out: anytype) !void {
         for (self.items) |x| {
-            if (try out.push(scale(s, x)) == .done) break;
+            if (out.push(scale(s, x)) == .done) break;
         }
     }
 };
