@@ -1,4 +1,4 @@
-//! Typed push streams.
+//! Synchronous, typed push streams.
 const assert = @import("core/assert.zig");
 const pipes = @import("core/pipe.zig");
 const di = @import("core/di.zig");
@@ -15,8 +15,6 @@ pub const resource = di.resource;
 pub const transform = pipes.transform;
 pub const flatten = pipes.flatten;
 pub const pipe = pipes.pipe;
-pub const worker = pipes.worker;
-pub const concurrent = pipes.concurrent;
 pub const branch = pipes.branch;
 pub const route = pipes.route;
 pub const when = pipes.when;

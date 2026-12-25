@@ -10,37 +10,6 @@ pub fn pipe(Ops: type) void {
         @compileError("pipe expects a tuple of at least one pipe, found " ++ @typeName(Ops));
 }
 
-pub fn manual(Instance: type) void {
-    if (@import("workers.zig").tasks(Instance) > 0)
-        @compileError("use run to start and join workers");
-}
-
-pub fn workerCount(count: usize) void {
-    if (count == 0) @compileError("concurrent needs at least one worker");
-}
-
-pub fn capacity(n: usize) void {
-    if (n == 0) @compileError("worker needs positive capacity");
-}
-
-pub fn buffered(In: type) void {
-    if (@sizeOf(In) == 0) @compileError("worker needs a nonzero-sized input type");
-}
-
-// Check the declaration even for a pool of one, where the instance can
-// specialize to a single queued handoff.
-pub fn synchronous(comptime p: @import("pipe.zig").Pipe) void {
-    const children = switch (p) {
-        .transform, .flatten => return,
-        .pipe => |stages| stages,
-        .fork_join => |fork| if (fork.source.starts_workers)
-            @compileError("concurrent expects a synchronous body")
-        else
-            fork.children,
-    };
-    for (children) |child| synchronous(child);
-}
-
 pub fn branch(Paths: type) void {
     const info = @typeInfo(Paths);
     if (info != .@"struct")
@@ -56,7 +25,7 @@ pub fn route(comptime cases: anytype) void {
     for (cases, 0..) |case, i| {
         if (@TypeOf(case) != @import("pipe.zig").Case)
             @compileError("route expects when(predicate, path) or otherwise(path)");
-        if (case.unconditional() and i + 1 != cases.len)
+        if (case.predicate == null and i + 1 != cases.len)
             @compileError("otherwise must be the last case");
     }
 }
