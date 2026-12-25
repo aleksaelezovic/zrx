@@ -8,5 +8,5 @@ fn wide(x: u32) u64 {
 }
 
 test {
-    _ = z.route(.{ z.when(even, z.take(1)), z.otherwise(z.map(wide)) }).Instance(u32);
+    _ = z.route(.{ z.when(even, z.take(1)), z.otherwise(z.map(wide)) }).Instance(u32, @TypeOf(z.empty_di), z.End);
 }

@@ -3,5 +3,6 @@ const z = @import("zrx");
 fn discard(_: u32) void {}
 
 test {
-    _ = z.branch(.{ z.forEach(discard), z.take(1) }).asRoot(u32, &z.empty_di);
+    const bad: z.branch(.{ z.forEach(discard), z.take(1) }).Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
+    _ = bad;
 }

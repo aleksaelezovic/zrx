@@ -21,62 +21,69 @@ pub fn branch(comptime paths: anytype) Pipe {
     return .{ .branch = normalizeNamed(paths) };
 }
 
-pub fn Branch(In: type, comptime spec: Paths) type {
+pub fn Branch(In: type, comptime spec: Paths, Scope: type, Out: type) type {
     const paths = spec.items;
-    var types: [paths.len]type = undefined;
-    for (paths, 0..) |path, i| types[i] = path.Instance(In);
-    const Out: ?type = if (spec.names) |names| Tagged(names, &types) else commonOutput(&types);
-    const Children = @Tuple(&types);
-
     return struct {
         const Self = @This();
-        pub const Output = Out;
+        const types = blk: {
+            var list: [paths.len]type = undefined;
+            for (paths, 0..) |path, i| {
+                const Receiver = if (path.Instance(In, Scope, void).Output == null) pipes.End else Join(i);
+                list[i] = path.Instance(In, Scope, Receiver);
+            }
+            break :blk list;
+        };
+        const Children = @Tuple(&types);
+        pub const Output: ?type = if (spec.names) |names| Tagged(names, &types) else commonOutput(&types);
 
+        out: Out,
         children: Children,
         inputs: [paths.len]Flow = @splat(.more),
-        downstream_done: bool = false,
+        out_done: bool = false,
 
-        pub fn init(di: anytype) Self {
-            return .{ .children = utils.initChildren(Children, di) };
+        pub fn init(scope: anytype, out: Out) !Self {
+            return .{ .out = out, .children = try utils.initChildren(Children, scope) };
         }
 
-        pub fn push(self: *Self, item: In, down: anytype) Flow {
-            if (self.downstream_done) return .done;
+        pub fn release(self: *Self) void {
+            utils.releaseChildren(&self.children, self.children.len);
+        }
+
+        pub fn push(self: *Self, item: In) !Flow {
+            if (Output != null and self.out_done) return .done;
             var flow: Flow = .done;
             inline for (&self.children, &self.inputs, 0..) |*child, *input, i| {
                 if (input.* == .more) {
-                    input.* = child.push(item, self.join(i, down));
-                    if (self.downstream_done) return .done;
+                    if (@TypeOf(child.*).Output != null) utils.out(Join(i), child).* = .{ .branch = self };
+                    input.* = try child.push(item);
+                    if (Output != null and self.out_done) return .done;
                     if (input.* == .more) flow = .more;
                 }
             }
             return flow;
         }
 
-        pub fn close(self: *Self, _: Flow, down: anytype) void {
+        pub fn flush(self: *Self, allow: bool) !void {
             inline for (&self.children, 0..) |*child, i| {
-                if (@TypeOf(down) == pipes.End or self.downstream_done)
-                    child.close(.done, pipes.End{})
-                else
-                    child.close(self.inputs[i], self.join(i, down));
+                if (@TypeOf(child.*).Output != null) utils.out(Join(i), child).* = .{ .branch = self };
+                try child.flush(@TypeOf(child.*).Output == null or (allow and !self.out_done));
             }
         }
 
-        fn join(self: *Self, comptime i: usize, down: anytype) Join(i, @TypeOf(down)) {
-            return .{ .down = down, .branch = self };
+        pub fn deinit(self: *Self) !void {
+            defer self.release();
+            try self.flush(true);
         }
 
-        // A path can end locally. A stop from the shared consumer ends all paths.
-        fn Join(comptime i: usize, Down: type) type {
+        fn Join(comptime i: usize) type {
             return struct {
-                down: Down,
                 branch: *Self,
 
-                pub fn push(self: @This(), item: anytype) Flow {
-                    if (self.branch.downstream_done) return .done;
-                    const value = if (spec.names) |names| @unionInit(Out.?, names[i], item) else item;
-                    const flow = self.down.push(value);
-                    if (flow == .done) self.branch.downstream_done = true;
+                pub fn push(self: @This(), item: anytype) !Flow {
+                    if (self.branch.out_done) return .done;
+                    const value = if (spec.names) |names| @unionInit(Output.?, names[i], item) else item;
+                    const flow = try self.branch.out.push(value);
+                    if (flow == .done) self.branch.out_done = true;
                     return flow;
                 }
             };

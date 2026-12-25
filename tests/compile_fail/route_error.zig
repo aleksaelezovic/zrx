@@ -10,5 +10,5 @@ fn recover(x: Item) u32 {
 }
 
 test {
-    _ = z.route(.{z.when(failed, z.map(recover))}).Instance(Item);
+    _ = z.route(.{z.when(failed, z.map(recover))}).Instance(Item, @TypeOf(z.empty_di), z.End);
 }

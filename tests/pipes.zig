@@ -141,12 +141,12 @@ test "a stopped source stays stopped and the fold flushes after the source retur
         var after_stop: z.Flow = .more;
         var before_close: u64 = 0;
 
-        pub fn run(_: @This(), out: anytype) void {
+        pub fn run(_: @This(), out: anytype) !void {
             while (sent < 5) {
                 sent += 1;
-                if (out.push(sent) == .done) break;
+                if (try out.push(sent) == .done) break;
             }
-            after_stop = out.push(42);
+            after_stop = try out.push(42);
             before_close = total;
         }
 
@@ -386,10 +386,10 @@ test "each run gives a mutable source its own cursor" {
         pub const Item = u32;
         cursor: u32 = 0,
 
-        pub fn run(self: *@This(), out: anytype) void {
+        pub fn run(self: *@This(), out: anytype) !void {
             while (self.cursor < 5) {
                 self.cursor += 1;
-                if (out.push(self.cursor) == .done) break;
+                if (try out.push(self.cursor) == .done) break;
             }
         }
 
@@ -410,35 +410,35 @@ test "each pipe variant can run as an open pipe instance" {
     const Out = struct {
         sum: u64 = 0,
 
-        pub fn push(self: *@This(), item: u64) z.Flow {
+        pub fn push(self: *@This(), item: u64) !z.Flow {
             self.sum += item;
             return .more;
         }
     };
     const group = z.pipe(.{ z.map(square), z.take(2), z.fold(0, add) });
-    const Group = group.Instance(u32);
+    const Group = group.Instance(u32, @TypeOf(z.empty_di), *Out);
     try std.testing.expect(Group.Output == u64);
 
     var out: Out = .{};
-    var instance: Group = .init(&z.empty_di);
-    try std.testing.expectEqual(.more, instance.push(2, &out));
-    try std.testing.expectEqual(.done, instance.push(3, &out));
+    var instance: Group = try .init(&z.empty_di, &out);
+    try std.testing.expectEqual(.more, try instance.push(2));
+    try std.testing.expectEqual(.done, try instance.push(3));
     try std.testing.expectEqual(0, out.sum);
-    instance.close(.done, &out);
+    try instance.deinit();
     try std.testing.expectEqual(13, out.sum);
 
-    try std.testing.expectEqual(@sizeOf(u64), @sizeOf(z.fold(0, add).Instance(u32)));
+    try std.testing.expectEqual(@sizeOf(u64), @sizeOf(z.fold(0, add).Instance(u32, void, void)));
 
-    var map: z.map(square).Instance(u32) = .init(&z.empty_di);
-    try std.testing.expectEqual(0, @sizeOf(@TypeOf(map)));
-    try std.testing.expectEqual(.more, map.push(4, &out));
-    map.close(.more, &out);
+    var map: z.map(square).Instance(u32, @TypeOf(z.empty_di), *Out) = try .init(&z.empty_di, &out);
+    try std.testing.expectEqual(@sizeOf(*Out), @sizeOf(@TypeOf(map)));
+    try std.testing.expectEqual(.more, try map.push(4));
+    try map.deinit();
     try std.testing.expectEqual(29, out.sum);
 
-    var flatten: z.flatten().Instance([2]u32) = .init(&z.empty_di);
-    try std.testing.expectEqual(0, @sizeOf(@TypeOf(flatten)));
-    try std.testing.expectEqual(.more, flatten.push(.{ 1, 2 }, &out));
-    flatten.close(.more, &out);
+    var flatten: z.flatten().Instance([2]u32, @TypeOf(z.empty_di), *Out) = try .init(&z.empty_di, &out);
+    try std.testing.expectEqual(@sizeOf(*Out), @sizeOf(@TypeOf(flatten)));
+    try std.testing.expectEqual(.more, try flatten.push(.{ 1, 2 }));
+    try flatten.deinit();
     try std.testing.expectEqual(32, out.sum);
 }
 
@@ -459,24 +459,24 @@ test "a bare transform uses the last push result to decide whether to flush" {
     const Out = struct {
         sum: u32 = 0,
 
-        pub fn push(self: *@This(), x: u32) z.Flow {
+        pub fn push(self: *@This(), x: u32) !z.Flow {
             self.sum += x;
             return if (x == 2) .done else .more;
         }
     };
-    const Instance = z.transform(H).Instance(u32);
+    const Instance = z.transform(H).Instance(u32, @TypeOf(z.empty_di), *Out);
     // End, last, downstream stop, then an open receiver.
     for ([_]u32{ 0, 1, 2, 3 }, [_]u32{ 0, 1, 2, 13 }) |item, expected| {
-        var stage: Instance = .init(&z.empty_di);
         var out: Out = .{};
-        const flow = stage.push(item, &out);
-        stage.close(flow, &out);
+        var stage: Instance = try .init(&z.empty_di, &out);
+        _ = try stage.push(item);
+        try stage.deinit();
         try std.testing.expectEqual(expected, out.sum);
     }
 
-    var empty: Instance = .init(&z.empty_di);
     var out: Out = .{};
-    empty.close(.more, &out);
+    var empty: Instance = try .init(&z.empty_di, &out);
+    try empty.deinit();
     try std.testing.expectEqual(10, out.sum);
 }
 
@@ -484,17 +484,17 @@ test "an open pipe respects a downstream stop during push" {
     const Out = struct {
         received: u32 = 0,
 
-        pub fn push(self: *@This(), item: u32) z.Flow {
+        pub fn push(self: *@This(), item: u32) !z.Flow {
             self.received += item;
             return .done;
         }
     };
     const group = z.pipe(.{ z.flatten(), z.map(square) });
-    var instance: group.Instance([2]u32) = .init(&z.empty_di);
     var out: Out = .{};
-    try std.testing.expectEqual(.done, instance.push(.{ 2, 3 }, &out));
-    try std.testing.expectEqual(.done, instance.push(.{ 4, 5 }, &out));
-    instance.close(.done, &out);
+    var instance: group.Instance([2]u32, @TypeOf(z.empty_di), *Out) = try .init(&z.empty_di, &out);
+    try std.testing.expectEqual(.done, try instance.push(.{ 2, 3 }));
+    try std.testing.expectEqual(.done, try instance.push(.{ 4, 5 }));
+    try instance.deinit();
     try std.testing.expectEqual(4, out.received);
 }
 
@@ -507,12 +507,12 @@ test "a manual root stops early and flushes its downstream fold on close" {
         }
     };
     const p = z.pipe(.{ z.take(2), z.fold(10, add), z.forEach(H.save) });
-    var root = p.asRoot(u32, &z.empty_di);
+    var root: p.Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
 
-    try std.testing.expectEqual(.more, root.push(2));
-    try std.testing.expectEqual(.done, root.push(3));
+    try std.testing.expectEqual(.more, try root.push(2));
+    try std.testing.expectEqual(.done, try root.push(3));
     try std.testing.expectEqual(null, H.result);
-    root.close();
+    try root.deinit();
     try std.testing.expectEqual(15, H.result.?);
 }
 
@@ -527,16 +527,16 @@ test "manual roots from the same pipe keep independent state" {
         }
     };
     const p = z.pipe(.{ z.fold(1, add), z.forEach(H.save) });
-    var a = p.asRoot(u32, &z.empty_di);
-    var b = p.asRoot(u32, &z.empty_di);
-    var empty = p.asRoot(u32, &z.empty_di);
+    var a: p.Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
+    var b: p.Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
+    var empty: p.Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
 
-    try std.testing.expectEqual(.more, a.push(2));
-    try std.testing.expectEqual(.more, b.push(7));
-    empty.close();
-    b.close();
-    try std.testing.expectEqual(.more, a.push(3));
-    a.close();
+    try std.testing.expectEqual(.more, try a.push(2));
+    try std.testing.expectEqual(.more, try b.push(7));
+    try empty.deinit();
+    try b.deinit();
+    try std.testing.expectEqual(.more, try a.push(3));
+    try a.deinit();
 
     try std.testing.expectEqual(3, H.count);
     try std.testing.expectEqualSlices(u64, &.{ 1, 8, 6 }, &H.results);
@@ -555,10 +555,10 @@ test "a single terminal transform can be driven manually" {
             result = self.total;
         }
     };
-    var root = z.transform(Sink).asRoot(u32, &z.empty_di);
-    try std.testing.expectEqual(.more, root.push(5));
+    var root: z.transform(Sink).Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
+    try std.testing.expectEqual(.more, try root.push(5));
     try std.testing.expectEqual(null, Sink.result);
-    root.close();
+    try root.deinit();
     try std.testing.expectEqual(5, Sink.result.?);
 }
 
@@ -573,11 +573,11 @@ test "terminal branch visits live paths in order and stops after the last" {
     };
     const right = z.pipe(.{ z.take(3), z.forEach(H.record) });
     const b = z.branch(.{ .{ z.take(1), z.map(square), z.forEach(H.record) }, right });
-    var root = b.asRoot(u32, &z.empty_di);
-    try std.testing.expectEqual(.more, root.push(2));
-    try std.testing.expectEqual(.more, root.push(3));
-    try std.testing.expectEqual(.done, root.push(4));
-    root.close();
+    var root: b.Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
+    try std.testing.expectEqual(.more, try root.push(2));
+    try std.testing.expectEqual(.more, try root.push(3));
+    try std.testing.expectEqual(.done, try root.push(4));
+    try root.deinit();
     try std.testing.expectEqualSlices(u32, &.{ 4, 2, 3, 4 }, &H.log);
 }
 
@@ -593,11 +593,11 @@ test "a branch in a sequence flushes every stopped path in order on close" {
     const total = z.pipe(.{ z.fold(0, add), z.forEach(H.record) });
     const b = z.branch(.{ .{ z.take(2), total }, .{ z.take(1), total } });
     const p = z.pipe(.{ z.map(square), b });
-    var root = p.asRoot(u32, &z.empty_di);
-    try std.testing.expectEqual(.more, root.push(2));
-    try std.testing.expectEqual(.done, root.push(3));
+    var root: p.Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
+    try std.testing.expectEqual(.more, try root.push(2));
+    try std.testing.expectEqual(.done, try root.push(3));
     try std.testing.expectEqual(0, H.count);
-    root.close();
+    try root.deinit();
     try std.testing.expectEqual(2, H.count);
     try std.testing.expectEqualSlices(u64, &.{ 13, 4 }, &H.results);
 }
@@ -637,7 +637,7 @@ test "same type paths forward unwrapped values in declaration order" {
         }
     };
     const b = z.branch(.{ z.map(H.double), z.forEach(H.audit), z.filter(H.even) });
-    try std.testing.expect(b.Instance(u32).Output == u32);
+    try std.testing.expect(b.Instance(u32, void, void).Output == u32);
     try z.pipe(.{ b, z.forEach(H.record) }).run(z.fromSlice(&[_]u32{ 1, 2, 3 }), .{});
     try std.testing.expectEqual(3, H.observed);
     try std.testing.expectEqualSlices(u32, &.{ 2, 4, 2, 6 }, &H.log);
@@ -659,7 +659,7 @@ test "a local sink keeps receiving after its emitting sibling stops" {
         }
     };
     const b = z.branch(.{ z.forEach(H.log), .{ z.take(1), z.map(H.double) } });
-    try std.testing.expect(b.Instance(u32).Output == u64);
+    try std.testing.expect(b.Instance(u32, void, void).Output == u64);
 
     try z.pipe(.{ b, z.forEach(H.save) }).run(z.fromSlice(&[_]u32{ 3, 4 }), .{});
     try std.testing.expectEqual(7, H.logged);
@@ -680,11 +680,11 @@ test "two early paths flush in order at close and the shared fold flushes once" 
     };
     const b = z.branch(.{ .{ z.take(2), z.fold(0, add) }, .{ z.take(1), z.fold(0, add) } });
     const p = z.pipe(.{ b, z.fold(0, H.append), z.forEach(H.save) });
-    var root = p.asRoot(u32, &z.empty_di);
-    try std.testing.expectEqual(.more, root.push(2));
-    try std.testing.expectEqual(.done, root.push(3));
+    var root: p.Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
+    try std.testing.expectEqual(.more, try root.push(2));
+    try std.testing.expectEqual(.done, try root.push(3));
     try std.testing.expectEqual(0, H.calls);
-    root.close();
+    try root.deinit();
     try std.testing.expectEqual(52, H.result);
     try std.testing.expectEqual(1, H.calls);
 }
@@ -747,7 +747,7 @@ test "different final types join through a named union using ordinary maps" {
         .{ z.fold(0, add), z.map(Stat.total) },
         .{ z.fold(0, countItems), z.map(Stat.size) },
     });
-    try std.testing.expect(b.Instance(u32).Output == Stat);
+    try std.testing.expect(b.Instance(u32, void, void).Output == Stat);
     try z.pipe(.{ b, z.forEach(H.save) }).run(z.fromSlice(&[_]u32{ 2, 3, 4 }), .{});
     try std.testing.expectEqual(2, H.n);
     try std.testing.expectEqual(9, H.stats[0].sum);
@@ -774,7 +774,7 @@ test "named branches infer a tagged union of the two final result types" {
         .sum = z.fold(0, add),
         .count = z.fold(0, countItems),
     });
-    const StatResult = b.Instance(u32).Output.?;
+    const StatResult = b.Instance(u32, void, void).Output.?;
     try std.testing.expect(@FieldType(StatResult, "sum") == u64);
     try std.testing.expect(@FieldType(StatResult, "count") == u32);
     const H = struct {

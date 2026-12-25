@@ -7,21 +7,25 @@ pub fn flatten() Pipe {
     return .flatten;
 }
 
-pub fn Flatten(In: type) type {
+pub fn Flatten(In: type, Out: type) type {
     return struct {
         pub const Output: ?type = assert.element(In);
 
-        pub fn init(_: anytype) @This() {
-            return .{};
+        out: Out,
+
+        pub fn init(_: anytype, out: Out) !@This() {
+            return .{ .out = out };
         }
 
-        pub fn push(_: *@This(), items: In, down: anytype) Flow {
+        pub fn push(self: *@This(), items: In) !Flow {
             for (items) |item| {
-                if (down.push(item) == .done) return .done;
+                if (try self.out.push(item) == .done) return .done;
             }
             return .more;
         }
 
-        pub fn close(_: *@This(), _: Flow, _: anytype) void {}
+        pub fn flush(_: *@This(), _: bool) !void {}
+        pub fn deinit(_: *@This()) !void {}
+        pub fn release(_: *@This()) void {}
     };
 }

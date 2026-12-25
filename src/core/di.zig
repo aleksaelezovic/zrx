@@ -1,4 +1,4 @@
-//! Each run owns one tuple of values. Only resource slots need acquisition.
+//! Each scope owns its local bindings and inherits the rest from its parent.
 const std = @import("std");
 const assert = @import("assert.zig");
 
@@ -6,9 +6,14 @@ const assert = @import("assert.zig");
 pub const empty: DI(@TypeOf(.{})) = .init(.{});
 
 /// Manual execution owns the resource lifetime. Call acquire once after init,
-/// then release once after closing every pipe that borrows these values.
+/// then release once after finalizing every pipe that borrows these values.
 /// A failed acquire already releases all successfully acquired resources.
 pub fn DI(Bindings: type) type {
+    return Scope(void, Bindings);
+}
+
+/// Local values shadow their parent's values. Only local resources are owned.
+pub fn Scope(Parent: type, Bindings: type) type {
     @setEvalBranchQuota(100_000);
     const bindings = assert.bindings(Bindings);
     const types = providedTypes(bindings);
@@ -17,11 +22,16 @@ pub fn DI(Bindings: type) type {
     return struct {
         const Self = @This();
 
+        parent: Parent,
         values: @Tuple(&types),
 
         // Slots for resources stay uninitialized until their dependencies are ready.
         pub fn init(inputs: Bindings) Self {
-            var self: Self = undefined;
+            return initWithParent({}, inputs);
+        }
+
+        fn initWithParent(parent: Parent, inputs: Bindings) Self {
+            var self: Self = .{ .parent = parent, .values = undefined };
             inline for (bindings, 0..) |B, i| {
                 if (comptime !marked(B, .resource)) self.values[i] = inputs[i];
             }
@@ -49,6 +59,8 @@ pub fn DI(Bindings: type) type {
         }
 
         pub fn get(self: *const Self, T: type) T {
+            if (comptime Parent != void and std.mem.indexOfScalar(type, &types, T) == null)
+                return self.parent.get(T);
             return self.values[comptime assert.provider(&types, T)];
         }
 
@@ -117,9 +129,15 @@ pub fn Bound(comptime f: anytype, comptime arity: usize) type {
     };
 }
 
-/// Acquire once per run. The acquired value is the last argument to release.
+pub fn acquire(parent: anytype, inputs: anytype) !Scope(@TypeOf(parent), @TypeOf(inputs)) {
+    var scope = Scope(@TypeOf(parent), @TypeOf(inputs)).initWithParent(parent, inputs);
+    try scope.acquire();
+    return scope;
+}
+
+/// Acquire once per scope. The acquired value is the last argument to release.
 /// Both functions can request dependencies before their ordinary arguments.
-pub fn resource(comptime acquire: anytype, comptime release: anytype) Resource(acquire, release) {
+pub fn resource(comptime open: anytype, comptime close: anytype) Resource(open, close) {
     return .{};
 }
 
@@ -172,7 +190,10 @@ fn acquisitionOrder(bindings: []const type, types: []const type) []const usize {
     // Plain values are available from the start. Record prerequisites by slot.
     for (bindings, 0..) |B, i| {
         if (marked(B, .resource)) {
-            for (B.needs) |T| needs[i].set(assert.provider(types, T));
+            // Inherited dependencies are already acquired.
+            for (B.needs) |T| {
+                if (std.mem.indexOfScalar(type, types, T)) |slot| needs[i].set(slot);
+            }
         } else {
             ready.set(i);
         }

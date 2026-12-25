@@ -74,3 +74,15 @@ test "resource acquisition, failure and cleanup match handwritten defer" {
         }
     }
 }
+
+test "provided and per-item resources match handwritten cleanup" {
+    const di = cases.di;
+    for (inputs) |items| {
+        for ([_]u64{ 0, 7, 0xffffffffffffffff }) |seed| {
+            for ([_]u32{ 0, 1, 7, 0xffffffff }) |k| {
+                try expectEqual(di.provided(false, items, seed, k), di.provided(true, items, seed, k));
+                try expectEqual(di.perItem(false, items, seed, k), di.perItem(true, items, seed, k));
+            }
+        }
+    }
+}

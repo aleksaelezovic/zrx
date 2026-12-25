@@ -1,5 +1,6 @@
 //! A pipe describes a program at comptime. Each run owns its mutable state.
-const DI = @import("di.zig").DI;
+const env = @import("di.zig");
+const scopes = @import("pipe/scope.zig");
 const sources = @import("source.zig");
 const assert = @import("assert.zig");
 const transforms = @import("pipe/transform.zig");
@@ -12,6 +13,8 @@ pub const Emit = transforms.Emit;
 pub const transform = transforms.transform;
 pub const flatten = flattening.flatten;
 pub const pipe = sequences.pipe;
+pub const provide = scopes.provide;
+pub const using = scopes.using;
 pub const Paths = branches.Paths;
 pub const branch = branches.branch;
 pub const Case = routes.Case;
@@ -22,61 +25,50 @@ pub const route = routes.route;
 pub const Flow = enum { more, done };
 
 /// No downstream receiver. A sink still flushes.
-pub const End = struct {};
+pub const End = struct {
+    pub fn push(_: End, _: anytype) !Flow {
+        return .done;
+    }
+};
 
 pub const Pipe = union(enum) {
     transform: type,
+    scoped: type,
     flatten,
     pipe: []const Pipe,
     branch: Paths,
     route: []const Case,
 
-    /// Initialize an open instance with .init(&di). Pass a downstream receiver
-    /// to each push and close once with the last Flow, or .more for no input.
-    pub fn Instance(comptime self: Pipe, In: type) type {
-        return switch (self) {
-            .transform => |H| transforms.Transform(In, H),
-            .flatten => flattening.Flatten(In),
-            .pipe => |children| sequences.Sequence(In, children),
-            .branch => |paths| branches.Branch(In, paths),
-            .route => |cases| routes.Route(In, cases),
+    /// The receiver is stored by value. Pass a pointer to share an external sink.
+    /// Initialize with .init(&scope, out), then push until .done or exhaustion.
+    /// Call deinit() once to flush and release. On a failed push, call release()
+    /// instead to discard partial output. Neither call finalizes a supplied receiver.
+    pub fn Instance(comptime self: Pipe, In: type, Scope: type, Out: type) type {
+        const P = switch (self) {
+            .transform => |H| transforms.Transform(In, H, Out),
+            .flatten => flattening.Flatten(In, Out),
+            .pipe => |children| sequences.Sequence(In, children, Scope, Out),
+            .branch => |paths| branches.Branch(In, paths, Scope, Out),
+            .route => |cases| routes.Route(In, cases, Scope, Out),
+            .scoped => |S| S.Instance(In, Scope, Out),
         };
+        if (Out == End) assert.terminated(P.Output);
+        return P;
     }
 
-    /// Drive a terminated pipe manually using acquired dependencies. Stop
-    /// pushing on .done and close once before releasing the dependencies.
-    pub fn asRoot(comptime self: Pipe, In: type, di: anytype) Root(In, self) {
-        return .{ .instance = .init(di) };
-    }
-
-    /// Acquire dependencies before starting the source and release them after close.
-    pub fn run(comptime self: Pipe, input: anytype, deps: anytype) !void {
+    /// Acquire before starting the source. A failed source skips final emissions.
+    pub fn run(comptime self: Pipe, input: anytype, bindings: anytype) !void {
         const Source = @TypeOf(input);
         comptime assert.source(Source);
+        var scope = try env.acquire({}, bindings);
+        defer scope.release();
 
-        var di: DI(@TypeOf(deps)) = .init(deps);
-        try di.acquire();
-        defer di.release();
-
-        var root = self.asRoot(Source.Item, &di);
-        sources.run(input, &di, &root);
-        root.close();
+        const P = self.Instance(Source.Item, @TypeOf(scope), End);
+        var instance: P = try .init(&scope, .{});
+        sources.run(input, &scope, &instance) catch |err| {
+            instance.release();
+            return err;
+        };
+        try instance.deinit();
     }
 };
-
-fn Root(In: type, comptime p: Pipe) type {
-    const Instance = p.Instance(In);
-    assert.terminated(Instance.Output);
-
-    return struct {
-        instance: Instance,
-
-        pub fn push(self: *@This(), item: In) Flow {
-            return self.instance.push(item, End{});
-        }
-
-        pub fn close(self: *@This()) void {
-            self.instance.close(.done, End{});
-        }
-    };
-}

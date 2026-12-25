@@ -30,56 +30,72 @@ pub fn route(comptime cases: anytype) Pipe {
     return .{ .route = &list };
 }
 
-pub fn Route(In: type, comptime cases: []const Case) type {
+pub fn Route(In: type, comptime cases: []const Case, Scope: type, Out: type) type {
     assert.exhaustive(In, cases[cases.len - 1].predicate == null);
 
-    var types: [cases.len]type = undefined;
     var tests: []const type = &.{};
-    var output: ?type = null;
-    for (cases, 0..) |case, i| {
+    for (cases) |case| {
         if (case.predicate) |Test| {
             assert.predicate(Test.Result(&.{In}));
             tests = tests ++ [_]type{Test};
         }
-        types[i] = case.path.Instance(In);
-        const T = types[i].Output orelse continue;
-        if (output) |U| assert.routeOutput(U, T);
-        output = T;
     }
-    const Out = output;
-    const Children = @Tuple(&types);
     const Predicates = @Tuple(tests);
 
     return struct {
         const Self = @This();
-        pub const Output = Out;
+        const children_types = blk: {
+            var list: [cases.len]type = undefined;
+            for (cases, 0..) |case, i| {
+                const Receiver = if (case.path.Instance(In, Scope, void).Output == null) pipes.End else Join;
+                list[i] = case.path.Instance(In, Scope, Receiver);
+            }
+            break :blk list;
+        };
+        const Children = @Tuple(&children_types);
+        pub const Output = blk: {
+            var output: ?type = null;
+            for (children_types) |Child| {
+                const T = Child.Output orelse continue;
+                if (output) |U| assert.routeOutput(U, T);
+                output = T;
+            }
+            break :blk output;
+        };
 
+        out: Out,
         children: Children,
         predicates: Predicates,
         inputs: [cases.len]Flow = @splat(.more),
         // Draining stops predicate evaluation but still lets pending values through.
         state: enum { open, draining, closed } = .open,
 
-        pub fn init(di: anytype) Self {
+        pub fn init(scope: anytype, out: Out) !Self {
             return .{
-                .children = utils.initChildren(Children, di),
-                .predicates = di.bind(Predicates),
+                .out = out,
+                .children = try utils.initChildren(Children, scope),
+                .predicates = scope.bind(Predicates),
             };
         }
 
-        pub fn push(self: *Self, item: In, down: anytype) Flow {
+        pub fn release(self: *Self) void {
+            utils.releaseChildren(&self.children, self.children.len);
+        }
+
+        pub fn push(self: *Self, item: In) !Flow {
             if (self.state != .open) return .done;
             inline for (cases, 0..) |case, i| {
                 const matches = case.predicate == null or self.predicates[i].call(.{item});
-                if (matches) return self.matched(i, item, down);
+                if (matches) return self.matched(i, item);
             }
             return .more;
         }
 
-        fn matched(self: *Self, comptime i: usize, item: In, down: anytype) Flow {
+        fn matched(self: *Self, comptime i: usize, item: In) !Flow {
             // A stopped case still owns its matches.
             if (self.inputs[i] == .done) return .more;
-            self.inputs[i] = self.children[i].push(item, self.join(down));
+            if (children_types[i].Output != null) utils.out(Join, &self.children[i]).* = .{ .route = self };
+            self.inputs[i] = try self.children[i].push(item);
             if (self.state == .closed) return .done;
             if (self.inputs[i] == .more) return .more;
             for (self.inputs) |input| if (input == .more) return .more;
@@ -87,31 +103,27 @@ pub fn Route(In: type, comptime cases: []const Case) type {
             return .done;
         }
 
-        pub fn close(self: *Self, _: Flow, down: anytype) void {
-            inline for (&self.children, self.inputs) |*child, input| {
-                if (@TypeOf(down) == pipes.End or self.state == .closed)
-                    child.close(.done, pipes.End{})
-                else
-                    child.close(input, self.join(down));
+        pub fn flush(self: *Self, allow: bool) !void {
+            inline for (&self.children) |*child| {
+                if (@TypeOf(child.*).Output != null) utils.out(Join, child).* = .{ .route = self };
+                try child.flush(@TypeOf(child.*).Output == null or (allow and self.state != .closed));
             }
         }
 
-        fn join(self: *Self, down: anytype) Join(@TypeOf(down)) {
-            return .{ .down = down, .route = self };
+        pub fn deinit(self: *Self) !void {
+            defer self.release();
+            try self.flush(true);
         }
 
-        fn Join(Down: type) type {
-            return struct {
-                down: Down,
-                route: *Self,
+        const Join = struct {
+            route: *Self,
 
-                pub fn push(self: @This(), item: anytype) Flow {
-                    if (self.route.state == .closed) return .done;
-                    const flow = self.down.push(item);
-                    if (flow == .done) self.route.state = .closed;
-                    return flow;
-                }
-            };
-        }
+            pub fn push(self: @This(), item: anytype) !Flow {
+                if (self.route.state == .closed) return .done;
+                const flow = try self.route.out.push(item);
+                if (flow == .done) self.route.state = .closed;
+                return flow;
+            }
+        };
     };
 }

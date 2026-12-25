@@ -56,12 +56,13 @@ pub fn terminated(Item: ?type) void {
 }
 
 pub fn output(Apply: type, Flush: type) ?type {
-    if (Flush != void and Flush != Apply)
+    if (Apply != void and Flush != void and Flush != Apply)
         @compileError("flush must emit the same item type as apply");
-    if (Apply == void) return null;
-    if (@typeInfo(Apply) != .@"union" or !@hasDecl(Apply, "Item") or Apply != Emit(Apply.Item))
+    const Result = if (Apply == void) Flush else Apply;
+    if (Result == void) return null;
+    if (@typeInfo(Result) != .@"union" or !@hasDecl(Result, "Item") or Result != Emit(Result.Item))
         @compileError("a transform must return Emit(T) or void");
-    return Apply.Item;
+    return Result.Item;
 }
 
 // Elem also accepts types that cannot be iterated, such as optional slices.

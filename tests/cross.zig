@@ -38,3 +38,11 @@ export fn scaledTotal(ptr: [*]const u32, len: usize, k: u32) u64 {
     p.run(z.fromSlice(ptr[0..len]), .{Factor{ .value = k }}) catch unreachable;
     return result;
 }
+
+export fn scopedTotal(ptr: [*]const u32, len: usize) u64 {
+    const p = z.provide(.{Factor{ .value = 3 }}, .{
+        z.using(.{}, z.map(scale)), z.fold(0, add), z.forEach(store),
+    });
+    p.run(z.fromSlice(ptr[0..len]), .{}) catch unreachable;
+    return result;
+}

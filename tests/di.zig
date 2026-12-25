@@ -242,10 +242,10 @@ test "a source and a sink see the same resource and failure never starts the sou
         pub const Item = u32;
         index: u32 = 4,
 
-        pub fn run(db: DB, self: *@This(), out: anytype) void {
+        pub fn run(db: DB, self: *@This(), out: anytype) !void {
             db.trace.event('S');
             self.index += 1;
-            _ = out.push(self.index);
+            _ = try out.push(self.index);
         }
 
         fn consume(db: DB, value: u32) void {
@@ -275,7 +275,7 @@ test "a transform's unrelated init declaration is never a DI hook" {
 
 test "querying the output type of an open pipe needs no bindings" {
     const p = z.pipe(.{ z.map(scale), z.fold(1, accumulate) });
-    try std.testing.expect(p.Instance(u32).Output == u64);
+    try std.testing.expect(p.Instance(u32, void, void).Output == u64);
 }
 
 test "an allocated resource is shared by paths and released after both flushes" {
@@ -331,11 +331,11 @@ test "a manual root and an open instance borrow the same acquired resource" {
         try di.acquire();
         defer di.release();
 
-        var root = z.forEach(H.write).asRoot(u32, &di);
-        var stage: z.map(H.read).Instance(u32) = .init(&di);
-        const flow = stage.push(4, &root);
-        stage.close(flow, &root);
-        root.close();
+        var root: z.forEach(H.write).Instance(u32, @TypeOf(di), z.End) = try .init(&di, .{});
+        var stage: z.map(H.read).Instance(u32, @TypeOf(di), @TypeOf(&root)) = try .init(&di, &root);
+        _ = try stage.push(4);
+        try stage.deinit();
+        try root.deinit();
         try trace.check("AR5");
     }
     try trace.check("AR5a");

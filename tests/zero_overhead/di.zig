@@ -130,9 +130,9 @@ const Scaled = struct {
     pub const Item = u32;
     items: []const u32,
 
-    pub fn run(s: Scale, self: *const @This(), out: anytype) void {
+    pub fn run(s: Scale, self: *const @This(), out: anytype) !void {
         for (self.items) |x| {
-            if (out.push(scale(s, x)) == .done) break;
+            if (try out.push(scale(s, x)) == .done) break;
         }
     }
 };
@@ -175,4 +175,45 @@ pub fn branched(comptime library: bool, items: []const u32, k: u32, max: u32, bi
 
 export fn same_di_branch(ptr: [*]const u32, len: usize, k: u32, max: u32, bias: u64) u64 {
     return branched(with_zrx, ptr[0..len], k, max, bias);
+}
+
+fn adjusted(b: Bias, x: u32) u64 {
+    return b.value +% x;
+}
+
+pub fn provided(comptime library: bool, items: []const u32, seed: u64, k: u32) u64 {
+    var counter = Counter{ .value = seed };
+    const factor = Scale{ .factor = k };
+    if (library) {
+        const child = z.provide(.{z.resource(Counter.acquire, Counter.release)}, z.map(adjusted));
+        z.pipe(.{ child, z.forEach(Counter.record) }).run(z.fromSlice(items), .{ &counter, factor }) catch unreachable;
+    } else {
+        const bias = counter.acquire(factor);
+        defer counter.release(bias);
+        for (items) |x| counter.record(adjusted(bias, x));
+    }
+    return counter.value;
+}
+
+export fn same_provide(ptr: [*]const u32, len: usize, seed: u64, k: u32) u64 {
+    return provided(with_zrx, ptr[0..len], seed, k);
+}
+
+pub fn perItem(comptime library: bool, items: []const u32, seed: u64, k: u32) u64 {
+    var counter = Counter{ .value = seed };
+    const factor = Scale{ .factor = k };
+    if (library) {
+        const child = z.using(.{z.resource(Counter.acquire, Counter.release)}, z.map(adjusted));
+        z.pipe(.{ child, z.forEach(Counter.record) }).run(z.fromSlice(items), .{ &counter, factor }) catch unreachable;
+    } else {
+        for (items) |x| {
+            const bias = counter.acquire(factor);
+            defer counter.release(bias);
+            counter.record(adjusted(bias, x));
+        }
+    }
+    return counter.value;
+}
+export fn same_using(ptr: [*]const u32, len: usize, seed: u64, k: u32) u64 {
+    return perItem(with_zrx, ptr[0..len], seed, k);
 }

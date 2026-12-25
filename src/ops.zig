@@ -1,10 +1,11 @@
 //! Synchronous, typed push streams.
 const assert = @import("core/assert.zig");
 const pipes = @import("core/pipe.zig");
-const di = @import("core/di.zig");
+pub const di = @import("core/di.zig");
 const source = @import("core/source.zig");
 
 pub const Flow = pipes.Flow;
+pub const End = pipes.End;
 pub const Pipe = pipes.Pipe;
 pub const Emit = pipes.Emit;
 pub const DI = di.DI;
@@ -15,6 +16,8 @@ pub const resource = di.resource;
 pub const transform = pipes.transform;
 pub const flatten = pipes.flatten;
 pub const pipe = pipes.pipe;
+pub const provide = pipes.provide;
+pub const using = pipes.using;
 pub const branch = pipes.branch;
 pub const route = pipes.route;
 pub const when = pipes.when;
@@ -77,14 +80,13 @@ pub fn fold(comptime seed: anytype, comptime f: anytype) Pipe {
         reducer: Reducer,
         value: State = seed,
 
-        pub fn apply(self: *@This(), item: anytype) Emit(State) {
+        pub fn apply(self: *@This(), item: anytype) void {
             comptime {
                 assert.handled(@TypeOf(item), Input);
                 assert.foldResult(State, Reducer.Result(&.{ State, @TypeOf(item) }));
             }
 
             self.value = self.reducer.call(.{ self.value, item });
-            return .skip;
         }
 
         pub fn flush(self: *@This()) Emit(State) {

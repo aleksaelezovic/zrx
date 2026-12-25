@@ -64,19 +64,19 @@ test "once no path wants input a raw instance calls no more predicates" {
             return even(x);
         }
 
-        pub fn push(_: @This(), x: u32) z.Flow {
+        pub fn push(_: @This(), x: u32) !z.Flow {
             Log.save(x);
             return .more;
         }
     };
     Log.reset();
     const r = z.route(.{ z.when(H.check, z.take(1)), z.otherwise(z.take(1)) });
-    var instance: r.Instance(u32) = .init(&z.empty_di);
-    try equal(.more, instance.push(2, H{}));
-    try equal(.more, instance.push(4, H{}));
-    try equal(.done, instance.push(1, H{}));
-    try equal(.done, instance.push(3, H{}));
-    instance.close(.done, H{});
+    var instance: r.Instance(u32, @TypeOf(z.empty_di), H) = try .init(&z.empty_di, .{});
+    try equal(.more, try instance.push(2));
+    try equal(.more, try instance.push(4));
+    try equal(.done, try instance.push(1));
+    try equal(.done, try instance.push(3));
+    try instance.deinit();
     try equal(3, H.calls);
     try Log.check(&.{ 2, 1 });
 }
@@ -87,12 +87,12 @@ test "a stopped case waits for close while other cases emit" {
         z.when(even, .{ z.take(1), z.fold(0, sum) }),
         z.otherwise(z.map(plus)),
     });
-    var root = z.pipe(.{ r, z.forEach(Log.save) }).asRoot(u32, &z.empty_di);
-    try equal(.more, root.push(2));
-    try equal(.more, root.push(4));
-    try equal(.more, root.push(1));
+    var root: z.pipe(.{ r, z.forEach(Log.save) }).Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
+    try equal(.more, try root.push(2));
+    try equal(.more, try root.push(4));
+    try equal(.more, try root.push(1));
     try Log.check(&.{101});
-    root.close();
+    try root.deinit();
     try Log.check(&.{ 101, 2 });
     Log.reset();
     try z.pipe(.{ r, z.take(1), z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 2, 4, 1 }), .{});
@@ -103,14 +103,14 @@ test "reused paths stop independently and flush in case order" {
     Log.reset();
     const path = z.pipe(.{ z.take(2), z.fold(0, sum) });
     const r = z.route(.{ z.when(even, path), z.otherwise(path) });
-    var root = z.pipe(.{ r, z.forEach(Log.save) }).asRoot(u32, &z.empty_di);
+    var root: z.pipe(.{ r, z.forEach(Log.save) }).Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
 
-    try equal(.more, root.push(1));
-    try equal(.more, root.push(3));
-    try equal(.more, root.push(2));
-    try equal(.done, root.push(4));
+    try equal(.more, try root.push(1));
+    try equal(.more, try root.push(3));
+    try equal(.more, try root.push(2));
+    try equal(.done, try root.push(4));
     try equal(0, Log.n);
-    root.close();
+    try root.deinit();
     try Log.check(&.{ 6, 4 });
 }
 
@@ -129,13 +129,13 @@ test "terminal cases flush once in order after both stop" {
         z.when(even, .{ z.take(1), z.fold(7, sum), z.forEach(Log.save) }),
         z.otherwise(.{ z.take(1), z.fold(11, sum), z.forEach(Log.save) }),
     });
-    var root = r.asRoot(u32, &z.empty_di);
-    try equal(.more, root.push(1));
-    try equal(.more, root.push(3));
-    try equal(.done, root.push(2));
-    try equal(.done, root.push(4));
+    var root: r.Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
+    try equal(.more, try root.push(1));
+    try equal(.more, try root.push(3));
+    try equal(.done, try root.push(2));
+    try equal(.done, try root.push(4));
     try equal(0, Log.n);
-    root.close();
+    try root.deinit();
     try Log.check(&.{ 9, 12 });
 }
 
@@ -234,7 +234,7 @@ test "exhaust small inputs against a direct loop for local and shared stops" {
             for (0..6) |length| {
                 for (0..combinations) |code| {
                     Log.reset();
-                    var root = p.asRoot(u32, &z.empty_di);
+                    var root: p.Instance(u32, @TypeOf(z.empty_di), z.End) = try .init(&z.empty_di, .{});
                     var expected: [3]u32 = undefined;
                     var n: usize = 0;
                     var accepted: usize = 0;
@@ -255,14 +255,14 @@ test "exhaust small inputs against a direct loop for local and shared stops" {
                             }
                             done = n == limit or (accepted == 2 and n == 2);
                         }
-                        try equal(if (done) z.Flow.done else z.Flow.more, root.push(x));
+                        try equal(if (done) z.Flow.done else z.Flow.more, try root.push(x));
                     }
                     try Log.check(expected[0..n]);
                     if (n < limit) {
                         expected[n] = total;
                         n += 1;
                     }
-                    root.close();
+                    try root.deinit();
                     try Log.check(expected[0..n]);
                 }
                 combinations *= 3;

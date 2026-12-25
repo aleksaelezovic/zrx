@@ -39,6 +39,8 @@ pub const cases = .{
     .{ "di_missing", "missing dependency of type u64" },
     .{ "di_missing_raw", "missing dependency of type u64" },
     .{ "di_missing_root", "missing dependency of type u64" },
+    .{ "scoped_duplicate", "duplicate dependency of type u32" },
+    .{ "scoped_leak", "missing dependency of type u64" },
     .{ "di_duplicate", "duplicate dependency of type u32" },
     .{ "di_cycle", "circular resource dependencies" },
     .{ "di_release_needs", "missing dependency of type u16" },

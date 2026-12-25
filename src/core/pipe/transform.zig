@@ -3,7 +3,8 @@ const pipes = @import("../pipe.zig");
 const Pipe = pipes.Pipe;
 const Flow = pipes.Flow;
 
-/// A handler applies each item and may flush one final result at close.
+/// A handler applies each item and may flush one final result on deinit.
+/// For a flush-only emitter, apply returns void.
 /// Returning .last or .end from apply suppresses a later flush.
 pub fn transform(H: type) Pipe {
     comptime assert.transform(H);
@@ -11,44 +12,55 @@ pub fn transform(H: type) Pipe {
     return .{ .transform = H };
 }
 
-pub fn Transform(In: type, H: type) type {
+pub fn Transform(In: type, H: type, Out: type) type {
     const h: *H = undefined;
     const Apply = @TypeOf(h.apply(@as(In, undefined)));
     const Flush = if (@hasDecl(H, "flush")) @TypeOf(h.flush()) else void;
-    const Out = assert.output(Apply, Flush);
+    const ItemOut = assert.output(Apply, Flush);
+    const track = Apply != void and Flush != void;
 
     return struct {
-        pub const Output = Out;
+        pub const Output = ItemOut;
 
         handler: H,
+        out: Out,
+        stopped: if (track) bool else void = if (track) false else {},
 
-        pub fn init(di: anytype) @This() {
-            return .{ .handler = di.bind(H) };
+        pub fn init(scope: anytype, out: Out) !@This() {
+            return .{ .handler = scope.bind(H), .out = out };
         }
 
-        pub fn push(self: *@This(), item: In, down: anytype) Flow {
-            return emit(self.handler.apply(item), down);
+        pub fn push(self: *@This(), item: In) !Flow {
+            if (track and self.stopped) return .done;
+            const flow = try self.emit(self.handler.apply(item));
+            if (track and flow == .done) self.stopped = true;
+            return flow;
         }
 
-        pub fn close(self: *@This(), input: Flow, down: anytype) void {
+        pub fn flush(self: *@This(), allow: bool) !void {
             if (!@hasDecl(H, "flush")) return;
-            // A stopped emitter has no final value. A sink still flushes.
-            if (Out != null and (@TypeOf(down) == pipes.End or input == .done)) return;
-            _ = emit(self.handler.flush(), down);
+            if (Output != null and (!allow or (track and self.stopped))) return;
+            _ = try self.emit(self.handler.flush());
         }
-    };
-}
 
-fn emit(result: anytype, down: anytype) Flow {
-    if (@TypeOf(result) == void) return .more;
-    return switch (result) {
-        .skip => .more,
-        .one => |x| down.push(x),
-        .last => |x| {
-            _ = down.push(x);
-            return .done;
-        },
-        .end => .done,
+        inline fn emit(self: *@This(), result: anytype) !Flow {
+            if (@TypeOf(result) == void) return .more;
+            return switch (result) {
+                .skip => .more,
+                .one => |x| self.out.push(x),
+                .last => |x| {
+                    _ = try self.out.push(x);
+                    return .done;
+                },
+                .end => .done,
+            };
+        }
+
+        pub fn deinit(self: *@This()) !void {
+            try self.flush(true);
+        }
+
+        pub fn release(_: *@This()) void {}
     };
 }
 
