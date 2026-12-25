@@ -1,8 +1,15 @@
 const std = @import("std");
 const assert = @import("../assert.zig");
+const utils = @import("../utils.zig");
 const pipes = @import("../pipe.zig");
 const Pipe = pipes.Pipe;
 const Flow = pipes.Flow;
+
+pub fn pipe(comptime ops: anytype) Pipe {
+    comptime assert.pipe(@TypeOf(ops));
+
+    return .{ .pipe = utils.normalize(ops) };
+}
 
 pub fn Sequence(In: type, comptime children: []const Pipe) type {
     const stages = stageTypes(In, children);

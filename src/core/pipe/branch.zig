@@ -1,9 +1,27 @@
 const std = @import("std");
 const assert = @import("../assert.zig");
+const utils = @import("../utils.zig");
 const pipes = @import("../pipe.zig");
+const Pipe = pipes.Pipe;
 const Flow = pipes.Flow;
 
-pub fn Branch(In: type, comptime spec: pipes.Paths) type {
+pub const Paths = struct {
+    items: []const Pipe,
+    names: ?[]const [:0]const u8 = null,
+};
+
+/// Visit open paths in order. In a tuple, sinks consume their own items and
+/// the other paths emit one common type. A tuple of only sinks is terminal.
+/// Named paths must all emit and produce a tagged union keyed by field name.
+pub fn branch(comptime paths: anytype) Pipe {
+    comptime assert.branch(@TypeOf(paths));
+
+    if (@typeInfo(@TypeOf(paths)).@"struct".is_tuple)
+        return .{ .branch = .{ .items = utils.normalize(paths) } };
+    return .{ .branch = normalizeNamed(paths) };
+}
+
+pub fn Branch(In: type, comptime spec: Paths) type {
     const paths = spec.items;
     var types: [paths.len]type = undefined;
     for (paths, 0..) |path, i| types[i] = path.Instance(In);
@@ -78,4 +96,12 @@ fn Tagged(comptime names: []const [:0]const u8, comptime types: []const type) ty
     const Tag = std.math.IntFittingRange(0, names.len - 1);
     const Which = @Enum(Tag, .exhaustive, names, &std.simd.iota(Tag, names.len));
     return @Union(.auto, Which, names, &payloads, &@splat(.{}));
+}
+
+fn normalizeNamed(comptime paths: anytype) Paths {
+    const names = @typeInfo(@TypeOf(paths)).@"struct".field_names;
+    var children: [names.len]Pipe = undefined;
+    inline for (names, 0..) |name, i| children[i] = utils.asPipe(@field(paths, name));
+    const result = children;
+    return .{ .items = &result, .names = names };
 }

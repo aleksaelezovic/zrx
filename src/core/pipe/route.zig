@@ -1,9 +1,41 @@
 const std = @import("std");
 const assert = @import("../assert.zig");
+const utils = @import("../utils.zig");
 const pipes = @import("../pipe.zig");
+const Pipe = pipes.Pipe;
 const Flow = pipes.Flow;
 
-pub fn Route(In: type, comptime cases: []const pipes.Case) type {
+pub const Case = struct {
+    predicate: ?type,
+    path: Pipe,
+};
+
+/// Match an item with a bool predicate and pass it unchanged to the path.
+pub fn when(comptime predicate: anytype, comptime path: anytype) Case {
+    comptime _ = assert.handler(predicate, 1);
+
+    const Test = struct {
+        pub const call = predicate;
+    };
+    return .{ .predicate = Test, .path = utils.asPipe(path) };
+}
+
+/// The optional final case receives items that matched no predicate.
+pub fn otherwise(comptime path: anytype) Case {
+    return .{ .predicate = null, .path = utils.asPipe(path) };
+}
+
+/// The first matching case owns the item, even after that case stops.
+/// Unmatched items are dropped. Error items require an otherwise case.
+/// Sinks consume their own items. All emitting cases share one output type.
+pub fn route(comptime cases: anytype) Pipe {
+    comptime assert.route(cases);
+
+    const list: [cases.len]Case = cases;
+    return .{ .route = &list };
+}
+
+pub fn Route(In: type, comptime cases: []const Case) type {
     assert.exhaustive(In, cases[cases.len - 1].predicate == null);
 
     var types: [cases.len]type = undefined;

@@ -1,23 +1,26 @@
 //! A pipe describes a program at comptime. Each run owns its mutable state.
 const assert = @import("assert.zig");
 const transforms = @import("pipe/transform.zig");
-const Transform = transforms.Transform;
-const Flatten = @import("pipe/flatten.zig").Flatten;
-const Sequence = @import("pipe/sequence.zig").Sequence;
-const Branch = @import("pipe/branch.zig").Branch;
-const Route = @import("pipe/route.zig").Route;
+const flattening = @import("pipe/flatten.zig");
+const sequences = @import("pipe/sequence.zig");
+const branches = @import("pipe/branch.zig");
+const routes = @import("pipe/route.zig");
 
 pub const Emit = transforms.Emit;
+pub const transform = transforms.transform;
+pub const flatten = flattening.flatten;
+pub const pipe = sequences.pipe;
+pub const Paths = branches.Paths;
+pub const branch = branches.branch;
+pub const Case = routes.Case;
+pub const when = routes.when;
+pub const otherwise = routes.otherwise;
+pub const route = routes.route;
 
 pub const Flow = enum { more, done };
 
 /// No downstream receiver. A sink still flushes.
 pub const End = struct {};
-
-pub const Paths = struct {
-    items: []const Pipe,
-    names: ?[]const [:0]const u8 = null,
-};
 
 pub const Pipe = union(enum) {
     transform: type,
@@ -30,11 +33,11 @@ pub const Pipe = union(enum) {
     /// once with the last returned Flow, or .more if no items were pushed.
     pub fn Instance(comptime self: Pipe, In: type) type {
         return switch (self) {
-            .transform => |H| Transform(In, H),
-            .flatten => Flatten(In),
-            .pipe => |children| Sequence(In, children),
-            .branch => |paths| Branch(In, paths),
-            .route => |cases| Route(In, cases),
+            .transform => |H| transforms.Transform(In, H),
+            .flatten => flattening.Flatten(In),
+            .pipe => |children| sequences.Sequence(In, children),
+            .branch => |paths| branches.Branch(In, paths),
+            .route => |cases| routes.Route(In, cases),
         };
     }
 
@@ -72,82 +75,4 @@ fn Root(In: type, comptime p: Pipe) type {
             self.instance.close(.done, End{});
         }
     };
-}
-
-/// A handler applies each item and may flush one final result at close.
-/// Returning .last or .end from apply suppresses a later flush.
-pub fn transform(H: type) Pipe {
-    comptime assert.transform(H);
-
-    return .{ .transform = H };
-}
-
-pub fn flatten() Pipe {
-    return .flatten;
-}
-
-pub fn pipe(comptime ops: anytype) Pipe {
-    comptime assert.pipe(@TypeOf(ops));
-
-    return .{ .pipe = normalize(ops) };
-}
-
-/// Visit open paths in order. In a tuple, sinks consume their own items and
-/// the other paths emit one common type. A tuple of only sinks is terminal.
-/// Named paths must all emit and produce a tagged union keyed by field name.
-pub fn branch(comptime paths: anytype) Pipe {
-    comptime assert.branch(@TypeOf(paths));
-
-    if (@typeInfo(@TypeOf(paths)).@"struct".is_tuple)
-        return .{ .branch = .{ .items = normalize(paths) } };
-    return .{ .branch = normalizeNamed(paths) };
-}
-
-pub const Case = struct {
-    predicate: ?type,
-    path: Pipe,
-};
-
-/// Match an item with a bool predicate and pass it unchanged to the path.
-pub fn when(comptime predicate: anytype, comptime path: anytype) Case {
-    comptime _ = assert.handler(predicate, 1);
-
-    const Test = struct {
-        pub const call = predicate;
-    };
-    return .{ .predicate = Test, .path = asPipe(path) };
-}
-
-/// The optional final case receives items that matched no predicate.
-pub fn otherwise(comptime path: anytype) Case {
-    return .{ .predicate = null, .path = asPipe(path) };
-}
-
-/// The first matching case owns the item, even after that case stops.
-/// Unmatched items are dropped. Error items require an otherwise case.
-/// Sinks consume their own items. All emitting cases share one output type.
-pub fn route(comptime cases: anytype) Pipe {
-    comptime assert.route(cases);
-
-    const list: [cases.len]Case = cases;
-    return .{ .route = &list };
-}
-
-fn normalize(comptime ops: anytype) []const Pipe {
-    var children: [ops.len]Pipe = undefined;
-    inline for (ops, 0..) |op, i| children[i] = asPipe(op);
-    const result = children;
-    return &result;
-}
-
-fn normalizeNamed(comptime paths: anytype) Paths {
-    const names = @typeInfo(@TypeOf(paths)).@"struct".field_names;
-    var children: [names.len]Pipe = undefined;
-    inline for (names, 0..) |name, i| children[i] = asPipe(@field(paths, name));
-    const result = children;
-    return .{ .items = &result, .names = names };
-}
-
-fn asPipe(comptime op: anytype) Pipe {
-    return if (@TypeOf(op) == Pipe) op else pipe(op);
 }

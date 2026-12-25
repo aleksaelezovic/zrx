@@ -1,5 +1,11 @@
 const assert = @import("../assert.zig");
-const Flow = @import("../pipe.zig").Flow;
+const pipes = @import("../pipe.zig");
+const Pipe = pipes.Pipe;
+const Flow = pipes.Flow;
+
+pub fn flatten() Pipe {
+    return .flatten;
+}
 
 pub fn Flatten(In: type) type {
     return struct {

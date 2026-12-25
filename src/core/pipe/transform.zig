@@ -1,6 +1,15 @@
 const assert = @import("../assert.zig");
 const pipes = @import("../pipe.zig");
+const Pipe = pipes.Pipe;
 const Flow = pipes.Flow;
+
+/// A handler applies each item and may flush one final result at close.
+/// Returning .last or .end from apply suppresses a later flush.
+pub fn transform(H: type) Pipe {
+    comptime assert.transform(H);
+
+    return .{ .transform = H };
+}
 
 pub fn Transform(In: type, H: type) type {
     const h: *H = undefined;
