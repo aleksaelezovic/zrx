@@ -2,8 +2,9 @@
 pub const cases = .{
     .{ "pipe_empty", "pipe expects a tuple of at least one pipe, found @TypeOf(.{})" },
     .{ "not_a_pipe", "expected a pipe or a tuple of pipes, found fn (u32) u32" },
-    .{ "run_without_source", "run expects a source first, such as fromSlice(items), found *const [3]u32" },
+    .{ "run_without_source", "run expects a source, such as fromSlice(items), found *const [3]u32" },
     .{ "run_without_sink", "end the pipe with forEach" },
+    .{ "root_without_sink", "end the pipe with forEach" },
     .{ "after_sink", "nothing can follow a sink" },
     .{ "handler_not_function", "expected a handler function, found comptime_int" },
     .{ "map_void", "map expects a handler that returns a value: use forEach for an effect" },

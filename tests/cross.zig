@@ -16,6 +16,6 @@ fn store(value: u64) void {
 
 export fn total(ptr: [*]const u32, len: usize) u64 {
     const first = z.pipe(.{ z.filter(even), z.take(2) });
-    z.run(z.fromSlice(ptr[0..len]), z.pipe(.{ first, z.fold(0, add), z.forEach(store) }));
+    z.pipe(.{ first, z.fold(0, add), z.forEach(store) }).run(z.fromSlice(ptr[0..len]));
     return result;
 }

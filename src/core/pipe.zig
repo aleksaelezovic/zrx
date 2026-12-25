@@ -15,6 +15,24 @@ pub const Pipe = union(enum) {
             .pipe => |children| Sequence(In, children),
         };
     }
+
+    /// Drive a terminated pipe manually. Stop pushing on .done and call
+    /// finish() once, even after an early stop or with no input.
+    pub fn asRoot(comptime self: Pipe, In: type) Root(In, self) {
+        return .{};
+    }
+
+    /// Run a fresh instance of this pipe and flush its final values.
+    pub fn run(comptime self: Pipe, input: anytype) void {
+        const Source = @TypeOf(input);
+        comptime assert.source(Source);
+
+        var source = input;
+        var root = self.asRoot(Source.Item);
+
+        source.run(&root);
+        root.finish();
+    }
 };
 
 pub fn Emit(T: type) type {
@@ -47,17 +65,6 @@ pub fn pipe(comptime ops: anytype) Pipe {
     return .{ .pipe = &result };
 }
 
-pub fn run(input: anytype, comptime p: Pipe) void {
-    const Source = @TypeOf(input);
-    comptime assert.source(Source);
-
-    var source = input;
-    var root: Root(Source.Item, p) = .{};
-
-    source.run(&root);
-    root.finish();
-}
-
 // A terminated pipe has no downstream receiver.
 const End = struct {};
 
@@ -72,7 +79,7 @@ fn Root(In: type, comptime p: Pipe) type {
             return self.instance.push(item, End{});
         }
 
-        fn finish(self: *@This()) void {
+        pub fn finish(self: *@This()) void {
             self.instance.finish(End{});
         }
     };

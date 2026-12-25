@@ -12,7 +12,6 @@ pub const flatten = pipes.flatten;
 pub const pipe = pipes.pipe;
 
 pub const fromSlice = source.fromSlice;
-pub const run = pipes.run;
 
 pub fn map(comptime f: anytype) Pipe {
     const Input = assert.handler(f, 1)[0];

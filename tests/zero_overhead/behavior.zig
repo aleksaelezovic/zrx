@@ -20,6 +20,10 @@ test "map, filter, take and fold match their handwritten loops" {
     }
 }
 
+test "manual push and finish match the handwritten loop" {
+    for (inputs) |items| try expectEqual(cases.manual(false, items), cases.manual(true, items));
+}
+
 test "flatten on slices and arrays, including arrays produced by map" {
     const slices = [_][]const []const u32{ &.{}, &.{&.{}}, &inputs };
     for (slices) |rows| try expectEqual(cases.flattened(false, rows), cases.flattened(true, rows));

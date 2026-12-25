@@ -25,7 +25,7 @@ const total = z.pipe(.{ z.fold(0, add), z.forEach(store) });
 
 pub fn mapFilter(comptime library: bool, items: []const u32) u64 {
     if (library) {
-        z.run(z.fromSlice(items), z.pipe(.{ transformed, total }));
+        z.pipe(.{ transformed, total }).run(z.fromSlice(items));
         return result;
     }
     var sum: u64 = 0;
@@ -42,7 +42,7 @@ export fn same_map_filter(ptr: [*]const u32, len: usize) u64 {
 
 pub fn first(comptime library: bool, items: []const u32, comptime limit: usize) u64 {
     if (library) {
-        z.run(z.fromSlice(items), z.pipe(.{ transformed, z.take(limit), total }));
+        z.pipe(.{ transformed, z.take(limit), total }).run(z.fromSlice(items));
         return result;
     }
     var sum: u64 = 0;
@@ -62,9 +62,25 @@ export fn same_take(ptr: [*]const u32, len: usize) u64 {
     return first(with_zrx, ptr[0..len], 2);
 }
 
+pub fn manual(comptime library: bool, items: []const u32) u64 {
+    if (!library) return first(false, items, 3);
+
+    const p = z.pipe(.{ transformed, z.take(3), total });
+    var root = p.asRoot(u32);
+    for (items) |item| {
+        if (root.push(item) == .done) break;
+    }
+    root.finish();
+    return result;
+}
+
+export fn same_manual(ptr: [*]const u32, len: usize) u64 {
+    return manual(with_zrx, ptr[0..len]);
+}
+
 pub fn flattened(comptime library: bool, rows: anytype) u64 {
     if (library) {
-        z.run(z.fromSlice(rows), z.pipe(.{ z.flatten(), total }));
+        z.pipe(.{ z.flatten(), total }).run(z.fromSlice(rows));
         return result;
     }
     var sum: u64 = 0;
@@ -88,7 +104,7 @@ fn makeRow(value: u32) [3]u32 {
 
 pub fn arrays(comptime library: bool, items: []const u32) u64 {
     if (library) {
-        z.run(z.fromSlice(items), z.pipe(.{ z.filter(even), z.map(makeRow), z.flatten(), total }));
+        z.pipe(.{ z.filter(even), z.map(makeRow), z.flatten(), total }).run(z.fromSlice(items));
         return result;
     }
     var sum: u64 = 0;
@@ -113,7 +129,7 @@ fn addWide(acc: u64, x: u64) u64 {
 pub fn finished(comptime library: bool, items: []const u32) u64 {
     if (library) {
         const child = z.pipe(.{ z.fold(7, add), z.take(1) });
-        z.run(z.fromSlice(items), z.pipe(.{ child, z.fold(10, addWide), z.forEach(store) }));
+        z.pipe(.{ child, z.fold(10, addWide), z.forEach(store) }).run(z.fromSlice(items));
         return result;
     }
     var sum: u64 = 7;

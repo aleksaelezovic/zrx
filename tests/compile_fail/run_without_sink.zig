@@ -6,5 +6,5 @@ fn double(x: u32) u32 {
 
 test {
     const src = z.fromSlice(&[_]u32{ 1, 2, 3 });
-    z.run(src, z.map(double));
+    z.map(double).run(src);
 }

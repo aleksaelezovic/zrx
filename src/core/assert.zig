@@ -17,7 +17,7 @@ pub fn transform(H: type) void {
 
 pub fn source(Source: type) void {
     if (!std.meta.hasFn(Source, "run") or !@hasDecl(Source, "Item"))
-        @compileError("run expects a source first, such as fromSlice(items), found " ++ @typeName(Source));
+        @compileError("run expects a source, such as fromSlice(items), found " ++ @typeName(Source));
 }
 
 pub fn input(Item: ?type) type {
