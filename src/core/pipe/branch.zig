@@ -13,32 +13,30 @@ pub fn Branch(In: type, comptime spec: pipes.Paths) type {
     return struct {
         const Self = @This();
         pub const Output = Out;
-        pub const has_children = true;
 
         children: Children = std.mem.zeroInit(Children, .{}),
-        live: [paths.len]bool = @splat(true),
+        inputs: [paths.len]Flow = @splat(.more),
         downstream_done: bool = false,
 
         pub fn push(self: *Self, item: In, down: anytype) Flow {
             if (self.downstream_done) return .done;
             var flow: Flow = .done;
-            inline for (&self.children, &self.live, 0..) |*child, *live, i| {
-                if (live.*) {
-                    live.* = child.push(item, self.join(i, down)) == .more;
+            inline for (&self.children, &self.inputs, 0..) |*child, *input, i| {
+                if (input.* == .more) {
+                    input.* = child.push(item, self.join(i, down));
                     if (self.downstream_done) return .done;
-                    if (live.*) flow = .more;
+                    if (input.* == .more) flow = .more;
                 }
             }
             return flow;
         }
 
-        pub fn finish(self: *Self, down: anytype) void {
-            inline for (&self.children, self.live, 0..) |*child, live, i| {
-                const stopped = !live and !@TypeOf(child.*).has_children;
-                if (@TypeOf(down) == pipes.End or self.downstream_done or stopped)
-                    child.finish(pipes.End{})
+        pub fn close(self: *Self, _: Flow, down: anytype) void {
+            inline for (&self.children, 0..) |*child, i| {
+                if (@TypeOf(down) == pipes.End or self.downstream_done)
+                    child.close(.done, pipes.End{})
                 else
-                    child.finish(self.join(i, down));
+                    child.close(self.inputs[i], self.join(i, down));
             }
         }
 

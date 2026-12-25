@@ -5,12 +5,11 @@ const Flow = pipes.Flow;
 pub fn Transform(In: type, H: type) type {
     const h: *H = undefined;
     const Apply = @TypeOf(h.apply(@as(In, undefined)));
-    const Finish = if (@hasDecl(H, "finish")) @TypeOf(h.finish()) else void;
-    const Out = assert.output(Apply, Finish);
+    const Flush = if (@hasDecl(H, "flush")) @TypeOf(h.flush()) else void;
+    const Out = assert.output(Apply, Flush);
 
     return struct {
         pub const Output = Out;
-        pub const has_children = false;
 
         handler: H = .{},
 
@@ -18,10 +17,11 @@ pub fn Transform(In: type, H: type) type {
             return emit(self.handler.apply(item), down);
         }
 
-        pub fn finish(self: *@This(), down: anytype) void {
-            if (!@hasDecl(H, "finish")) return;
-            if (Out != null and @TypeOf(down) == pipes.End) return;
-            _ = emit(self.handler.finish(), down);
+        pub fn close(self: *@This(), input: Flow, down: anytype) void {
+            if (!@hasDecl(H, "flush")) return;
+            // A stopped emitter has no final value. A sink still flushes.
+            if (Out != null and (@TypeOf(down) == pipes.End or input == .done)) return;
+            _ = emit(self.handler.flush(), down);
         }
     };
 }

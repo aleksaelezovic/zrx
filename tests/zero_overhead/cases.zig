@@ -70,7 +70,7 @@ pub fn manual(comptime library: bool, items: []const u32) u64 {
     for (items) |item| {
         if (root.push(item) == .done) break;
     }
-    root.finish();
+    root.close();
     return result;
 }
 
@@ -125,8 +125,8 @@ fn addWide(acc: u64, x: u64) u64 {
     return acc +% x;
 }
 
-// The first fold's finish closes take. The second fold still has to flush.
-pub fn finished(comptime library: bool, items: []const u32) u64 {
+// The first fold's flush closes take. The second fold still has to flush.
+pub fn flushed(comptime library: bool, items: []const u32) u64 {
     if (library) {
         const child = z.pipe(.{ z.fold(7, add), z.take(1) });
         z.pipe(.{ child, z.fold(10, addWide), z.forEach(store) }).run(z.fromSlice(items));
@@ -137,8 +137,8 @@ pub fn finished(comptime library: bool, items: []const u32) u64 {
     return sum +% 10;
 }
 
-export fn same_finish(ptr: [*]const u32, len: usize) u64 {
-    return finished(with_zrx, ptr[0..len]);
+export fn same_flush(ptr: [*]const u32, len: usize) u64 {
+    return flushed(with_zrx, ptr[0..len]);
 }
 
 var other: u64 = 0;

@@ -21,6 +21,8 @@ pub fn branch(Paths: type) void {
 pub fn transform(H: type) void {
     if (@typeInfo(H) != .@"struct" or !@hasDecl(H, "apply"))
         @compileError("transform requires a struct with an apply method");
+    if (std.meta.hasFn(H, "finish") and !@hasDecl(H, "flush"))
+        @compileError("transform handlers use flush() instead of finish()");
 }
 
 pub fn source(Source: type) void {
@@ -36,9 +38,9 @@ pub fn terminated(Item: ?type) void {
     if (Item != null) @compileError("end the pipe with forEach");
 }
 
-pub fn output(Apply: type, Finish: type) ?type {
-    if (Finish != void and Finish != Apply)
-        @compileError("finish must emit the same item type as apply");
+pub fn output(Apply: type, Flush: type) ?type {
+    if (Flush != void and Flush != Apply)
+        @compileError("flush must emit the same item type as apply");
     if (Apply == void) return null;
     if (@typeInfo(Apply) != .@"union" or !@hasDecl(Apply, "Item") or Apply != Emit(Apply.Item))
         @compileError("a transform must return Emit(T) or void");

@@ -73,7 +73,7 @@ pub fn fold(comptime seed: anytype, comptime reducer: anytype) Pipe {
             return .skip;
         }
 
-        pub fn finish(self: *@This()) Emit(State) {
+        pub fn flush(self: *@This()) Emit(State) {
             return .{ .one = self.value };
         }
     });

@@ -37,7 +37,7 @@ test "a nested pipeline widens the item and reuses fresh state" {
     try std.testing.expectEqual(6, H.calls);
 }
 
-test "take zero and an empty source both finish the downstream fold once" {
+test "take zero and an empty source both flush the downstream fold once" {
     const H = struct {
         var results: usize = 0;
         fn save(x: u64) void {
@@ -90,23 +90,23 @@ test "generic callbacks and optional null items" {
     try std.testing.expectEqual(2, H.received);
 }
 
-test "a downstream stop suppresses an earlier pending finish" {
+test "a downstream stop suppresses an pending upstream flush" {
     const H = struct {
-        var finished = false;
+        var flushed = false;
         pub fn apply(_: *@This(), item: u32) z.Emit(u32) {
             return .{ .one = item };
         }
-        pub fn finish(_: *@This()) z.Emit(u32) {
-            finished = true;
+        pub fn flush(_: *@This()) z.Emit(u32) {
+            flushed = true;
             return .skip;
         }
         fn discard(_: u32) void {}
     };
     z.pipe(.{ z.transform(H), z.take(1), z.forEach(H.discard) }).run(z.fromSlice(&[_]u32{1}));
-    try std.testing.expect(!H.finished);
+    try std.testing.expect(!H.flushed);
 }
 
-test "a finish can stop the chain and still flush the next fold" {
+test "a flush can stop the chain and still flush the next fold" {
     const H = struct {
         var total: u64 = 0;
         fn sum(a: u64, b: u64) u64 {
@@ -139,7 +139,7 @@ test "a stopped source stays stopped and the fold flushes after the source retur
         pub const Item = u32;
         var sent: u32 = 0;
         var after_stop: z.Flow = .more;
-        var before_finish: u64 = 0;
+        var before_close: u64 = 0;
 
         pub fn run(_: @This(), out: anytype) void {
             while (sent < 5) {
@@ -147,7 +147,7 @@ test "a stopped source stays stopped and the fold flushes after the source retur
                 if (out.push(sent) == .done) break;
             }
             after_stop = out.push(42);
-            before_finish = total;
+            before_close = total;
         }
 
         var total: u64 = 0;
@@ -159,7 +159,7 @@ test "a stopped source stays stopped and the fold flushes after the source retur
     p.run(Counter{});
     try std.testing.expectEqual(2, Counter.sent);
     try std.testing.expectEqual(.done, Counter.after_stop);
-    try std.testing.expectEqual(0, Counter.before_finish);
+    try std.testing.expectEqual(0, Counter.before_close);
     try std.testing.expectEqual(3, Counter.total);
 }
 
@@ -191,7 +191,7 @@ test "map and flatten expand each item into a pair and stop inside the next pair
     try std.testing.expectEqual(14, H.result);
 }
 
-test "fold emits one array on finish and flatten expands it" {
+test "fold emits one array on close and flatten expands it" {
     const H = struct {
         fn lastTwo(pair: [2]u32, x: u32) [2]u32 {
             return .{ pair[1], x };
@@ -233,13 +233,13 @@ test "a single stage is a runnable pipe" {
     try std.testing.expectEqual(6, H.received);
 }
 
-test "a stop in a sibling group suppresses an earlier finish but flushes both later folds" {
+test "a stop in a sibling group suppresses an earlier flush but flushes both later folds" {
     const H = struct {
         var result: u64 = 0;
         pub fn apply(_: *@This(), x: u32) z.Emit(u32) {
             return .{ .one = x };
         }
-        pub fn finish(_: *@This()) z.Emit(u32) {
+        pub fn flush(_: *@This()) z.Emit(u32) {
             @panic("an earlier stage was already closed");
         }
         fn plus(a: u64, b: u64) u64 {
@@ -256,7 +256,7 @@ test "a stop in a sibling group suppresses an earlier finish but flushes both la
     try std.testing.expectEqual(28, H.result);
 }
 
-test "a flattened group stops inside a row when a sibling finishes" {
+test "a flattened group stops inside a row when a sibling stops" {
     const H = struct {
         var result: u64 = 0;
         fn save(x: u64) void {
@@ -287,14 +287,14 @@ test "an early stop inside the first child leaves both folds due exactly once" {
     try std.testing.expectEqual(112, H.sum);
 }
 
-test "finishing one child can advance the stop into a later sibling" {
+test "flushing one child can advance the stop into a later sibling" {
     const H = struct {
         var result: u64 = 0;
         pub fn apply(_: *@This(), x: u64) z.Emit(u64) {
             return .{ .one = x };
         }
-        pub fn finish(_: *@This()) z.Emit(u64) {
-            @panic("the second stop must suppress this finish");
+        pub fn flush(_: *@This()) z.Emit(u64) {
+            @panic("the second stop must suppress this flush");
         }
         fn plus(a: u64, b: u64) u64 {
             return a + b;
@@ -310,24 +310,24 @@ test "finishing one child can advance the stop into a later sibling" {
     try std.testing.expectEqual(17, H.result);
 }
 
-test "a transform can finish with skip, end or a final row" {
+test "a transform can flush with skip, end or a final row" {
     const H = struct {
         const Row = [2]u32;
         var final: z.Emit(Row) = .skip;
         var total: u64 = 0;
-        var finishes: usize = 0;
+        var saves: usize = 0;
 
         pub fn apply(_: *@This(), _: u32) z.Emit(Row) {
             return .skip;
         }
 
-        pub fn finish(_: *@This()) z.Emit(Row) {
+        pub fn flush(_: *@This()) z.Emit(Row) {
             return final;
         }
 
         fn save(x: u64) void {
             total += x;
-            finishes += 1;
+            saves += 1;
         }
     };
     const p = z.pipe(.{ z.transform(H), .{ z.flatten(), z.fold(10, add) }, z.forEach(H.save) });
@@ -337,11 +337,11 @@ test "a transform can finish with skip, end or a final row" {
     p.run(source);
     H.final = .{ .last = .{ 1, 2 } };
     p.run(source);
-    try std.testing.expectEqual(3, H.finishes);
+    try std.testing.expectEqual(3, H.saves);
     try std.testing.expectEqual(33, H.total);
 }
 
-test "a custom terminal finishes after the final item exactly once" {
+test "a custom terminal flushes after the final item exactly once" {
     const Sink = struct {
         value: u64 = 0,
         var total: u64 = 0;
@@ -351,7 +351,7 @@ test "a custom terminal finishes after the final item exactly once" {
             self.value = x;
         }
 
-        pub fn finish(self: *@This()) void {
+        pub fn flush(self: *@This()) void {
             total += self.value;
             calls += 1;
         }
@@ -424,7 +424,7 @@ test "each pipe variant can run as an open pipe instance" {
     try std.testing.expectEqual(.more, instance.push(2, &out));
     try std.testing.expectEqual(.done, instance.push(3, &out));
     try std.testing.expectEqual(0, out.sum);
-    instance.finish(&out);
+    instance.close(.done, &out);
     try std.testing.expectEqual(13, out.sum);
 
     try std.testing.expectEqual(@sizeOf(u64), @sizeOf(z.fold(0, add).Instance(u32)));
@@ -432,14 +432,52 @@ test "each pipe variant can run as an open pipe instance" {
     var map: z.map(square).Instance(u32) = .{};
     try std.testing.expectEqual(0, @sizeOf(@TypeOf(map)));
     try std.testing.expectEqual(.more, map.push(4, &out));
-    map.finish(&out);
+    map.close(.more, &out);
     try std.testing.expectEqual(29, out.sum);
 
     var flatten: z.flatten().Instance([2]u32) = .{};
     try std.testing.expectEqual(0, @sizeOf(@TypeOf(flatten)));
     try std.testing.expectEqual(.more, flatten.push(.{ 1, 2 }, &out));
-    flatten.finish(&out);
+    flatten.close(.more, &out);
     try std.testing.expectEqual(32, out.sum);
+}
+
+test "a bare transform uses the last push result to decide whether to flush" {
+    const H = struct {
+        pub fn apply(_: *@This(), x: u32) z.Emit(u32) {
+            return switch (x) {
+                0 => .end,
+                1 => .{ .last = x },
+                else => .{ .one = x },
+            };
+        }
+
+        pub fn flush(_: *@This()) z.Emit(u32) {
+            return .{ .one = 10 };
+        }
+    };
+    const Out = struct {
+        sum: u32 = 0,
+
+        pub fn push(self: *@This(), x: u32) z.Flow {
+            self.sum += x;
+            return if (x == 2) .done else .more;
+        }
+    };
+    const Instance = z.transform(H).Instance(u32);
+    // End, last, downstream stop, then an open receiver.
+    for ([_]u32{ 0, 1, 2, 3 }, [_]u32{ 0, 1, 2, 13 }) |item, expected| {
+        var stage: Instance = .{};
+        var out: Out = .{};
+        const flow = stage.push(item, &out);
+        stage.close(flow, &out);
+        try std.testing.expectEqual(expected, out.sum);
+    }
+
+    var empty: Instance = .{};
+    var out: Out = .{};
+    empty.close(.more, &out);
+    try std.testing.expectEqual(10, out.sum);
 }
 
 test "an open pipe respects a downstream stop during push" {
@@ -456,11 +494,11 @@ test "an open pipe respects a downstream stop during push" {
     var out: Out = .{};
     try std.testing.expectEqual(.done, instance.push(.{ 2, 3 }, &out));
     try std.testing.expectEqual(.done, instance.push(.{ 4, 5 }, &out));
-    instance.finish(&out);
+    instance.close(.done, &out);
     try std.testing.expectEqual(4, out.received);
 }
 
-test "a manual root stops early and flushes its downstream fold on finish" {
+test "a manual root stops early and flushes its downstream fold on close" {
     const H = struct {
         var result: ?u64 = null;
 
@@ -474,7 +512,7 @@ test "a manual root stops early and flushes its downstream fold on finish" {
     try std.testing.expectEqual(.more, root.push(2));
     try std.testing.expectEqual(.done, root.push(3));
     try std.testing.expectEqual(null, H.result);
-    root.finish();
+    root.close();
     try std.testing.expectEqual(15, H.result.?);
 }
 
@@ -495,10 +533,10 @@ test "manual roots from the same pipe keep independent state" {
 
     try std.testing.expectEqual(.more, a.push(2));
     try std.testing.expectEqual(.more, b.push(7));
-    empty.finish();
-    b.finish();
+    empty.close();
+    b.close();
     try std.testing.expectEqual(.more, a.push(3));
-    a.finish();
+    a.close();
 
     try std.testing.expectEqual(3, H.count);
     try std.testing.expectEqualSlices(u64, &.{ 1, 8, 6 }, &H.results);
@@ -513,14 +551,14 @@ test "a single terminal transform can be driven manually" {
             self.total += item;
         }
 
-        pub fn finish(self: *@This()) void {
+        pub fn flush(self: *@This()) void {
             result = self.total;
         }
     };
     var root = z.transform(Sink).asRoot(u32);
     try std.testing.expectEqual(.more, root.push(5));
     try std.testing.expectEqual(null, Sink.result);
-    root.finish();
+    root.close();
     try std.testing.expectEqual(5, Sink.result.?);
 }
 
@@ -539,11 +577,11 @@ test "terminal branch visits live paths in order and stops after the last" {
     try std.testing.expectEqual(.more, root.push(2));
     try std.testing.expectEqual(.more, root.push(3));
     try std.testing.expectEqual(.done, root.push(4));
-    root.finish();
+    root.close();
     try std.testing.expectEqualSlices(u32, &.{ 4, 2, 3, 4 }, &H.log);
 }
 
-test "a branch in a sequence flushes every stopped path in order on finish" {
+test "a branch in a sequence flushes every stopped path in order on close" {
     const H = struct {
         var results: [2]u64 = undefined;
         var count: usize = 0;
@@ -559,7 +597,7 @@ test "a branch in a sequence flushes every stopped path in order on finish" {
     try std.testing.expectEqual(.more, root.push(2));
     try std.testing.expectEqual(.done, root.push(3));
     try std.testing.expectEqual(0, H.count);
-    root.finish();
+    root.close();
     try std.testing.expectEqual(2, H.count);
     try std.testing.expectEqualSlices(u64, &.{ 13, 4 }, &H.results);
 }
@@ -628,7 +666,7 @@ test "a local sink keeps receiving after its emitting sibling stops" {
     try std.testing.expectEqual(6, H.forwarded);
 }
 
-test "two early paths flush in order at finish and the shared fold finishes once" {
+test "two early paths flush in order at close and the shared fold flushes once" {
     const H = struct {
         var result: u64 = 0;
         var calls: usize = 0;
@@ -646,7 +684,7 @@ test "two early paths flush in order at finish and the shared fold finishes once
     try std.testing.expectEqual(.more, root.push(2));
     try std.testing.expectEqual(.done, root.push(3));
     try std.testing.expectEqual(0, H.calls);
-    root.finish();
+    root.close();
     try std.testing.expectEqual(52, H.result);
     try std.testing.expectEqual(1, H.calls);
 }
@@ -666,7 +704,7 @@ test "a shared stop ends the current broadcast immediately" {
     try std.testing.expectEqual(4, H.seen);
 }
 
-test "a shared stop during finish skips later emitters" {
+test "a shared stop during close skips later emitters" {
     const H = struct {
         var seen: u64 = 0;
         fn fail(_: u64) u64 {
@@ -768,7 +806,7 @@ test "names preserve the path even when both values have type u32" {
     try std.testing.expectEqual(132, H.sum);
 }
 
-test "a downstream stop still finishes terminal paths inside an earlier rejoining sibling" {
+test "a downstream stop still flushes terminal paths inside an earlier rejoining sibling" {
     const H = struct {
         var sum: ?u64 = null;
         fn save(x: u64) void {
@@ -785,7 +823,7 @@ test "a downstream stop still finishes terminal paths inside an earlier rejoinin
     try std.testing.expectEqual(@as(?u64, 4), H.sum);
 }
 
-test "an early fold rejoins at finish even while another path keeps emitting" {
+test "an early fold rejoins at close even while another path keeps emitting" {
     const H = struct {
         var log: [4]u32 = undefined;
         var n: usize = 0;
@@ -804,15 +842,15 @@ test "an early fold rejoins at finish even while another path keeps emitting" {
     try std.testing.expectEqualSlices(u32, &.{ 1, 4, 9, 3 }, &H.log);
 }
 
-test "an emitter that returned last or end has no pending finish" {
+test "an emitter that returned last or end has no pending flush" {
     const H = struct {
         var total: u32 = 0;
 
         pub fn apply(_: *@This(), x: u32) z.Emit(u32) {
             return if (x == 0) .end else .{ .last = x };
         }
-        pub fn finish(_: *@This()) z.Emit(u32) {
-            @panic("stopped emitter was finished");
+        pub fn flush(_: *@This()) z.Emit(u32) {
+            @panic("stopped emitter was flushed");
         }
         fn save(x: u32) void {
             total += x;
@@ -825,7 +863,7 @@ test "an emitter that returned last or end has no pending finish" {
     try std.testing.expectEqual(11, H.total);
 }
 
-test "a stop during finish preserves a nested sink and suppresses its emitting sibling" {
+test "a stop during close preserves a nested sink and suppresses its emitting sibling" {
     const H = struct {
         var shared: u64 = 0;
         var local: u64 = 0;

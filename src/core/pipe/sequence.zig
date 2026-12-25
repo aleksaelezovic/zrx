@@ -11,10 +11,9 @@ pub fn Sequence(In: type, comptime children: []const Pipe) type {
     return struct {
         const Self = @This();
         pub const Output = stages[stages.len - 1].Output;
-        pub const has_children = true;
 
         children: Stages = std.mem.zeroInit(Stages, .{}),
-        // Number of leading stages closed to input. Sinks still need finish().
+        // Number of leading stages closed to input. Sinks still need to flush.
         closed_stages: usize = 0,
 
         pub fn push(self: *Self, item: In, down: anytype) Flow {
@@ -22,15 +21,14 @@ pub fn Sequence(In: type, comptime children: []const Pipe) type {
             return self.at(0, down).push(item);
         }
 
-        pub fn finish(self: *Self, down: anytype) void {
+        pub fn close(self: *Self, _: Flow, down: anytype) void {
             const closed = @TypeOf(down) == pipes.End and Output != null;
             inline for (&self.children, 0..) |*child, i| {
-                // A stopped group may still have children with pending output.
-                const stopped = i < self.closed_stages and !stages[i].has_children;
-                if (closed or stopped)
-                    child.finish(pipes.End{})
+                // The stage that stopped may still owe values to the next stage.
+                if (closed or i + 1 < self.closed_stages)
+                    child.close(.done, pipes.End{})
                 else
-                    child.finish(self.at(i + 1, down));
+                    child.close(if (i < self.closed_stages) .done else .more, self.at(i + 1, down));
             }
             self.closed_stages = stages.len;
         }

@@ -10,7 +10,7 @@ pub const Emit = transforms.Emit;
 
 pub const Flow = enum { more, done };
 
-/// No downstream receiver. A sink still finishes its own work.
+/// No downstream receiver. A sink still flushes.
 pub const End = struct {};
 
 pub const Paths = struct {
@@ -24,6 +24,8 @@ pub const Pipe = union(enum) {
     pipe: []const Pipe,
     branch: Paths,
 
+    /// An open instance takes a downstream receiver on each push. Close it
+    /// once with the last returned Flow, or .more if no items were pushed.
     pub fn Instance(comptime self: Pipe, In: type) type {
         return switch (self) {
             .transform => |H| Transform(In, H),
@@ -34,7 +36,7 @@ pub const Pipe = union(enum) {
     }
 
     /// Drive a terminated pipe manually. Stop pushing on .done and call
-    /// finish() once, even after an early stop or with no input.
+    /// close() once, even after an early stop or with no input.
     pub fn asRoot(comptime self: Pipe, In: type) Root(In, self) {
         return .{};
     }
@@ -48,7 +50,7 @@ pub const Pipe = union(enum) {
         var root = self.asRoot(Source.Item);
 
         source.run(&root);
-        root.finish();
+        root.close();
     }
 };
 
@@ -63,12 +65,14 @@ fn Root(In: type, comptime p: Pipe) type {
             return self.instance.push(item, End{});
         }
 
-        pub fn finish(self: *@This()) void {
-            self.instance.finish(End{});
+        pub fn close(self: *@This()) void {
+            self.instance.close(.done, End{});
         }
     };
 }
 
+/// A handler applies each item and may flush one final result at close.
+/// Returning .last or .end from apply suppresses a later flush.
 pub fn transform(H: type) Pipe {
     comptime assert.transform(H);
 

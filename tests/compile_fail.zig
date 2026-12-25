@@ -28,5 +28,6 @@ pub const cases = .{
     .{ "error_to_take", "unhandled error item: consume it with an explicitly typed handler" },
     .{ "transform_missing_apply", "transform requires a struct with an apply method" },
     .{ "transform_invalid_emit", "a transform must return Emit(T) or void" },
-    .{ "finish_type", "finish must emit the same item type as apply" },
+    .{ "flush_type", "flush must emit the same item type as apply" },
+    .{ "transform_finish", "transform handlers use flush() instead of finish()" },
 };

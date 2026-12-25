@@ -13,14 +13,14 @@ const inputs = [_][]const u32{
 test "map, filter, take and fold match their handwritten loops" {
     for (inputs) |items| {
         try expectEqual(cases.mapFilter(false, items), cases.mapFilter(true, items));
-        try expectEqual(cases.finished(false, items), cases.finished(true, items));
+        try expectEqual(cases.flushed(false, items), cases.flushed(true, items));
         inline for (.{ 0, 1, 2, 5, 100 }) |n| {
             try expectEqual(cases.first(false, items, n), cases.first(true, items, n));
         }
     }
 }
 
-test "manual push and finish match the handwritten loop" {
+test "manual push and close match the handwritten loop" {
     for (inputs) |items| try expectEqual(cases.manual(false, items), cases.manual(true, items));
 }
 

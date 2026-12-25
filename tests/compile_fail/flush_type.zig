@@ -4,7 +4,7 @@ const Invalid = struct {
     pub fn apply(_: *@This(), _: u32) z.Emit(u32) {
         return .skip;
     }
-    pub fn finish(_: *@This()) z.Emit(u64) {
+    pub fn flush(_: *@This()) z.Emit(u64) {
         return .skip;
     }
 };
