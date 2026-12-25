@@ -1,4 +1,3 @@
-const std = @import("std");
 const assert = @import("../assert.zig");
 const utils = @import("../utils.zig");
 const pipes = @import("../pipe.zig");
@@ -19,9 +18,13 @@ pub fn Sequence(In: type, comptime children: []const Pipe) type {
         const Self = @This();
         pub const Output = stages[stages.len - 1].Output;
 
-        children: Stages = std.mem.zeroInit(Stages, .{}),
+        children: Stages,
         // Number of leading stages closed to input. Sinks still need to flush.
         closed_stages: usize = 0,
+
+        pub fn init(di: anytype) Self {
+            return .{ .children = utils.initChildren(Stages, di) };
+        }
 
         pub fn push(self: *Self, item: In, down: anytype) Flow {
             if (self.closed_stages != 0) return .done;

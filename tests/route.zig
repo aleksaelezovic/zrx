@@ -45,14 +45,14 @@ test "the first match wins and unmatched items are dropped" {
     };
     Log.reset();
     const r = z.route(.{ z.when(even, .{z.map(triple)}), z.when(H.small, z.map(plus)) });
-    z.pipe(.{ r, z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }));
+    try z.pipe(.{ r, z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{});
     try Log.check(&.{ 101, 6, 12 });
 }
 
 test "a stopped case keeps its matches" {
     Log.reset();
     const r = z.route(.{ z.when(even, z.take(1)), z.otherwise(.{z.map(plus)}) });
-    z.pipe(.{ r, z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 2, 4, 1, 6, 3 }));
+    try z.pipe(.{ r, z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 2, 4, 1, 6, 3 }), .{});
     try Log.check(&.{ 2, 101, 103 });
 }
 
@@ -71,7 +71,7 @@ test "once no path wants input a raw instance calls no more predicates" {
     };
     Log.reset();
     const r = z.route(.{ z.when(H.check, z.take(1)), z.otherwise(z.take(1)) });
-    var instance: r.Instance(u32) = .{};
+    var instance: r.Instance(u32) = .init(&z.empty_di);
     try equal(.more, instance.push(2, H{}));
     try equal(.more, instance.push(4, H{}));
     try equal(.done, instance.push(1, H{}));
@@ -87,7 +87,7 @@ test "a stopped case waits for close while other cases emit" {
         z.when(even, .{ z.take(1), z.fold(0, sum) }),
         z.otherwise(z.map(plus)),
     });
-    var root = z.pipe(.{ r, z.forEach(Log.save) }).asRoot(u32);
+    var root = z.pipe(.{ r, z.forEach(Log.save) }).asRoot(u32, &z.empty_di);
     try equal(.more, root.push(2));
     try equal(.more, root.push(4));
     try equal(.more, root.push(1));
@@ -95,7 +95,7 @@ test "a stopped case waits for close while other cases emit" {
     root.close();
     try Log.check(&.{ 101, 2 });
     Log.reset();
-    z.pipe(.{ r, z.take(1), z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 2, 4, 1 }));
+    try z.pipe(.{ r, z.take(1), z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 2, 4, 1 }), .{});
     try Log.check(&.{101});
 }
 
@@ -103,7 +103,7 @@ test "reused paths stop independently and flush in case order" {
     Log.reset();
     const path = z.pipe(.{ z.take(2), z.fold(0, sum) });
     const r = z.route(.{ z.when(even, path), z.otherwise(path) });
-    var root = z.pipe(.{ r, z.forEach(Log.save) }).asRoot(u32);
+    var root = z.pipe(.{ r, z.forEach(Log.save) }).asRoot(u32, &z.empty_di);
 
     try equal(.more, root.push(1));
     try equal(.more, root.push(3));
@@ -118,8 +118,8 @@ test "an unmatched path still flushes its seed in case order" {
     Log.reset();
     const r = z.route(.{ z.when(even, z.fold(7, sum)), z.otherwise(z.fold(11, sum)) });
     const p = z.pipe(.{ r, z.forEach(Log.save) });
-    p.run(z.fromSlice(&[_]u32{ 1, 3 }));
-    p.run(z.fromSlice(&[_]u32{}));
+    try p.run(z.fromSlice(&[_]u32{ 1, 3 }), .{});
+    try p.run(z.fromSlice(&[_]u32{}), .{});
     try Log.check(&.{ 7, 15, 7, 11 });
 }
 
@@ -129,7 +129,7 @@ test "terminal cases flush once in order after both stop" {
         z.when(even, .{ z.take(1), z.fold(7, sum), z.forEach(Log.save) }),
         z.otherwise(.{ z.take(1), z.fold(11, sum), z.forEach(Log.save) }),
     });
-    var root = r.asRoot(u32);
+    var root = r.asRoot(u32, &z.empty_di);
     try equal(.more, root.push(1));
     try equal(.more, root.push(3));
     try equal(.done, root.push(2));
@@ -151,14 +151,14 @@ test "a shared stop suppresses later emitters but a nested sink still flushes" {
         .{ z.fold(30, sum), z.map(H.fail) },
     });
     const r = z.route(.{ z.when(even, z.fold(10, sum)), z.otherwise(b) });
-    z.pipe(.{ r, z.take(1), z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }));
+    try z.pipe(.{ r, z.take(1), z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{});
     try Log.check(&.{ 16, 24 });
 }
 
 test "a route can mix sinks with emitting paths" {
     Log.reset();
     const r = z.route(.{ z.when(even, z.forEach(Log.save)), z.otherwise(z.map(plus)) });
-    z.pipe(.{ r, z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }));
+    try z.pipe(.{ r, z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{});
     try Log.check(&.{ 101, 2, 103, 4 });
 }
 
@@ -184,7 +184,7 @@ test "an error item can be routed into typed handlers" {
     };
     Log.reset();
     const r = z.route(.{ z.when(H.failed, z.map(H.recover)), z.otherwise(z.map(H.value)) });
-    z.pipe(.{ z.map(H.parse), r, z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }));
+    try z.pipe(.{ z.map(H.parse), r, z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{});
     try Log.check(&.{ 999, 2, 999, 4 });
 }
 
@@ -200,7 +200,7 @@ test "a branch inside a route inside a named branch" {
     Log.reset();
     const r = z.route(.{z.when(even, z.branch(.{ z.map(triple), z.map(plus) }))});
     const b = z.branch(.{ .case = r, .all = z.take(2) });
-    z.pipe(.{ b, z.forEach(H.save) }).run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }));
+    try z.pipe(.{ b, z.forEach(H.save) }).run(z.fromSlice(&[_]u32{ 1, 2, 3, 4 }), .{});
     try Log.check(&.{ 1001, 6, 102, 1002, 12, 104 });
 }
 
@@ -216,7 +216,7 @@ test "a dropped item does not fall through after a matching predicate" {
     };
     Log.reset();
     const r = z.route(.{ z.when(even, z.filter(H.none)), z.when(H.fail, z.map(plus)) });
-    z.pipe(.{ r, z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 2, 4 }));
+    try z.pipe(.{ r, z.forEach(Log.save) }).run(z.fromSlice(&[_]u32{ 2, 4 }), .{});
     try Log.check(&.{});
 }
 
@@ -234,7 +234,7 @@ test "exhaust small inputs against a direct loop for local and shared stops" {
             for (0..6) |length| {
                 for (0..combinations) |code| {
                     Log.reset();
-                    var root = p.asRoot(u32);
+                    var root = p.asRoot(u32, &z.empty_di);
                     var expected: [3]u32 = undefined;
                     var n: usize = 0;
                     var accepted: usize = 0;

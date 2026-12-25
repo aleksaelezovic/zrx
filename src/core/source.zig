@@ -1,4 +1,15 @@
 const std = @import("std");
+const Bound = @import("di.zig").Bound;
+
+// A source can request dependencies before its two ordinary arguments, self and out.
+pub fn run(input: anytype, di: anytype, out: anytype) void {
+    const Source = @TypeOf(input);
+    const Run = Bound(Source.run, 2);
+    const produce: Run = .init(di);
+    var source = input;
+    const receiver = if (Run.inputs[0] == Source) source else &source;
+    produce.call(.{ receiver, out });
+}
 
 pub fn fromSlice(items: anytype) Slice(std.meta.Elem(@TypeOf(items))) {
     return .{ .items = items };

@@ -49,3 +49,28 @@ test "first match and rejoined folds match handwritten loops" {
         try expectEqual(cases.routedFolds(false, items), cases.routedFolds(true, items));
     }
 }
+
+test "bound handlers, predicates and source match runtime parameters used by hand" {
+    const di = cases.di;
+    for (inputs) |items| {
+        for ([_]u32{ 0, 1, 2, 7, 0xffffffff }) |k| {
+            for ([_]u32{ 0, 1, 8, 100, 0xffffffff }) |max| {
+                const bias = @as(u64, max) *% k;
+                try expectEqual(di.injected(false, items, k, max, bias), di.injected(true, items, k, max, bias));
+                try expectEqual(di.dispatch(false, items, k, max), di.dispatch(true, items, k, max));
+                try expectEqual(di.produced(false, items, k, bias), di.produced(true, items, k, bias));
+                try expectEqual(di.branched(false, items, k, max, bias), di.branched(true, items, k, max, bias));
+            }
+        }
+    }
+}
+
+test "resource acquisition, failure and cleanup match handwritten defer" {
+    for (inputs) |items| {
+        for ([_]u64{ 0, 7, 0xffffffffffffffff }) |seed| {
+            for ([_]u32{ 0, 1, 7, 0xffffffff }) |k| {
+                try expectEqual(cases.di.acquired(false, items, seed, k), cases.di.acquired(true, items, seed, k));
+            }
+        }
+    }
+}

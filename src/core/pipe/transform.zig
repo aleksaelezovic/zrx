@@ -20,7 +20,11 @@ pub fn Transform(In: type, H: type) type {
     return struct {
         pub const Output = Out;
 
-        handler: H = .{},
+        handler: H,
+
+        pub fn init(di: anytype) @This() {
+            return .{ .handler = di.bind(H) };
+        }
 
         pub fn push(self: *@This(), item: In, down: anytype) Flow {
             return emit(self.handler.apply(item), down);

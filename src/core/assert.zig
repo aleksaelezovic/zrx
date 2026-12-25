@@ -75,14 +75,14 @@ pub fn element(In: type) type {
     @compileError("flatten expects slices or arrays, found " ++ @typeName(In));
 }
 
-pub fn handler(comptime f: anytype, comptime arity: usize) [arity]?type {
+pub fn handler(comptime f: anytype, comptime arity: usize) []const ?type {
     if (@typeInfo(@TypeOf(f)) != .@"fn")
         @compileError("expected a handler function, found " ++ @typeName(@TypeOf(f)));
     const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
-    if (params.len != arity)
-        @compileError(std.fmt.comptimePrint("expected a handler with {d} parameters", .{arity}));
+    if (params.len < arity)
+        @compileError(std.fmt.comptimePrint("expected a handler with at least {d} parameters", .{arity}));
 
-    return params[0..arity].*;
+    return params;
 }
 
 pub fn handled(In: type, declared: ?type) void {
@@ -128,4 +128,42 @@ pub fn branchOutput(Expected: type, Actual: type) void {
 
 pub fn emitting(comptime name: []const u8, Output: ?type) type {
     return Output orelse @compileError("named branch path ." ++ name ++ " must emit a value");
+}
+
+pub fn bindings(T: type) []const type {
+    if (@typeInfo(T) != .@"struct" or !@typeInfo(T).@"struct".is_tuple)
+        @compileError("dependencies must be a tuple");
+    return @typeInfo(T).@"struct".field_types;
+}
+
+pub fn binding(previous: []const type, T: type) void {
+    switch (@typeInfo(T)) {
+        .type, .comptime_int, .comptime_float, .enum_literal, .null, .undefined, .noreturn, .void => @compileError("give the dependency a concrete value type"),
+        else => {},
+    }
+    if (std.mem.indexOfScalar(type, previous, T) != null)
+        @compileError("duplicate dependency of type " ++ @typeName(T));
+}
+
+pub fn concrete(T: ?type) type {
+    return T orelse @compileError("give leading dependency parameters a concrete type");
+}
+
+pub fn provider(types: []const type, T: type) usize {
+    return std.mem.indexOfScalar(type, types, T) orelse
+        @compileError("missing dependency of type " ++ @typeName(T));
+}
+
+pub fn resourceCycle() noreturn {
+    @compileError("circular resource dependencies");
+}
+
+pub fn missingDefault(H: type, comptime field: []const u8) noreturn {
+    @compileError("missing default for " ++ @typeName(H) ++ "." ++ field);
+}
+
+pub fn resource(T: type, Close: type) void {
+    if (T == void) @compileError("acquire must return a value");
+    if (Close.Result(&.{T}) != void)
+        @compileError("release must return void");
 }

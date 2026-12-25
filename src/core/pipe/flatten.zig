@@ -11,6 +11,10 @@ pub fn Flatten(In: type) type {
     return struct {
         pub const Output: ?type = assert.element(In);
 
+        pub fn init(_: anytype) @This() {
+            return .{};
+        }
+
         pub fn push(_: *@This(), items: In, down: anytype) Flow {
             for (items) |item| {
                 if (down.push(item) == .done) return .done;

@@ -25,7 +25,7 @@ const total = z.pipe(.{ z.fold(0, add), z.forEach(store) });
 
 pub fn mapFilter(comptime library: bool, items: []const u32) u64 {
     if (library) {
-        z.pipe(.{ transformed, total }).run(z.fromSlice(items));
+        z.pipe(.{ transformed, total }).run(z.fromSlice(items), .{}) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -42,7 +42,7 @@ export fn same_map_filter(ptr: [*]const u32, len: usize) u64 {
 
 pub fn first(comptime library: bool, items: []const u32, comptime limit: usize) u64 {
     if (library) {
-        z.pipe(.{ transformed, z.take(limit), total }).run(z.fromSlice(items));
+        z.pipe(.{ transformed, z.take(limit), total }).run(z.fromSlice(items), .{}) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -66,7 +66,7 @@ pub fn manual(comptime library: bool, items: []const u32) u64 {
     if (!library) return first(false, items, 3);
 
     const p = z.pipe(.{ transformed, z.take(3), total });
-    var root = p.asRoot(u32);
+    var root = p.asRoot(u32, &z.empty_di);
     for (items) |item| {
         if (root.push(item) == .done) break;
     }
@@ -80,7 +80,7 @@ export fn same_manual(ptr: [*]const u32, len: usize) u64 {
 
 pub fn flattened(comptime library: bool, rows: anytype) u64 {
     if (library) {
-        z.pipe(.{ z.flatten(), total }).run(z.fromSlice(rows));
+        z.pipe(.{ z.flatten(), total }).run(z.fromSlice(rows), .{}) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -104,7 +104,7 @@ fn makeRow(value: u32) [3]u32 {
 
 pub fn arrays(comptime library: bool, items: []const u32) u64 {
     if (library) {
-        z.pipe(.{ z.filter(even), z.map(makeRow), z.flatten(), total }).run(z.fromSlice(items));
+        z.pipe(.{ z.filter(even), z.map(makeRow), z.flatten(), total }).run(z.fromSlice(items), .{}) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -129,7 +129,7 @@ fn addWide(acc: u64, x: u64) u64 {
 pub fn flushed(comptime library: bool, items: []const u32) u64 {
     if (library) {
         const child = z.pipe(.{ z.fold(7, add), z.take(1) });
-        z.pipe(.{ child, z.fold(10, addWide), z.forEach(store) }).run(z.fromSlice(items));
+        z.pipe(.{ child, z.fold(10, addWide), z.forEach(store) }).run(z.fromSlice(items), .{}) catch unreachable;
         return result;
     }
     var sum: u64 = 7;
@@ -149,7 +149,7 @@ fn storeOther(x: u64) void {
 pub fn branched(comptime library: bool, items: []const u32) u64 {
     if (library) {
         const p = z.branch(.{ total, .{ z.filter(even), z.fold(7, add), z.forEach(storeOther) } });
-        p.run(z.fromSlice(items));
+        p.run(z.fromSlice(items), .{}) catch unreachable;
         return result +% other;
     }
     var all: u64 = 0;
@@ -168,7 +168,7 @@ export fn same_branch(ptr: [*]const u32, len: usize) u64 {
 pub fn joined(comptime library: bool, items: []const u32) u64 {
     if (library) {
         const b = z.branch(.{ z.map(triple), z.filter(even) });
-        z.pipe(.{ b, total }).run(z.fromSlice(items));
+        z.pipe(.{ b, total }).run(z.fromSlice(items), .{}) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -199,7 +199,7 @@ pub fn tagged(comptime library: bool, items: []const u32) u64 {
             .sum = z.fold(0, add),
             .count = z.fold(0, tally),
         });
-        z.pipe(.{ b, z.fold(0, combine), z.forEach(store) }).run(z.fromSlice(items));
+        z.pipe(.{ b, z.fold(0, combine), z.forEach(store) }).run(z.fromSlice(items), .{}) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -222,7 +222,7 @@ fn increment(x: u32) u32 {
 pub fn routed(comptime library: bool, items: []const u32) u64 {
     if (library) {
         const r = z.route(.{ z.when(even, .{z.map(triple)}), z.otherwise(z.map(increment)) });
-        z.pipe(.{ r, total }).run(z.fromSlice(items));
+        z.pipe(.{ r, total }).run(z.fromSlice(items), .{}) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -237,7 +237,7 @@ export fn same_route(ptr: [*]const u32, len: usize) u64 {
 pub fn routedFolds(comptime library: bool, items: []const u32) u64 {
     if (library) {
         const r = z.route(.{ z.when(even, z.fold(7, add)), z.otherwise(z.fold(11, add)) });
-        z.pipe(.{ r, z.fold(0, addWide), z.forEach(store) }).run(z.fromSlice(items));
+        z.pipe(.{ r, z.fold(0, addWide), z.forEach(store) }).run(z.fromSlice(items), .{}) catch unreachable;
         return result;
     }
     var a: u64 = 7;
@@ -250,4 +250,10 @@ pub fn routedFolds(comptime library: bool, items: []const u32) u64 {
 
 export fn same_route_folds(ptr: [*]const u32, len: usize) u64 {
     return routedFolds(with_zrx, ptr[0..len]);
+}
+
+pub const di = @import("di.zig");
+
+comptime {
+    _ = di;
 }

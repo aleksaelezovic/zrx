@@ -1,5 +1,5 @@
-const std = @import("std");
 const assert = @import("../assert.zig");
+const Bound = @import("../di.zig").Bound;
 const utils = @import("../utils.zig");
 const pipes = @import("../pipe.zig");
 const Pipe = pipes.Pipe;
@@ -12,12 +12,7 @@ pub const Case = struct {
 
 /// Match an item with a bool predicate and pass it unchanged to the path.
 pub fn when(comptime predicate: anytype, comptime path: anytype) Case {
-    comptime _ = assert.handler(predicate, 1);
-
-    const Test = struct {
-        pub const call = predicate;
-    };
-    return .{ .predicate = Test, .path = utils.asPipe(path) };
+    return .{ .predicate = Bound(predicate, 1), .path = utils.asPipe(path) };
 }
 
 /// The optional final case receives items that matched no predicate.
@@ -39,9 +34,13 @@ pub fn Route(In: type, comptime cases: []const Case) type {
     assert.exhaustive(In, cases[cases.len - 1].predicate == null);
 
     var types: [cases.len]type = undefined;
+    var tests: []const type = &.{};
     var output: ?type = null;
     for (cases, 0..) |case, i| {
-        if (case.predicate) |Test| assert.predicate(@TypeOf(Test.call(@as(In, undefined))));
+        if (case.predicate) |Test| {
+            assert.predicate(Test.Result(&.{In}));
+            tests = tests ++ [_]type{Test};
+        }
         types[i] = case.path.Instance(In);
         const T = types[i].Output orelse continue;
         if (output) |U| assert.routeOutput(U, T);
@@ -49,20 +48,29 @@ pub fn Route(In: type, comptime cases: []const Case) type {
     }
     const Out = output;
     const Children = @Tuple(&types);
+    const Predicates = @Tuple(tests);
 
     return struct {
         const Self = @This();
         pub const Output = Out;
 
-        children: Children = std.mem.zeroInit(Children, .{}),
+        children: Children,
+        predicates: Predicates,
         inputs: [cases.len]Flow = @splat(.more),
         // Draining stops predicate evaluation but still lets pending values through.
         state: enum { open, draining, closed } = .open,
 
+        pub fn init(di: anytype) Self {
+            return .{
+                .children = utils.initChildren(Children, di),
+                .predicates = di.bind(Predicates),
+            };
+        }
+
         pub fn push(self: *Self, item: In, down: anytype) Flow {
             if (self.state != .open) return .done;
             inline for (cases, 0..) |case, i| {
-                const matches = if (case.predicate) |Test| Test.call(item) else true;
+                const matches = case.predicate == null or self.predicates[i].call(.{item});
                 if (matches) return self.matched(i, item, down);
             }
             return .more;

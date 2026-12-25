@@ -11,3 +11,9 @@ pub fn normalize(comptime ops: anytype) []const Pipe {
 pub fn asPipe(comptime op: anytype) Pipe {
     return if (@TypeOf(op) == Pipe) op else pipes.pipe(op);
 }
+
+pub fn initChildren(Children: type, di: anytype) Children {
+    var children: Children = undefined;
+    inline for (&children) |*child| child.* = .init(di);
+    return children;
+}

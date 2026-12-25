@@ -32,9 +32,13 @@ pub fn Branch(In: type, comptime spec: Paths) type {
         const Self = @This();
         pub const Output = Out;
 
-        children: Children = std.mem.zeroInit(Children, .{}),
+        children: Children,
         inputs: [paths.len]Flow = @splat(.more),
         downstream_done: bool = false,
+
+        pub fn init(di: anytype) Self {
+            return .{ .children = utils.initChildren(Children, di) };
+        }
 
         pub fn push(self: *Self, item: In, down: anytype) Flow {
             if (self.downstream_done) return .done;

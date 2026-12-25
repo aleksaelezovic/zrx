@@ -7,5 +7,5 @@ fn ignore(_: u32) void {}
 
 test {
     const src = z.fromSlice(&[_]u32{ 1, 2, 3 });
-    z.pipe(.{ z.pipe(.{z.forEach(ignore)}), z.map(double) }).run(src);
+    try z.pipe(.{ z.pipe(.{z.forEach(ignore)}), z.map(double) }).run(src, .{});
 }

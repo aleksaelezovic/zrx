@@ -1,4 +1,6 @@
 //! A pipe describes a program at comptime. Each run owns its mutable state.
+const DI = @import("di.zig").DI;
+const sources = @import("source.zig");
 const assert = @import("assert.zig");
 const transforms = @import("pipe/transform.zig");
 const flattening = @import("pipe/flatten.zig");
@@ -29,8 +31,8 @@ pub const Pipe = union(enum) {
     branch: Paths,
     route: []const Case,
 
-    /// An open instance takes a downstream receiver on each push. Close it
-    /// once with the last returned Flow, or .more if no items were pushed.
+    /// Initialize an open instance with .init(&di). Pass a downstream receiver
+    /// to each push and close once with the last Flow, or .more for no input.
     pub fn Instance(comptime self: Pipe, In: type) type {
         return switch (self) {
             .transform => |H| transforms.Transform(In, H),
@@ -41,21 +43,23 @@ pub const Pipe = union(enum) {
         };
     }
 
-    /// Drive a terminated pipe manually. Stop pushing on .done and call
-    /// close() once, even after an early stop or with no input.
-    pub fn asRoot(comptime self: Pipe, In: type) Root(In, self) {
-        return .{};
+    /// Drive a terminated pipe manually using acquired dependencies. Stop
+    /// pushing on .done and close once before releasing the dependencies.
+    pub fn asRoot(comptime self: Pipe, In: type, di: anytype) Root(In, self) {
+        return .{ .instance = .init(di) };
     }
 
-    /// Run a fresh instance of this pipe and flush its final values.
-    pub fn run(comptime self: Pipe, input: anytype) void {
+    /// Acquire dependencies before starting the source and release them after close.
+    pub fn run(comptime self: Pipe, input: anytype, deps: anytype) !void {
         const Source = @TypeOf(input);
         comptime assert.source(Source);
 
-        var source = input;
-        var root = self.asRoot(Source.Item);
+        var di: DI(@TypeOf(deps)) = .init(deps);
+        try di.acquire();
+        defer di.release();
 
-        source.run(&root);
+        var root = self.asRoot(Source.Item, &di);
+        sources.run(input, &di, &root);
         root.close();
     }
 };
@@ -65,7 +69,7 @@ fn Root(In: type, comptime p: Pipe) type {
     assert.terminated(Instance.Output);
 
     return struct {
-        instance: Instance = .{},
+        instance: Instance,
 
         pub fn push(self: *@This(), item: In) Flow {
             return self.instance.push(item, End{});

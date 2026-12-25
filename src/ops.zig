@@ -1,11 +1,16 @@
 //! Synchronous, typed push streams.
 const assert = @import("core/assert.zig");
 const pipes = @import("core/pipe.zig");
+const di = @import("core/di.zig");
 const source = @import("core/source.zig");
 
 pub const Flow = pipes.Flow;
 pub const Pipe = pipes.Pipe;
 pub const Emit = pipes.Emit;
+pub const DI = di.DI;
+pub const empty_di = di.empty;
+pub const Bound = di.Bound;
+pub const resource = di.resource;
 
 pub const transform = pipes.transform;
 pub const flatten = pipes.flatten;
@@ -18,28 +23,32 @@ pub const otherwise = pipes.otherwise;
 pub const fromSlice = source.fromSlice;
 
 pub fn map(comptime f: anytype) Pipe {
-    const Input = assert.handler(f, 1)[0];
+    const Callback = Bound(f, 1);
 
     return transform(struct {
-        pub fn apply(_: *@This(), item: anytype) Emit(@TypeOf(f(item))) {
+        callback: Callback,
+
+        pub fn apply(self: *@This(), item: anytype) Emit(Callback.Result(&.{@TypeOf(item)})) {
             comptime {
-                assert.handled(@TypeOf(item), Input);
-                assert.mapResult(@TypeOf(f(item)));
+                assert.handled(@TypeOf(item), Callback.inputs[0]);
+                assert.mapResult(Callback.Result(&.{@TypeOf(item)}));
             }
 
-            return .{ .one = f(item) };
+            return .{ .one = self.callback.call(.{item}) };
         }
     });
 }
 
-pub fn filter(comptime predicate: anytype) Pipe {
-    const Input = assert.handler(predicate, 1)[0];
+pub fn filter(comptime f: anytype) Pipe {
+    const Predicate = Bound(f, 1);
 
     return transform(struct {
-        pub fn apply(_: *@This(), item: anytype) Emit(@TypeOf(item)) {
-            comptime assert.handled(@TypeOf(item), Input);
+        predicate: Predicate,
 
-            return if (predicate(item)) .{ .one = item } else .skip;
+        pub fn apply(self: *@This(), item: anytype) Emit(@TypeOf(item)) {
+            comptime assert.handled(@TypeOf(item), Predicate.inputs[0]);
+
+            return if (self.predicate.call(.{item})) .{ .one = item } else .skip;
         }
     });
 }
@@ -58,21 +67,23 @@ pub fn take(comptime n: usize) Pipe {
     });
 }
 
-pub fn fold(comptime seed: anytype, comptime reducer: anytype) Pipe {
-    const Accumulator, const Input = assert.handler(reducer, 2);
+pub fn fold(comptime seed: anytype, comptime f: anytype) Pipe {
+    const Reducer = Bound(f, 2);
+    const Accumulator, const Input = Reducer.inputs;
     const State = Accumulator orelse @TypeOf(seed);
     comptime assert.foldState(State);
 
     return transform(struct {
+        reducer: Reducer,
         value: State = seed,
 
         pub fn apply(self: *@This(), item: anytype) Emit(State) {
             comptime {
                 assert.handled(@TypeOf(item), Input);
-                assert.foldResult(State, @TypeOf(reducer(self.value, item)));
+                assert.foldResult(State, Reducer.Result(&.{ State, @TypeOf(item) }));
             }
 
-            self.value = reducer(self.value, item);
+            self.value = self.reducer.call(.{ self.value, item });
             return .skip;
         }
 
@@ -83,13 +94,15 @@ pub fn fold(comptime seed: anytype, comptime reducer: anytype) Pipe {
 }
 
 pub fn forEach(comptime f: anytype) Pipe {
-    const Input = assert.handler(f, 1)[0];
+    const Callback = Bound(f, 1);
 
     return transform(struct {
-        pub fn apply(_: *@This(), item: anytype) void {
-            comptime assert.handled(@TypeOf(item), Input);
+        callback: Callback,
 
-            return f(item);
+        pub fn apply(self: *@This(), item: anytype) void {
+            comptime assert.handled(@TypeOf(item), Callback.inputs[0]);
+
+            return self.callback.call(.{item});
         }
     });
 }

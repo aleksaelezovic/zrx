@@ -9,5 +9,5 @@ const Empty = struct {
 fn ignore(_: u32) void {}
 
 test {
-    z.pipe(.{ z.flatten(), z.forEach(ignore) }).run(Empty{});
+    try z.pipe(.{ z.flatten(), z.forEach(ignore) }).run(Empty{}, .{});
 }

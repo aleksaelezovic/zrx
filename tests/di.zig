@@ -1,0 +1,342 @@
+//! Public DI behavior. None of these tests reach into the planner.
+const std = @import("std");
+const z = @import("zrx");
+const equal = std.testing.expectEqual;
+
+const Config = struct { factor: u32 };
+const Limit = struct { max: u32 };
+
+fn scale(c: Config, x: anytype) @TypeOf(x) {
+    return x * c.factor;
+}
+
+fn small(limit: Limit, x: u32) bool {
+    return x <= limit.max;
+}
+
+fn accumulate(c: Config, total: u64, x: u32) u64 {
+    return total + x + c.factor;
+}
+
+fn save(out: *u64, x: u64) void {
+    out.* = x;
+}
+
+fn add(out: *u32, x: u32) void {
+    out.* += x;
+}
+
+test "leading args bind by type, trailing args supply the item and fold state" {
+    const p = z.pipe(.{ z.map(scale), z.filter(small), z.fold(7, accumulate), z.forEach(save) });
+    const source = z.fromSlice(&[_]u32{ 1, 2, 3, 4 });
+    var out: u64 = 0;
+    try p.run(source, .{ &out, Limit{ .max = 6 }, Config{ .factor = 3 } });
+    try equal(22, out);
+    try p.run(source, .{ Config{ .factor = 2 }, &out, Limit{ .max = 6 } });
+    try equal(25, out);
+}
+
+test "repeated dependencies share storage and keep their parameter positions" {
+    const H = struct {
+        fn f(c: Config, l: Limit, same: Config, x: u32) u32 {
+            return x * c.factor + l.max + same.factor;
+        }
+    };
+    try equal(@sizeOf(Config) + @sizeOf(Limit), @sizeOf(z.Bound(H.f, 1)));
+    try equal(0, @sizeOf(z.Bound(struct {
+        fn pure(x: u32) u32 {
+            return x;
+        }
+    }.pure, 1)));
+    var sum: u32 = 0;
+    const p = z.pipe(.{ z.map(H.f), z.forEach(add) });
+    try p.run(z.fromSlice(&[_]u32{ 2, 3 }), .{ Limit{ .max = 5 }, Config{ .factor = 3 }, &sum });
+    try equal(31, sum);
+}
+
+test "custom transform binds several callbacks, keeps state defaults and flushes" {
+    const H = struct {
+        apply_scale: z.Bound(scale, 1),
+        result: z.Bound(add, 1),
+        total: u32 = 9,
+        maybe: ?u32 = null,
+        comptime bias: u32 = 5,
+
+        pub fn apply(self: *@This(), x: u32) void {
+            self.total += self.apply_scale.call(.{x}) + self.bias;
+        }
+
+        pub fn flush(self: *@This()) void {
+            self.result.call(.{self.maybe orelse self.total});
+        }
+    };
+    var out: u32 = 0;
+    const p = z.transform(H);
+    try p.run(z.fromSlice(&[_]u32{ 1, 3 }), .{ &out, Config{ .factor = 2 } });
+    try equal(27, out);
+    try p.run(z.fromSlice(&[_]u32{}), .{ &out, Config{ .factor = 8 } });
+    try equal(36, out);
+}
+
+test "route predicates, nested branches and flatten use the same values" {
+    const path = z.route(.{
+        z.when(small, .{ z.map(scale), z.take(2) }),
+        z.otherwise(z.take(1)),
+    });
+    const p = z.pipe(.{ z.flatten(), z.branch(.{ path, z.filter(small) }), z.forEach(add) });
+    const rows = [_][3]u32{ .{ 2, 8, 1 }, .{ 0, 9, 3 } };
+    var total: u32 = 0;
+    try p.run(z.fromSlice(&rows), .{ &total, Limit{ .max = 3 }, Config{ .factor = 4 } });
+    // The routed path emits 8, 8, 4. The filter also emits 2, 1, 0, 3.
+    try equal(26, total);
+}
+
+test "binding never treats arbitrary marker names or defaulted user state as DI" {
+    const Foreign = struct {
+        pub const zrx_di = .bound;
+        seed: u32 = 41,
+    };
+    const H = struct {
+        state: Foreign = .{},
+        callback: z.Bound(add, 1),
+
+        pub fn apply(self: *@This(), x: u32) void {
+            self.callback.call(.{self.state.seed + x});
+        }
+    };
+    var out: u32 = 0;
+    try z.transform(H).run(z.fromSlice(&[_]u32{1}), .{ &out, Foreign{} });
+    try equal(42, out);
+}
+
+const Trace = struct {
+    buf: [32]u8 = undefined,
+    used: usize = 0,
+    fail_at: u8 = 0,
+
+    fn event(self: *Trace, key: u8) void {
+        self.buf[self.used] = key;
+        self.used += 1;
+    }
+
+    fn check(self: *const Trace, expected: []const u8) !void {
+        try std.testing.expectEqualStrings(expected, self.buf[0..self.used]);
+    }
+
+    fn attempt(self: *Trace, key: u8) error{Aborted}!void {
+        self.event(key);
+        if (self.fail_at == key) return error.Aborted;
+    }
+};
+
+const DB = struct {
+    trace: *Trace,
+
+    fn open(t: *Trace) !DB {
+        try t.attempt('A');
+        return .{ .trace = t };
+    }
+
+    fn close(db: DB) void {
+        db.trace.event('a');
+    }
+};
+
+const Reader = struct {
+    trace: *Trace,
+
+    fn open(db: DB) !Reader {
+        try db.trace.attempt('B');
+        return .{ .trace = db.trace };
+    }
+
+    fn close(r: Reader) void {
+        r.trace.event('b');
+    }
+};
+
+const Writer = struct {
+    trace: *Trace,
+
+    fn open(db: DB) !Writer {
+        try db.trace.attempt('C');
+        return .{ .trace = db.trace };
+    }
+
+    fn close(w: Writer) void {
+        w.trace.event('c');
+    }
+};
+
+const Session = struct {
+    trace: *Trace,
+
+    fn open(reader: Reader, writer: Writer) !Session {
+        try reader.trace.attempt('D');
+        return .{ .trace = writer.trace };
+    }
+
+    fn close(s: Session) void {
+        s.trace.event('d');
+    }
+
+    fn save(s: Session, x: u64) void {
+        s.trace.event('0' + @as(u8, @intCast(x)));
+    }
+};
+
+fn run(t: *Trace, items: []const u32) !void {
+    const p = z.pipe(.{ z.take(1), z.fold(0, accumulate), z.forEach(Session.save) });
+    try p.run(z.fromSlice(items), .{
+        z.resource(Session.open, Session.close),
+        z.resource(Reader.open, Reader.close),
+        z.resource(Writer.open, Writer.close),
+        z.resource(DB.open, DB.close),
+        Config{ .factor = 1 },
+        t,
+    });
+}
+
+test "diamond opens once in dependency order and releases after the final flush" {
+    var t: Trace = .{};
+    try run(&t, &.{ 2, 3, 4 });
+    try t.check("ABCD3dcba");
+    t = .{};
+    try run(&t, &.{});
+    try t.check("ABCD0dcba");
+}
+
+test "failure at each depth unwinds only successful acquisitions, in reverse" {
+    for ("ABCD", [_][]const u8{ "A", "ABa", "ABCba", "ABCDcba" }) |key, expected| {
+        var t: Trace = .{ .fail_at = key };
+        try std.testing.expectError(error.Aborted, run(&t, &.{3}));
+        try t.check(expected);
+    }
+}
+
+test "a dependency needed only on release is live during cleanup" {
+    const H = struct {
+        fn open(t: *Trace) Config {
+            t.event('B');
+            return .{ .factor = 7 };
+        }
+
+        fn release(db: DB, c: Config) void {
+            db.trace.event('0' + @as(u8, @intCast(c.factor)));
+        }
+    };
+    var t: Trace = .{};
+    var out: u32 = 0;
+    try z.forEach(add).run(z.fromSlice(&[_]u32{1}), .{
+        z.resource(H.open, H.release),
+        z.resource(DB.open, DB.close),
+        &t,
+        &out,
+    });
+    try equal(1, out);
+    try t.check("AB7a");
+}
+
+test "a source and a sink see the same resource and failure never starts the source" {
+    const S = struct {
+        pub const Item = u32;
+        index: u32 = 4,
+
+        pub fn run(db: DB, self: *@This(), out: anytype) void {
+            db.trace.event('S');
+            self.index += 1;
+            _ = out.push(self.index);
+        }
+
+        fn consume(db: DB, value: u32) void {
+            db.trace.event('0' + @as(u8, @intCast(value)));
+        }
+    };
+    const p = z.forEach(S.consume);
+    var trace: Trace = .{};
+    const deps = .{ z.resource(DB.open, DB.close), &trace };
+    try p.run(S{}, deps);
+    try trace.check("AS5a");
+    trace = .{ .fail_at = 'A' };
+    try std.testing.expectError(error.Aborted, p.run(S{}, deps));
+    try trace.check("A");
+}
+
+test "a transform's unrelated init declaration is never a DI hook" {
+    const H = struct {
+        pub fn init(_: u32) @This() {
+            return .{};
+        }
+
+        pub fn apply(_: *@This(), _: u32) void {}
+    };
+    try z.transform(H).run(z.fromSlice(&[_]u32{1}), .{});
+}
+
+test "querying the output type of an open pipe needs no bindings" {
+    const p = z.pipe(.{ z.map(scale), z.fold(1, accumulate) });
+    try std.testing.expect(p.Instance(u32).Output == u64);
+}
+
+test "an allocated resource is shared by paths and released after both flushes" {
+    const H = struct {
+        const Count = struct { value: u32 = 0 };
+
+        fn open(allocator: std.mem.Allocator) !*Count {
+            const count = try allocator.create(Count);
+            count.* = .{};
+            return count;
+        }
+
+        fn close(allocator: std.mem.Allocator, out: *u32, count: *Count) void {
+            out.* = count.value;
+            allocator.destroy(count);
+        }
+
+        fn sum(a: u32, b: u32) u32 {
+            return a + b;
+        }
+
+        fn record(count: *Count, x: u32) void {
+            count.value += x;
+        }
+    };
+    const path = z.pipe(.{ z.fold(2, H.sum), z.forEach(H.record) });
+    const p = z.branch(.{ path, .{ z.take(1), path } });
+    var out: u32 = 0;
+    try p.run(z.fromSlice(&[_]u32{ 1, 3, 5 }), .{
+        z.resource(H.open, H.close),
+        std.testing.allocator,
+        &out,
+    });
+    try equal(14, out);
+}
+
+test "a manual root and an open instance borrow the same acquired resource" {
+    const H = struct {
+        fn read(db: DB, x: u32) u32 {
+            db.trace.event('R');
+            return x + 1;
+        }
+
+        fn write(db: DB, x: u32) void {
+            db.trace.event('0' + @as(u8, @intCast(x)));
+        }
+    };
+
+    var trace: Trace = .{};
+    const deps = .{ z.resource(DB.open, DB.close), &trace };
+    {
+        var di: z.DI(@TypeOf(deps)) = .init(deps);
+        try di.acquire();
+        defer di.release();
+
+        var root = z.forEach(H.write).asRoot(u32, &di);
+        var stage: z.map(H.read).Instance(u32) = .init(&di);
+        const flow = stage.push(4, &root);
+        stage.close(flow, &root);
+        root.close();
+        try trace.check("AR5");
+    }
+    try trace.check("AR5a");
+}

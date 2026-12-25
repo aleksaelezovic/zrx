@@ -7,5 +7,5 @@ fn consume(_: error{Bad}!u8) void {}
 
 test {
     const src = z.fromSlice(&[_]u32{ 1, 2, 3 });
-    z.pipe(.{ z.map(parse), z.take(1), z.forEach(consume) }).run(src);
+    try z.pipe(.{ z.map(parse), z.take(1), z.forEach(consume) }).run(src, .{});
 }
