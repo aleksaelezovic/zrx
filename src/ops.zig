@@ -1,15 +1,18 @@
 //! Synchronous, typed push streams.
-const core = @import("core.zig");
 const assert = @import("core/assert.zig");
+const pipes = @import("core/pipe.zig");
+const source = @import("core/source.zig");
 
-pub const Pipe = core.Pipe;
-pub const Flow = core.Flow;
-pub const Emit = core.Emit;
-pub const run = core.run;
-pub const pipe = core.pipe;
-pub const transform = core.transform;
-pub const flatten = core.flatten;
-pub const fromSlice = core.fromSlice;
+pub const Flow = pipes.Flow;
+pub const Pipe = pipes.Pipe;
+pub const Emit = pipes.Emit;
+
+pub const transform = pipes.transform;
+pub const flatten = pipes.flatten;
+pub const pipe = pipes.pipe;
+
+pub const fromSlice = source.fromSlice;
+pub const run = pipes.run;
 
 pub fn map(comptime f: anytype) Pipe {
     const Input = assert.handler(f, 1)[0];

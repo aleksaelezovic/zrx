@@ -1,6 +1,6 @@
 //! Compile-time rules specific to pipes. Zig checks the calls themselves.
 const std = @import("std");
-const Emit = @import("../core.zig").Emit;
+const Emit = @import("pipe.zig").Emit;
 
 pub fn pipe(Ops: type) void {
     const info = @typeInfo(Ops);
