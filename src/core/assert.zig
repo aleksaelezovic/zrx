@@ -2,12 +2,14 @@
 const std = @import("std");
 const Emit = @import("pipe.zig").Emit;
 
-pub fn pipe(comptime name: []const u8, Ops: type) void {
+pub fn paths(comptime kind: anytype, Ops: type) void {
     const info = @typeInfo(Ops);
-    if (info != .@"struct" or !info.@"struct".is_tuple)
+    if (kind == .branch and info != .@"struct")
+        @compileError("branch expects a tuple or named paths, found " ++ @typeName(Ops));
+    if (info != .@"struct" or (kind == .pipe and !info.@"struct".is_tuple))
         @compileError("expected a pipe or a tuple of pipes, found " ++ @typeName(Ops));
     if (info.@"struct".field_types.len == 0)
-        @compileError(name ++ " expects a tuple of at least one pipe, found " ++ @typeName(Ops));
+        @compileError(@tagName(kind) ++ " expects a tuple of at least one pipe, found " ++ @typeName(Ops));
 }
 
 pub fn transform(H: type) void {
@@ -82,4 +84,14 @@ pub fn foldResult(State: type, Result: type) void {
     // Assignment alone would silently widen a narrower result.
     if (Result != State)
         @compileError("fold expects a reducer that returns its state, a " ++ @typeName(State) ++ ", found one that returns " ++ @typeName(Result));
+}
+
+pub fn sameOutput(Expected: type, Actual: type) void {
+    if (Expected != Actual)
+        @compileError("branch paths emit " ++ @typeName(Expected) ++ " and " ++ @typeName(Actual) ++
+            ". Name the paths for a tagged union or map them to a common type");
+}
+
+pub fn emitting(comptime name: []const u8, Output: ?type) type {
+    return Output orelse @compileError("named branch path ." ++ name ++ " must emit a value");
 }

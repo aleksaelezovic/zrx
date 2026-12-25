@@ -10,11 +10,16 @@ pub const Emit = transforms.Emit;
 
 pub const Flow = enum { more, done };
 
+pub const Paths = struct {
+    items: []const Pipe,
+    names: ?[]const [:0]const u8,
+};
+
 pub const Pipe = union(enum) {
     transform: type,
     flatten,
     pipe: []const Pipe,
-    branch: []const Pipe,
+    branch: Paths,
 
     pub fn Instance(comptime self: Pipe, In: type) type {
         return switch (self) {
@@ -75,19 +80,39 @@ pub fn flatten() Pipe {
 }
 
 pub fn pipe(comptime ops: anytype) Pipe {
-    return .{ .pipe = normalize("pipe", ops) };
+    return .{ .pipe = normalize(.pipe, ops).items };
 }
 
-/// Send each item to every open path in order. All paths must terminate.
+/// Visit open paths in order. In a tuple, sinks consume their own items and
+/// the other paths emit one common type. A tuple of only sinks is terminal.
+/// Named paths must all emit and produce a tagged union keyed by field name.
 pub fn branch(comptime paths: anytype) Pipe {
-    return .{ .branch = normalize("branch", paths) };
+    return .{ .branch = normalize(.branch, paths) };
 }
 
-fn normalize(comptime name: []const u8, comptime ops: anytype) []const Pipe {
-    comptime assert.pipe(name, @TypeOf(ops));
+fn normalize(comptime kind: enum { pipe, branch }, comptime ops: anytype) Paths {
+    comptime assert.paths(kind, @TypeOf(ops));
 
-    var children: [ops.len]Pipe = undefined;
-    inline for (ops, 0..) |op, i| children[i] = if (@TypeOf(op) == Pipe) op else pipe(op);
+    const fields = @typeInfo(@TypeOf(ops)).@"struct";
+    var children: [fields.field_names.len]Pipe = undefined;
+    inline for (fields.field_names, 0..) |name, i| {
+        const op = @field(ops, name);
+        children[i] = if (@TypeOf(op) == Pipe) op else pipe(op);
+    }
     const result = children;
-    return &result;
+    return .{ .items = &result, .names = if (fields.is_tuple) null else fields.field_names };
+}
+
+pub fn finishOnStop(Child: type) bool {
+    return Child.Output == null or @hasDecl(Child, "finishSinks");
+}
+
+// Once the shared output closes, only independent sinks can still consume.
+pub fn finishSinks(child: anytype) void {
+    const Child = @TypeOf(child.*);
+    if (Child.Output == null) {
+        child.finish(.{});
+    } else if (@hasDecl(Child, "finishSinks")) {
+        child.finishSinks();
+    }
 }

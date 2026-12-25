@@ -1,7 +1,9 @@
 //! Each invalid example must fail with the expected Zig or pipe diagnostic.
 pub const cases = .{
+    .{ "branch_named_sink", "named branch path .ignored must emit a value" },
     .{ "branch_empty", "branch expects a tuple of at least one pipe, found @TypeOf(.{})" },
     .{ "branch_open", "end the pipe with forEach" },
+    .{ "branch_mixed", "branch paths emit u32 and u64. Name the paths for a tagged union or map them to a common type" },
     .{ "after_branch", "nothing can follow a sink" },
     .{ "pipe_empty", "pipe expects a tuple of at least one pipe, found @TypeOf(.{})" },
     .{ "not_a_pipe", "expected a pipe or a tuple of pipes, found fn (u32) u32" },

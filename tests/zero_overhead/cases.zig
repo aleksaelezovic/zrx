@@ -164,3 +164,53 @@ pub fn branched(comptime library: bool, items: []const u32) u64 {
 export fn same_branch(ptr: [*]const u32, len: usize) u64 {
     return branched(with_zrx, ptr[0..len]);
 }
+
+pub fn joined(comptime library: bool, items: []const u32) u64 {
+    if (library) {
+        const b = z.branch(.{ z.map(triple), z.filter(even) });
+        z.pipe(.{ b, total }).run(z.fromSlice(items));
+        return result;
+    }
+    var sum: u64 = 0;
+    for (items) |x| {
+        sum +%= triple(x);
+        if (even(x)) sum +%= x;
+    }
+    return sum;
+}
+
+export fn same_joined(ptr: [*]const u32, len: usize) u64 {
+    return joined(with_zrx, ptr[0..len]);
+}
+
+fn tally(n: u32, _: u32) u32 {
+    return n +% 1;
+}
+fn combine(a: u64, stat: anytype) u64 {
+    return switch (stat) {
+        .sum => |x| a +% x,
+        .count => |x| a *% 3 +% x,
+    };
+}
+
+pub fn tagged(comptime library: bool, items: []const u32) u64 {
+    if (library) {
+        const b = z.branch(.{
+            .sum = z.fold(0, add),
+            .count = z.fold(0, tally),
+        });
+        z.pipe(.{ b, z.fold(0, combine), z.forEach(store) }).run(z.fromSlice(items));
+        return result;
+    }
+    var sum: u64 = 0;
+    var count: u32 = 0;
+    for (items) |x| {
+        sum +%= x;
+        count +%= 1;
+    }
+    return sum *% 3 +% count;
+}
+
+export fn same_tagged(ptr: [*]const u32, len: usize) u64 {
+    return tagged(with_zrx, ptr[0..len]);
+}

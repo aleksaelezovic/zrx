@@ -576,3 +576,228 @@ test "nested branches own fresh roots and flush empty folds" {
     p.run(z.fromSlice(&[_]u32{ 2, 3 }));
     try std.testing.expectEqual(21, H.sum);
 }
+
+test "same type paths forward unwrapped values in declaration order" {
+    const H = struct {
+        var log: [4]u32 = undefined;
+        var n: usize = 0;
+        var observed: usize = 0;
+        fn double(x: u32) u32 {
+            return x * 2;
+        }
+        fn even(x: u32) bool {
+            return x % 2 == 0;
+        }
+        fn audit(_: u32) void {
+            observed += 1;
+        }
+        fn record(x: u32) void {
+            log[n] = x;
+            n += 1;
+        }
+    };
+    const b = z.branch(.{ z.map(H.double), z.forEach(H.audit), z.filter(H.even) });
+    try std.testing.expect(b.Instance(u32).Output == u32);
+    z.pipe(.{ b, z.forEach(H.record) }).run(z.fromSlice(&[_]u32{ 1, 2, 3 }));
+    try std.testing.expectEqual(3, H.observed);
+    try std.testing.expectEqualSlices(u32, &.{ 2, 4, 2, 6 }, &H.log);
+}
+
+test "a local sink keeps receiving after its emitting sibling stops" {
+    const H = struct {
+        var logged: u32 = 0;
+        var forwarded: u64 = 0;
+
+        fn log(x: u32) void {
+            logged += x;
+        }
+        fn double(x: u32) u64 {
+            return @as(u64, x) * 2;
+        }
+        fn save(x: u64) void {
+            forwarded += x;
+        }
+    };
+    const b = z.branch(.{ z.forEach(H.log), .{ z.take(1), z.map(H.double) } });
+    try std.testing.expect(b.Instance(u32).Output == u64);
+
+    z.pipe(.{ b, z.forEach(H.save) }).run(z.fromSlice(&[_]u32{ 3, 4 }));
+    try std.testing.expectEqual(7, H.logged);
+    try std.testing.expectEqual(6, H.forwarded);
+}
+
+test "two early paths flush in order at finish and the shared fold finishes once" {
+    const H = struct {
+        var result: u64 = 0;
+        var calls: usize = 0;
+        fn append(a: u64, x: u64) u64 {
+            return a * 10 + x;
+        }
+        fn save(x: u64) void {
+            result = x;
+            calls += 1;
+        }
+    };
+    const b = z.branch(.{ .{ z.take(2), z.fold(0, add) }, .{ z.take(1), z.fold(0, add) } });
+    const p = z.pipe(.{ b, z.fold(0, H.append), z.forEach(H.save) });
+    var root = p.asRoot(u32);
+    try std.testing.expectEqual(.more, root.push(2));
+    try std.testing.expectEqual(.done, root.push(3));
+    try std.testing.expectEqual(0, H.calls);
+    root.finish();
+    try std.testing.expectEqual(52, H.result);
+    try std.testing.expectEqual(1, H.calls);
+}
+
+test "a shared stop ends the current broadcast immediately" {
+    const H = struct {
+        var seen: u32 = 0;
+        fn fail(_: u32) u32 {
+            @panic("later sibling ran");
+        }
+        fn save(x: u32) void {
+            seen += x;
+        }
+    };
+    const b = z.branch(.{ z.map(square), z.map(H.fail) });
+    z.pipe(.{ b, z.take(1), z.forEach(H.save) }).run(z.fromSlice(&[_]u32{ 2, 3 }));
+    try std.testing.expectEqual(4, H.seen);
+}
+
+test "a shared stop during finish skips later emitters" {
+    const H = struct {
+        var seen: u64 = 0;
+        fn fail(_: u64) u64 {
+            @panic("later sibling flushed");
+        }
+        fn save(x: u64) void {
+            seen += x;
+        }
+    };
+    const b = z.branch(.{ z.fold(1, add), .{ z.fold(2, add), z.map(H.fail) } });
+    z.pipe(.{ b, z.take(1), z.forEach(H.save) }).run(z.fromSlice(&[_]u32{}));
+    try std.testing.expectEqual(1, H.seen);
+}
+
+const Stat = union(enum) {
+    sum: u64,
+    count: u32,
+
+    fn total(x: u64) Stat {
+        return .{ .sum = x };
+    }
+    fn size(x: u32) Stat {
+        return .{ .count = x };
+    }
+};
+fn countItems(n: u32, _: u32) u32 {
+    return n + 1;
+}
+
+test "different final types join through a named union using ordinary maps" {
+    const H = struct {
+        var stats: [2]Stat = undefined;
+        var n: usize = 0;
+        fn save(stat: Stat) void {
+            stats[n] = stat;
+            n += 1;
+        }
+    };
+    const b = z.branch(.{
+        .{ z.fold(0, add), z.map(Stat.total) },
+        .{ z.fold(0, countItems), z.map(Stat.size) },
+    });
+    try std.testing.expect(b.Instance(u32).Output == Stat);
+    z.pipe(.{ b, z.forEach(H.save) }).run(z.fromSlice(&[_]u32{ 2, 3, 4 }));
+    try std.testing.expectEqual(2, H.n);
+    try std.testing.expectEqual(9, H.stats[0].sum);
+    try std.testing.expectEqual(3, H.stats[1].count);
+}
+
+test "nested joins flush on empty input and restart independently" {
+    const H = struct {
+        var sum: u64 = 0;
+        fn save(x: u64) void {
+            sum += x;
+        }
+    };
+    const child = z.branch(.{ z.fold(1, add), z.fold(2, add) });
+    const p = z.pipe(.{ z.branch(.{ child, child }), z.forEach(H.save) });
+    p.run(z.fromSlice(&[_]u32{}));
+    try std.testing.expectEqual(6, H.sum);
+    p.run(z.fromSlice(&[_]u32{ 2, 3 }));
+    try std.testing.expectEqual(32, H.sum);
+}
+
+test "named branches infer a tagged union of the two final result types" {
+    const b = z.branch(.{
+        .sum = z.fold(0, add),
+        .count = z.fold(0, countItems),
+    });
+    const StatResult = b.Instance(u32).Output.?;
+    try std.testing.expect(@FieldType(StatResult, "sum") == u64);
+    try std.testing.expect(@FieldType(StatResult, "count") == u32);
+    const H = struct {
+        var stats: [2]StatResult = undefined;
+        var n: usize = 0;
+        fn save(stat: StatResult) void {
+            stats[n] = stat;
+            n += 1;
+        }
+    };
+    z.pipe(.{ b, z.forEach(H.save) }).run(z.fromSlice(&[_]u32{ 2, 3, 4 }));
+    try std.testing.expectEqual(2, H.n);
+    try std.testing.expectEqual(9, H.stats[0].sum);
+    try std.testing.expectEqual(3, H.stats[1].count);
+}
+
+test "names preserve the path even when both values have type u32" {
+    const H = struct {
+        var sum: u32 = 0;
+        fn save(s: anytype) void {
+            sum += switch (s) {
+                .original => |x| x,
+                .squared => |x| x * 10,
+            };
+        }
+    };
+    const b = z.branch(.{ .original = z.take(1), .squared = .{ z.map(square), z.take(2) } });
+    z.pipe(.{ b, z.forEach(H.save) }).run(z.fromSlice(&[_]u32{ 2, 3, 4 }));
+    try std.testing.expectEqual(132, H.sum);
+}
+
+test "a downstream stop still finishes terminal paths inside an earlier rejoining sibling" {
+    const H = struct {
+        var sum: ?u64 = null;
+        fn save(x: u64) void {
+            sum = x;
+        }
+        fn ignore(_: u32) void {}
+        fn none(_: u32) bool {
+            return false;
+        }
+    };
+    const inner = z.branch(.{ .{ z.fold(0, add), z.forEach(H.save) }, z.filter(H.none) });
+    const outer = z.branch(.{ .{ z.map(square), inner }, z.map(square) });
+    z.pipe(.{ outer, z.take(1), z.forEach(H.ignore) }).run(z.fromSlice(&[_]u32{ 2, 3 }));
+    try std.testing.expectEqual(@as(?u64, 4), H.sum);
+}
+
+test "an early fold rejoins at finish even while another path keeps emitting" {
+    const H = struct {
+        var log: [4]u32 = undefined;
+        var n: usize = 0;
+        fn plus(x: u32, y: u32) u32 {
+            return x + y;
+        }
+        fn save(x: u32) void {
+            log[n] = x;
+            n += 1;
+        }
+    };
+    const b = z.branch(.{ .{ z.take(2), z.fold(0, H.plus) }, z.map(square) });
+    const p = z.pipe(.{ b, z.forEach(H.save) });
+    p.run(z.fromSlice(&[_]u32{ 1, 2, 3 }));
+    try std.testing.expectEqual(4, H.n);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 4, 9, 3 }, &H.log);
+}
