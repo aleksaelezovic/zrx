@@ -35,44 +35,14 @@ pub const Pipe = union(enum) {
     }
 };
 
-pub fn Emit(T: type) type {
-    return union(enum) {
-        skip,
-        one: T,
-        last: T,
-        end,
-
-        pub const Item = T;
-    };
-}
-
-pub fn transform(H: type) Pipe {
-    comptime assert.transform(H);
-
-    return .{ .transform = H };
-}
-
-pub fn flatten() Pipe {
-    return .flatten;
-}
-
-pub fn pipe(comptime ops: anytype) Pipe {
-    comptime assert.pipe(@TypeOf(ops));
-
-    var children: [ops.len]Pipe = undefined;
-    inline for (ops, 0..) |op, i| children[i] = if (@TypeOf(op) == Pipe) op else pipe(op);
-    const result = children;
-    return .{ .pipe = &result };
-}
-
-// A terminated pipe has no downstream receiver.
-const End = struct {};
-
 fn Root(In: type, comptime p: Pipe) type {
     const Instance = p.Instance(In);
     assert.terminated(Instance.Output);
 
     return struct {
+        // A terminated pipe has no downstream receiver.
+        const End = struct {};
+
         instance: Instance = .{},
 
         pub fn push(self: *@This(), item: In) Flow {
@@ -83,6 +53,12 @@ fn Root(In: type, comptime p: Pipe) type {
             self.instance.finish(End{});
         }
     };
+}
+
+pub fn transform(H: type) Pipe {
+    comptime assert.transform(H);
+
+    return .{ .transform = H };
 }
 
 fn Transform(In: type, H: type) type {
@@ -118,6 +94,21 @@ fn emit(result: anytype, down: anytype) Flow {
     };
 }
 
+pub fn Emit(T: type) type {
+    return union(enum) {
+        skip,
+        one: T,
+        last: T,
+        end,
+
+        pub const Item = T;
+    };
+}
+
+pub fn flatten() Pipe {
+    return .flatten;
+}
+
 fn Flatten(In: type) type {
     return struct {
         pub const Output = assert.element(In);
@@ -131,6 +122,15 @@ fn Flatten(In: type) type {
 
         pub fn finish(_: *@This(), _: anytype) void {}
     };
+}
+
+pub fn pipe(comptime ops: anytype) Pipe {
+    comptime assert.pipe(@TypeOf(ops));
+
+    var children: [ops.len]Pipe = undefined;
+    inline for (ops, 0..) |op, i| children[i] = if (@TypeOf(op) == Pipe) op else pipe(op);
+    const result = children;
+    return .{ .pipe = &result };
 }
 
 fn Sequence(In: type, comptime children: []const Pipe) type {
