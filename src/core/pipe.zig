@@ -4,7 +4,8 @@ const transforms = @import("pipe/transform.zig");
 const Transform = transforms.Transform;
 const Flatten = @import("pipe/flatten.zig").Flatten;
 const Sequence = @import("pipe/sequence.zig").Sequence;
-const dispatch = @import("pipe/branch.zig");
+const Branch = @import("pipe/branch.zig").Branch;
+const Route = @import("pipe/route.zig").Route;
 
 pub const Emit = transforms.Emit;
 
@@ -32,8 +33,8 @@ pub const Pipe = union(enum) {
             .transform => |H| Transform(In, H),
             .flatten => Flatten(In),
             .pipe => |children| Sequence(In, children),
-            .branch => |paths| dispatch.Branch(In, paths),
-            .route => |cases| dispatch.Route(In, cases),
+            .branch => |paths| Branch(In, paths),
+            .route => |cases| Route(In, cases),
         };
     }
 

@@ -115,11 +115,15 @@ pub fn predicate(T: type) void {
     if (T != bool) @compileError("when expects a bool predicate, found " ++ @typeName(T));
 }
 
-pub fn sameOutput(Expected: type, Actual: type, comptime routed: bool) void {
-    if (Expected == Actual) return;
-    if (routed) @compileError("route cases emit different types: map them to a common type");
-    @compileError("branch paths emit " ++ @typeName(Expected) ++ " and " ++ @typeName(Actual) ++
-        ". Name the paths for a tagged union or map them to a common type");
+pub fn routeOutput(Expected: type, Actual: type) void {
+    if (Expected != Actual)
+        @compileError("route cases emit different types: map them to a common type");
+}
+
+pub fn branchOutput(Expected: type, Actual: type) void {
+    if (Expected != Actual)
+        @compileError("branch paths emit " ++ @typeName(Expected) ++ " and " ++ @typeName(Actual) ++
+            ". Name the paths for a tagged union or map them to a common type");
 }
 
 pub fn emitting(comptime name: []const u8, Output: ?type) type {
