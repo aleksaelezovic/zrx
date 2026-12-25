@@ -32,24 +32,6 @@ test "flatten on slices and arrays, including arrays produced by map" {
     for (inputs) |items| try expectEqual(cases.arrays(false, items), cases.arrays(true, items));
 }
 
-test "terminal branch matches two handwritten accumulators" {
-    for (inputs) |items| try expectEqual(cases.branched(false, items), cases.branched(true, items));
-}
-
-test "rejoined items and tagged final values match their handwritten loops" {
-    for (inputs) |items| {
-        try expectEqual(cases.joined(false, items), cases.joined(true, items));
-        try expectEqual(cases.tagged(false, items), cases.tagged(true, items));
-    }
-}
-
-test "first match and rejoined folds match handwritten loops" {
-    for (inputs) |items| {
-        try expectEqual(cases.routed(false, items), cases.routed(true, items));
-        try expectEqual(cases.routedFolds(false, items), cases.routedFolds(true, items));
-    }
-}
-
 test "bound handlers, predicates and source match runtime parameters used by hand" {
     const di = cases.di;
     for (inputs) |items| {
@@ -57,9 +39,7 @@ test "bound handlers, predicates and source match runtime parameters used by han
             for ([_]u32{ 0, 1, 8, 100, 0xffffffff }) |max| {
                 const bias = @as(u64, max) *% k;
                 try expectEqual(di.injected(false, items, k, max, bias), di.injected(true, items, k, max, bias));
-                try expectEqual(di.dispatch(false, items, k, max), di.dispatch(true, items, k, max));
                 try expectEqual(di.produced(false, items, k, bias), di.produced(true, items, k, bias));
-                try expectEqual(di.branched(false, items, k, max, bias), di.branched(true, items, k, max, bias));
             }
         }
     }

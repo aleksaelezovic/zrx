@@ -56,9 +56,6 @@ fn add(x: u8, y: u8) u8 {
 fn pass(x: u8) u8 {
     return x;
 }
-fn even(x: u8) bool {
-    return x % 2 == 0;
-}
 fn src(xs: []const u8) @TypeOf(z.fromSlice(xs)) {
     return z.fromSlice(xs);
 }
@@ -82,23 +79,20 @@ test "using acquires, flushes, releases and resets for each item" {
 }
 
 test "empty input opens only persistent scopes and flushes them" {
-    const p = z.branch(.{
+    const p = z.pipe(.{
+        z.using(bindings('B'), z.map(Session.read)),
         z.provide(bindings('A'), .{ z.fold(@as(u8, 'x'), add), z.forEach(Session.write) }),
-        z.using(bindings('B'), z.forEach(Session.write)),
     });
     var t: Trace = .{};
     try p.run(src(""), .{&t});
     try expect("Ax!a", t.log());
 }
 
-test "later sibling init failure rolls back before any input" {
-    const left = z.provide(bindings('A'), z.forEach(Session.write));
-    const right = z.provide(bindings('B'), z.forEach(Session.write));
-    inline for (.{ z.branch(.{ left, right }), z.route(.{ z.when(even, left), z.otherwise(right) }) }) |p| {
-        var t: Trace = .{ .fail_at = 2 };
-        try failure(error.Refused, p.run(src("123"), .{ &t, session, Name{ .c = 'P' } }));
-        try expect("PABb!ap", t.log());
-    }
+test "failed inner initialization rolls back enclosing scopes before input" {
+    const p = z.provide(bindings('A'), z.provide(bindings('B'), z.forEach(Session.write)));
+    var t: Trace = .{ .fail_at = 2 };
+    try failure(error.Refused, p.run(src("123"), .{ &t, session, Name{ .c = 'P' } }));
+    try expect("PABb!ap", t.log());
 }
 
 test "failure in later sequence scope releases previous scopes without flushing" {
@@ -153,13 +147,15 @@ test "a local stop ends the item, a downstream stop ends the stream" {
 
 test "nested overrides restore parent, siblings can shadow independently" {
     const p = z.provide(bindings('A'), .{
-        z.branch(.{ z.provide(bindings('B'), z.map(Session.read)), z.provide(bindings('C'), z.map(Session.read)) }),
+        z.provide(bindings('B'), z.map(Session.read)),
+        z.map(Session.read),
+        z.provide(bindings('C'), z.map(Session.read)),
         z.map(Session.read),
         z.forEach(Session.write),
     });
     var t: Trace = .{};
     try p.run(src("1"), .{&t});
-    try expect("ABCBA1CA1!c!b!a", t.log());
+    try expect("ABCBACA1!c!b!a", t.log());
 }
 
 test "a release-only dependency can come from a parent" {
@@ -177,13 +173,14 @@ test "a release-only dependency can come from a parent" {
     try expect("1L", t.log());
 }
 
-test "early stop in a provided branch flushes into the shared continuation once" {
-    const left = z.provide(bindings('A'), .{ z.take(1), z.fold(@as(u8, 0), add) });
-    const right = z.provide(bindings('B'), .{ z.take(2), z.fold(@as(u8, 0), add) });
-    const p = z.pipe(.{ z.branch(.{ left, right }), z.fold(@as(u8, 0), add), z.forEach(Trace.put) });
+test "early stop flushes a provided fold into the next scope once" {
+    const p = z.pipe(.{
+        z.provide(bindings('A'), .{ z.take(2), z.fold(@as(u8, 0), add) }),
+        z.provide(bindings('B'), .{ z.fold(@as(u8, 1), add), z.forEach(Session.write) }),
+    });
     var t: Trace = .{};
-    try p.run(src(&.{ 20, 20, 20 }), .{&t});
-    try expect("AB<!b!a", t.log());
+    try p.run(src(&.{ '0', 1, 1 }), .{&t});
+    try expect("AB2!b!a", t.log());
 }
 
 test "a per-item scope may contain a persistent sub-scope" {

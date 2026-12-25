@@ -18,10 +18,6 @@ pub const flatten = pipes.flatten;
 pub const pipe = pipes.pipe;
 pub const provide = pipes.provide;
 pub const using = pipes.using;
-pub const branch = pipes.branch;
-pub const route = pipes.route;
-pub const when = pipes.when;
-pub const otherwise = pipes.otherwise;
 
 pub const fromSlice = source.fromSlice;
 

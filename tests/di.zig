@@ -78,17 +78,12 @@ test "custom transform binds several callbacks, keeps state defaults and flushes
     try equal(36, out);
 }
 
-test "route predicates, nested branches and flatten use the same values" {
-    const path = z.route(.{
-        z.when(small, .{ z.map(scale), z.take(2) }),
-        z.otherwise(z.take(1)),
-    });
-    const p = z.pipe(.{ z.flatten(), z.branch(.{ path, z.filter(small) }), z.forEach(add) });
+test "handlers after flatten inherit their dependencies" {
+    const p = z.pipe(.{ z.flatten(), z.filter(small), z.map(scale), z.forEach(add) });
     const rows = [_][3]u32{ .{ 2, 8, 1 }, .{ 0, 9, 3 } };
     var total: u32 = 0;
     try p.run(z.fromSlice(&rows), .{ &total, Limit{ .max = 3 }, Config{ .factor = 4 } });
-    // The routed path emits 8, 8, 4. The filter also emits 2, 1, 0, 3.
-    try equal(26, total);
+    try equal(24, total);
 }
 
 test "binding never treats arbitrary marker names or defaulted user state as DI" {
@@ -278,7 +273,7 @@ test "querying the output type of an open pipe needs no bindings" {
     try std.testing.expect(p.Instance(u32, void, void).Output == u64);
 }
 
-test "an allocated resource is shared by paths and released after both flushes" {
+test "an allocated resource is shared across scopes and released after the final flush" {
     const H = struct {
         const Count = struct { value: u32 = 0 };
 
@@ -297,12 +292,19 @@ test "an allocated resource is shared by paths and released after both flushes" 
             return a + b;
         }
 
+        fn observe(count: *Count, x: u32) u32 {
+            count.value += 1;
+            return x;
+        }
+
         fn record(count: *Count, x: u32) void {
             count.value += x;
         }
     };
-    const path = z.pipe(.{ z.fold(2, H.sum), z.forEach(H.record) });
-    const p = z.branch(.{ path, .{ z.take(1), path } });
+    const p = z.pipe(.{
+        z.using(.{}, z.map(H.observe)),
+        z.provide(.{}, .{ z.fold(2, H.sum), z.forEach(H.record) }),
+    });
     var out: u32 = 0;
     try p.run(z.fromSlice(&[_]u32{ 1, 3, 5 }), .{
         z.resource(H.open, H.close),

@@ -42,29 +42,6 @@ export fn same_di(ptr: [*]const u32, len: usize, k: u32, max: u32, bias: u64) u6
     return injected(with_zrx, ptr[0..len], k, max, bias);
 }
 
-fn adjust(s: Scale, limit: Limit, again: Scale, x: u32) u32 {
-    return scale(s, x) +% (limit.value ^ again.factor);
-}
-
-pub fn dispatch(comptime library: bool, items: []const u32, k: u32, max: u32) u64 {
-    const s = Scale{ .factor = k };
-    const l = Limit{ .value = max };
-    const b = Bias{ .value = 0 };
-    var result: u64 = 0;
-    if (library) {
-        const r = z.route(.{ z.when(below, z.map(scale)), z.otherwise(z.map(adjust)) });
-        const p = z.pipe(.{ r, z.fold(0, sum), z.forEach(store) });
-        p.run(z.fromSlice(items), .{ s, &result, b, l }) catch unreachable;
-    } else {
-        for (items) |x| result +%= if (below(l, x)) scale(s, x) else adjust(s, l, s, x);
-    }
-    return result;
-}
-
-export fn same_di_route(ptr: [*]const u32, len: usize, k: u32, max: u32) u64 {
-    return dispatch(with_zrx, ptr[0..len], k, max);
-}
-
 const Counter = struct {
     value: u64,
 
@@ -153,28 +130,6 @@ pub fn produced(comptime library: bool, items: []const u32, k: u32, bias: u64) u
 
 export fn same_di_source(ptr: [*]const u32, len: usize, k: u32, bias: u64) u64 {
     return produced(with_zrx, ptr[0..len], k, bias);
-}
-
-pub fn branched(comptime library: bool, items: []const u32, k: u32, max: u32, bias: u64) u64 {
-    const s = Scale{ .factor = k };
-    const l = Limit{ .value = max };
-    const b = Bias{ .value = bias };
-    var result: u64 = 0;
-    if (library) {
-        const paths = z.branch(.{ z.map(scale), z.filter(below) });
-        const p = z.pipe(.{ paths, z.fold(0, sum), z.forEach(store) });
-        p.run(z.fromSlice(items), .{ s, l, b, &result }) catch unreachable;
-    } else {
-        for (items) |x| {
-            result = sum(b, result, scale(s, x));
-            if (below(l, x)) result = sum(b, result, x);
-        }
-    }
-    return result;
-}
-
-export fn same_di_branch(ptr: [*]const u32, len: usize, k: u32, max: u32, bias: u64) u64 {
-    return branched(with_zrx, ptr[0..len], k, max, bias);
 }
 
 fn adjusted(b: Bias, x: u32) u64 {
