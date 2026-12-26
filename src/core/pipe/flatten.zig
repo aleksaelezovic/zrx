@@ -1,32 +1,25 @@
-const assert = @import("../assert.zig");
+const types = @import("../types.zig");
 const pipes = @import("../pipe.zig");
+const Operator = pipes.Operator;
 const Pipe = pipes.Pipe;
+const ReceiverOf = pipes.ReceiverOf;
 const Flow = pipes.Flow;
 
-pub fn flatten() Pipe {
+pub fn flatten() Operator {
     return .flatten;
 }
 
-pub fn Flatten(In: type, Out: type) type {
-    return struct {
-        pub const Output: ?type = assert.element(In);
-        pub const InitError = error{};
+pub fn Flatten(In: type, Scope: type, Downstream: type) type {
+    return Pipe(In, Scope, Downstream, struct {
+        const Self = @This();
+        pub const Out: ?type = types.Element(In);
+        const Receiver = ReceiverOf(Out, Downstream);
 
-        out: Out,
-
-        pub fn init(_: anytype, out: Out) InitError!@This() {
-            return .{ .out = out };
-        }
-
-        pub fn push(self: *@This(), items: In) Flow {
+        pub fn push(_: *Self, items: In, recv: Receiver) Flow {
             for (items) |item| {
-                if (self.out.push(item) == .done) return .done;
+                if (recv.push(item) == .done) return .done;
             }
             return .more;
         }
-
-        pub fn deinit(self: *@This(), comptime _: pipes.Phase) *Out {
-            return &self.out;
-        }
-    };
+    });
 }

@@ -16,7 +16,7 @@ fn store(value: u64) void {
 
 export fn total(ptr: [*]const u32, len: usize) u64 {
     const first = z.pipe(.{ z.filter(even), z.take(2) });
-    z.pipe(.{ first, z.fold(0, add), z.forEach(store) }).run(z.fromSlice(ptr[0..len]), .{}) catch unreachable;
+    z.provide(.{}, z.pipe(.{ first, z.fold(0, add), z.forEach(store) })).run(z.fromSlice(ptr[0..len])) catch unreachable;
     return result;
 }
 
@@ -28,7 +28,7 @@ fn scale(factor: Factor, value: u32) u32 {
 
 export fn scaledTotal(ptr: [*]const u32, len: usize, k: u32) u64 {
     const p = z.pipe(.{ z.map(scale), z.fold(0, add), z.forEach(store) });
-    p.run(z.fromSlice(ptr[0..len]), .{Factor{ .value = k }}) catch unreachable;
+    z.provide(.{Factor{ .value = k }}, p).run(z.fromSlice(ptr[0..len])) catch unreachable;
     return result;
 }
 
@@ -36,6 +36,6 @@ export fn scopedTotal(ptr: [*]const u32, len: usize) u64 {
     const p = z.provide(.{Factor{ .value = 3 }}, .{
         z.using(.{}, z.map(scale)), z.fold(0, add), z.forEach(store),
     });
-    p.run(z.fromSlice(ptr[0..len]), .{}) catch unreachable;
+    p.run(z.fromSlice(ptr[0..len])) catch unreachable;
     return result;
 }

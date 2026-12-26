@@ -30,9 +30,9 @@ test "leading args bind by type, trailing args supply the item and fold state" {
     const p = z.pipe(.{ z.map(scale), z.filter(small), z.fold(7, accumulate), z.forEach(save) });
     const source = z.fromSlice(&[_]u32{ 1, 2, 3, 4 });
     var out: u64 = 0;
-    try p.run(source, .{ &out, Limit{ .max = 6 }, Config{ .factor = 3 } });
+    try z.provide(.{ &out, Limit{ .max = 6 }, Config{ .factor = 3 } }, p).run(source);
     try equal(22, out);
-    try p.run(source, .{ Config{ .factor = 2 }, &out, Limit{ .max = 6 } });
+    try z.provide(.{ Config{ .factor = 2 }, &out, Limit{ .max = 6 } }, p).run(source);
     try equal(25, out);
 }
 
@@ -50,7 +50,7 @@ test "repeated dependencies share storage and keep their parameter positions" {
     }.pure, 1)));
     var sum: u32 = 0;
     const p = z.pipe(.{ z.map(H.f), z.forEach(add) });
-    try p.run(z.fromSlice(&[_]u32{ 2, 3 }), .{ Limit{ .max = 5 }, Config{ .factor = 3 }, &sum });
+    try z.provide(.{ Limit{ .max = 5 }, Config{ .factor = 3 }, &sum }, p).run(z.fromSlice(&[_]u32{ 2, 3 }));
     try equal(31, sum);
 }
 
@@ -72,9 +72,9 @@ test "custom transform binds several callbacks, keeps state defaults and flushes
     };
     var out: u32 = 0;
     const p = z.transform(H);
-    try p.run(z.fromSlice(&[_]u32{ 1, 3 }), .{ &out, Config{ .factor = 2 } });
+    try z.provide(.{ &out, Config{ .factor = 2 } }, p).run(z.fromSlice(&[_]u32{ 1, 3 }));
     try equal(27, out);
-    try p.run(z.fromSlice(&[_]u32{}), .{ &out, Config{ .factor = 8 } });
+    try z.provide(.{ &out, Config{ .factor = 8 } }, p).run(z.fromSlice(&[_]u32{}));
     try equal(36, out);
 }
 
@@ -82,7 +82,7 @@ test "handlers after flatten inherit their dependencies" {
     const p = z.pipe(.{ z.flatten(), z.filter(small), z.map(scale), z.forEach(add) });
     const rows = [_][3]u32{ .{ 2, 8, 1 }, .{ 0, 9, 3 } };
     var total: u32 = 0;
-    try p.run(z.fromSlice(&rows), .{ &total, Limit{ .max = 3 }, Config{ .factor = 4 } });
+    try z.provide(.{ &total, Limit{ .max = 3 }, Config{ .factor = 4 } }, p).run(z.fromSlice(&rows));
     try equal(24, total);
 }
 
@@ -100,7 +100,7 @@ test "binding never treats arbitrary marker names or defaulted user state as DI"
         }
     };
     var out: u32 = 0;
-    try z.transform(H).run(z.fromSlice(&[_]u32{1}), .{ &out, Foreign{} });
+    try z.provide(.{ &out, Foreign{} }, z.transform(H)).run(z.fromSlice(&[_]u32{1}));
     try equal(42, out);
 }
 
@@ -182,14 +182,14 @@ const Session = struct {
 
 fn run(t: *Trace, items: []const u32) !void {
     const p = z.pipe(.{ z.take(1), z.fold(0, accumulate), z.forEach(Session.save) });
-    try p.run(z.fromSlice(items), .{
+    try z.provide(.{
         z.resource(Session.open, Session.close),
         z.resource(Reader.open, Reader.close),
         z.resource(Writer.open, Writer.close),
         z.resource(DB.open, DB.close),
         Config{ .factor = 1 },
         t,
-    });
+    }, p).run(z.fromSlice(items));
 }
 
 test "diamond opens once in dependency order and releases after the final flush" {
@@ -222,12 +222,12 @@ test "a dependency needed only on release is live during cleanup" {
     };
     var t: Trace = .{};
     var out: u32 = 0;
-    try z.forEach(add).run(z.fromSlice(&[_]u32{1}), .{
+    try z.provide(.{
         z.resource(H.open, H.release),
         z.resource(DB.open, DB.close),
         &t,
         &out,
-    });
+    }, z.forEach(add)).run(z.fromSlice(&[_]u32{1}));
     try equal(1, out);
     try t.check("AB7a");
 }
@@ -237,10 +237,10 @@ test "a source and a sink see the same resource and failure never starts the sou
         pub const Item = u32;
         index: u32 = 4,
 
-        pub fn run(db: DB, self: *@This(), out: anytype) !void {
+        pub fn run(db: DB, self: *@This(), recv: anytype) void {
             db.trace.event('S');
             self.index += 1;
-            _ = out.push(self.index);
+            _ = recv.push(self.index);
         }
 
         fn consume(db: DB, value: u32) void {
@@ -250,10 +250,10 @@ test "a source and a sink see the same resource and failure never starts the sou
     const p = z.forEach(S.consume);
     var trace: Trace = .{};
     const deps = .{ z.resource(DB.open, DB.close), &trace };
-    try p.run(S{}, deps);
+    try z.provide(deps, p).run(S{});
     try trace.check("AS5a");
     trace = .{ .fail_at = 'A' };
-    try std.testing.expectError(error.Aborted, p.run(S{}, deps));
+    try std.testing.expectError(error.Aborted, z.provide(deps, p).run(S{}));
     try trace.check("A");
 }
 
@@ -265,12 +265,12 @@ test "a transform's unrelated init declaration is never a DI hook" {
 
         pub fn apply(_: *@This(), _: u32) void {}
     };
-    try z.transform(H).run(z.fromSlice(&[_]u32{1}), .{});
+    try z.provide(.{}, z.transform(H)).run(z.fromSlice(&[_]u32{1}));
 }
 
 test "querying the output type of an open pipe needs no bindings" {
     const p = z.pipe(.{ z.map(scale), z.fold(1, accumulate) });
-    try std.testing.expect(p.Instance(u32, void, void).Output == u64);
+    try std.testing.expect(p.Instance(u32, void, void).Out == u64);
 }
 
 test "an allocated resource is shared across scopes and released after the final flush" {
@@ -306,11 +306,11 @@ test "an allocated resource is shared across scopes and released after the final
         z.provide(.{}, .{ z.fold(2, H.sum), z.forEach(H.record) }),
     });
     var out: u32 = 0;
-    try p.run(z.fromSlice(&[_]u32{ 1, 3, 5 }), .{
+    try z.provide(.{
         z.resource(H.open, H.close),
         std.testing.allocator,
         &out,
-    });
+    }, p).run(z.fromSlice(&[_]u32{ 1, 3, 5 }));
     try equal(14, out);
 }
 
@@ -333,8 +333,8 @@ test "a manual root and an open instance borrow the same acquired resource" {
         try di.acquire();
         defer di.release();
 
-        var root: z.forEach(H.write).Instance(u32, @TypeOf(di), z.End) = try .init(&di, .{});
-        var stage: z.map(H.read).Instance(u32, @TypeOf(di), @TypeOf(&root)) = try .init(&di, &root);
+        var root: z.forEach(H.write).Instance(u32, @TypeOf(di), z.End) = .init(&di, .{});
+        var stage: z.map(H.read).Instance(u32, @TypeOf(di), @TypeOf(&root)) = .init(&di, &root);
         _ = stage.push(4);
         stage.deinit();
         root.deinit();
@@ -356,5 +356,5 @@ test "using computes acquisition and child init errors without binding the paren
     };
     const child = z.provide(.{z.resource(H.start, H.stop)}, .{ z.map(scale), z.filter(small) });
     const p = z.using(.{z.resource(H.open, H.close)}, child);
-    try std.testing.expect(p.Instance(u32, void, void).Output == error{ Busy, Unavailable }!u32);
+    try std.testing.expect(p.Instance(u32, void, void).Out == error{ Busy, Unavailable }!u32);
 }

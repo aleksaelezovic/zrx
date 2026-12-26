@@ -5,5 +5,5 @@ fn check(_: u16, _: u32) bool {
 }
 fn save(_: u32) void {}
 test {
-    try z.pipe(.{ z.filter(check), z.forEach(save) }).run(z.fromSlice(&[_]u32{}), .{});
+    try z.provide(.{}, z.pipe(.{ z.filter(check), z.forEach(save) })).run(z.fromSlice(&[_]u32{}));
 }

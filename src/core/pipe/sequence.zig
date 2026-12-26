@@ -1,54 +1,60 @@
 const assert = @import("../assert.zig");
-const utils = @import("../utils.zig");
+const types = @import("../types.zig");
+const pipe_provide = @import("provide.zig");
 const pipes = @import("../pipe.zig");
-const Pipe = pipes.Pipe;
+const Operator = pipes.Operator;
 const Flow = pipes.Flow;
 
-pub fn pipe(comptime ops: anytype) Pipe {
-    comptime assert.pipe(@TypeOf(ops));
+pub fn sequence(comptime ops: anytype) Operator {
+    comptime assert.sequence(@TypeOf(ops));
 
-    return .{ .pipe = utils.normalize(ops) };
+    return .{ .sequence = normalize(ops) };
 }
 
-pub fn Sequence(In: type, comptime children: []const Pipe, Scope: type, Out: type) type {
-    const stages = flatten(children);
+fn normalize(comptime ops: anytype) []const Operator {
+    var stages: []const Operator = &.{};
+    inline for (ops) |op| {
+        const stage = asOperator(op);
+        stages = stages ++ if (stage == .sequence) stage.sequence else &[_]Operator{stage};
+    }
+    return stages;
+}
 
-    // Infer inputs left to right, then store each following stage in out.
+pub fn asOperator(comptime op: anytype) Operator {
+    if (pipe_provide.isProvided(@TypeOf(op))) return .{ .provide = pipe_provide.Config(op.args, @TypeOf(op).inner) };
+    return if (@TypeOf(op) == Operator) op else sequence(op);
+}
+
+pub fn Sequence(In: type, comptime stages: []const Operator, Scope: type, Downstream: type) type {
+    // Infer inputs left to right, then build the types from the last stage back.
     var inputs: [stages.len]type = undefined;
     var output_type: ?type = In;
     for (stages, 0..) |stage, i| {
-        inputs[i] = assert.input(output_type);
-        output_type = pipes.Stage(stage, inputs[i], Scope, void).Output;
+        inputs[i] = types.Input(output_type);
+        output_type = stage.Instance(inputs[i], Scope, void).Out;
     }
     const output = output_type;
-    var types: [stages.len]type = undefined;
+    var instances: [stages.len]type = undefined;
     for (0..stages.len) |offset| {
         const i = stages.len - 1 - offset;
-        types[i] = pipes.Stage(stages[i], inputs[i], Scope, if (offset == 0) Out else types[i + 1]);
+        const StageDownstream = if (offset == 0) Downstream else instances[i + 1];
+        instances[i] = stages[i].Instance(inputs[i], Scope, StageDownstream);
     }
-    const Types = types;
+    const Types = instances;
 
     return struct {
         const Self = @This();
-        pub const Output = output;
-        pub const InitError = blk: {
-            var errors: type = error{};
-            for (Types) |T| errors = errors || T.InitError;
-            break :blk errors;
-        };
+        pub const Out = output;
         first: Types[0],
         stopped: bool = false,
 
-        pub fn init(scope: anytype, out: Out) InitError!Self {
-            return .{ .first = try build(0, scope, out) };
+        pub fn init(scope: Scope.Ref, downstream: Downstream) Self {
+            return .{ .first = build(0, scope, downstream) };
         }
 
-        // Construct downstream first. Only the completed tail needs rollback.
-        inline fn build(comptime i: usize, scope: anytype, out: Out) !Types[i] {
-            if (i + 1 == stages.len) return Types[i].init(scope, out);
-            var tail = try build(i + 1, scope, out);
-            errdefer _ = unwind(i + 1, &tail, .release);
-            return Types[i].init(scope, tail);
+        inline fn build(comptime i: usize, scope: Scope.Ref, downstream: Downstream) Types[i] {
+            const next = if (i + 1 == stages.len) downstream else build(i + 1, scope, downstream);
+            return pipes.initInstance(stages[i], Types[i], scope, next, i);
         }
 
         pub fn push(self: *Self, item: In) Flow {
@@ -58,30 +64,26 @@ pub fn Sequence(In: type, comptime children: []const Pipe, Scope: type, Out: typ
             return flow;
         }
 
-        pub fn deinit(self: *Self, comptime phase: pipes.Phase) *Out {
-            return unwind(0, &self.first, phase);
+        // The last child stores the receiver. Find it at its current address.
+        pub inline fn recv(self: *Self) *Downstream {
+            return lastReceiver(0, &self.first);
         }
 
-        // Each stage hands back its output. Stop before the caller's receiver.
-        inline fn unwind(comptime i: usize, stage: *Types[i], comptime phase: pipes.Phase) *Out {
-            const tail = stage.deinit(phase);
-            if (i + 1 == stages.len) return tail;
-            return unwind(i + 1, tail, phase);
+        inline fn lastReceiver(comptime i: usize, child: *Types[i]) *Downstream {
+            const next = child.recv();
+            if (i + 1 == stages.len) return next;
+            return lastReceiver(i + 1, next);
+        }
+
+        pub fn deinit(self: *Self) void {
+            deinitFrom(0, &self.first);
+        }
+
+        inline fn deinitFrom(comptime i: usize, child: *Types[i]) void {
+            if (i + 1 == stages.len) return child.deinit();
+            const next = child.recv();
+            child.deinit();
+            deinitFrom(i + 1, next);
         }
     };
-}
-
-fn flatten(children: []const Pipe) []const Pipe {
-    var result: []const Pipe = &.{};
-    var steps = children;
-    while (steps.len != 0) {
-        const child = steps[0];
-        steps = steps[1..];
-        if (child == .pipe) {
-            steps = child.pipe ++ steps;
-        } else {
-            result = result ++ &[_]Pipe{child};
-        }
-    }
-    return result;
 }

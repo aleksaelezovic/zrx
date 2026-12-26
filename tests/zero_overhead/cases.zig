@@ -25,7 +25,7 @@ const total = z.pipe(.{ z.fold(0, add), z.forEach(store) });
 
 pub fn mapFilter(comptime library: bool, items: []const u32) u64 {
     if (library) {
-        z.pipe(.{ transformed, total }).run(z.fromSlice(items), .{}) catch unreachable;
+        z.provide(.{}, z.pipe(.{ transformed, total })).run(z.fromSlice(items)) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -42,7 +42,7 @@ export fn same_map_filter(ptr: [*]const u32, len: usize) u64 {
 
 pub fn first(comptime library: bool, items: []const u32, comptime limit: usize) u64 {
     if (library) {
-        z.pipe(.{ transformed, z.take(limit), total }).run(z.fromSlice(items), .{}) catch unreachable;
+        z.provide(.{}, z.pipe(.{ transformed, z.take(limit), total })).run(z.fromSlice(items)) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -67,7 +67,7 @@ pub fn manual(comptime library: bool, items: []const u32) u64 {
 
     const p = z.pipe(.{ transformed, z.take(3), total });
     const P = p.Instance(u32, @TypeOf(z.empty_di), z.End);
-    var root = P.init(&z.empty_di, .{}) catch unreachable;
+    var root = P.init(&z.empty_di, .{});
     for (items) |item| {
         if (root.push(item) == .done) break;
     }
@@ -81,7 +81,7 @@ export fn same_manual(ptr: [*]const u32, len: usize) u64 {
 
 pub fn flattened(comptime library: bool, rows: anytype) u64 {
     if (library) {
-        z.pipe(.{ z.flatten(), total }).run(z.fromSlice(rows), .{}) catch unreachable;
+        z.provide(.{}, z.pipe(.{ z.flatten(), total })).run(z.fromSlice(rows)) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -105,7 +105,7 @@ fn makeRow(value: u32) [3]u32 {
 
 pub fn arrays(comptime library: bool, items: []const u32) u64 {
     if (library) {
-        z.pipe(.{ z.filter(even), z.map(makeRow), z.flatten(), total }).run(z.fromSlice(items), .{}) catch unreachable;
+        z.provide(.{}, z.pipe(.{ z.filter(even), z.map(makeRow), z.flatten(), total })).run(z.fromSlice(items)) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -129,8 +129,9 @@ fn addWide(acc: u64, x: u64) u64 {
 // The first fold's flush closes take. The second fold still has to flush.
 pub fn flushed(comptime library: bool, items: []const u32) u64 {
     if (library) {
-        const child = z.pipe(.{ z.fold(7, add), z.take(1) });
-        z.pipe(.{ child, z.fold(10, addWide), z.forEach(store) }).run(z.fromSlice(items), .{}) catch unreachable;
+        // Keep the child as a separate sequence through normalization.
+        const child = z.provide(.{}, .{ z.fold(7, add), z.take(1) });
+        z.provide(.{}, z.pipe(.{ child, z.fold(10, addWide), z.forEach(store) })).run(z.fromSlice(items)) catch unreachable;
         return result;
     }
     var sum: u64 = 7;

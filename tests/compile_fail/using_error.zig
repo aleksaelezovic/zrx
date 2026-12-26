@@ -8,5 +8,5 @@ fn save(_: u8) void {}
 
 test {
     const p = z.using(.{z.resource(open, close)}, z.forEach(save));
-    try p.run(z.fromSlice("x"), .{});
+    try z.provide(.{}, p).run(z.fromSlice("x"));
 }

@@ -1,42 +1,47 @@
+const assert = @import("../assert.zig");
 const di = @import("../di.zig");
 const pipes = @import("../pipe.zig");
-const utils = @import("../utils.zig");
-const Pipe = pipes.Pipe;
-const Flow = pipes.Flow;
+const sources = @import("../source.zig");
+const pipe_sequence = @import("sequence.zig");
+const Operator = pipes.Operator;
 
-/// Open one child scope for the lifetime of the pipe.
-pub fn provide(comptime deps: anytype, comptime sub: anytype) Pipe {
-    return .{ .provide = struct {
-        pub const bindings = deps;
-        pub const child = utils.asPipe(sub);
-    } };
+/// Supply runtime dependencies to a program. A nested provide is part of
+/// the comptime pipe and can inherit runtime dependencies from its parent.
+pub fn provide(args: anytype, comptime sub: anytype) Provide(@TypeOf(args), pipe_sequence.asOperator(sub)) {
+    return .{ .args = args };
 }
 
-pub fn Provide(In: type, S: type, Parent: type, Out: type) type {
-    const Local = di.Scope(Parent, @TypeOf(S.bindings));
-    const Inner = pipes.Stage(S.child, In, Local, Out);
+const Mark = struct {};
+
+pub fn isProvided(T: type) bool {
+    return @typeInfo(T) == .@"struct" and @hasDecl(T, "zrx_provide") and @TypeOf(T.zrx_provide) == Mark;
+}
+
+/// A program stores runtime arguments. Its pipe is fixed at compile time.
+fn Provide(Args: type, comptime sub: Operator) type {
     return struct {
         const Self = @This();
-        pub const Output = Inner.Output;
-        pub const InitError = Local.AcquireError || Inner.InitError;
+        pub const zrx_provide: Mark = .{};
+        pub const inner = sub;
 
-        scope: Local,
-        inner: Inner,
+        args: Args,
 
-        pub fn init(scope: *const Parent, out: Out) InitError!Self {
-            var local = try di.acquire(scope.*, S.bindings);
-            errdefer local.release();
-            return .{ .scope = local, .inner = try .init(&local, out) };
+        pub fn run(self: *const Self, input: anytype) !void {
+            const Source = @TypeOf(input);
+            comptime assert.source(Source);
+            var scope = try di.acquire(self.*);
+            defer scope.release();
+
+            var instance = inner.init(Source.Item, &scope, pipes.End{});
+            defer instance.deinit();
+            sources.run(input, &scope, &instance);
         }
+    };
+}
 
-        pub fn push(self: *Self, item: In) Flow {
-            return self.inner.push(item);
-        }
-
-        pub fn deinit(self: *Self, comptime phase: pipes.Phase) *Out {
-            const out = self.inner.deinit(phase);
-            if (phase == .release) self.scope.release();
-            return out;
-        }
+pub fn Config(comptime deps: anytype, comptime sub: anytype) type {
+    return struct {
+        pub const args = deps;
+        pub const inner = pipe_sequence.asOperator(sub);
     };
 }

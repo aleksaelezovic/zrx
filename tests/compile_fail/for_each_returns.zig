@@ -6,5 +6,5 @@ fn double(x: u32) u32 {
 
 test {
     const src = z.fromSlice(&[_]u32{ 1, 2, 3 });
-    try z.forEach(double).run(src, .{});
+    try z.provide(.{}, z.forEach(double)).run(src);
 }

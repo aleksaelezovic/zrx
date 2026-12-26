@@ -9,5 +9,5 @@ fn b(_: u32) u16 {
 fn close(_: anytype) void {}
 fn save(_: u32) void {}
 test {
-    try z.forEach(save).run(z.fromSlice(&[_]u32{}), .{ z.resource(a, close), z.resource(b, close) });
+    try z.provide(.{ z.resource(a, close), z.resource(b, close) }, z.forEach(save)).run(z.fromSlice(&[_]u32{}));
 }

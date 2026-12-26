@@ -1,100 +1,184 @@
-//! Each scope owns its local bindings and inherits the rest from its parent.
+//! Scopes own only their local values. A view borrows them along with its ancestors.
 const std = @import("std");
 const assert = @import("assert.zig");
+const Operator = @import("pipe.zig").Operator;
+const types = @import("types.zig");
 
-/// Pass &z.empty_di when driving a pipe manually without dependencies.
 pub const empty: DI(@TypeOf(.{})) = .init(.{});
 
-/// Manual execution owns the resource lifetime. Call acquire once after init,
-/// then release once after finalizing every pipe that borrows these values.
-/// A failed acquire already releases all successfully acquired resources.
-pub fn DI(Bindings: type) type {
-    return Scope(void, Bindings);
+pub fn DI(Args: type) type {
+    return Tree(void, Args, &.{});
 }
 
-/// Local values shadow their parent's values. Only local resources are owned.
-pub fn Scope(Parent: type, Bindings: type) type {
+/// A bare pipe needs no root arguments. A program supplies them at runtime.
+pub fn acquire(program: anytype) !if (@TypeOf(program) == Operator) Bare(program) else Root(@TypeOf(program)) {
+    var root = if (@TypeOf(program) == Operator)
+        Bare(program).init(.{})
+    else
+        Root(@TypeOf(program)).init(program.args);
+    try root.acquire();
+    return root;
+}
+
+fn Bare(comptime p: Operator) type {
+    return Tree(void, @TypeOf(.{}), scopeConfigs(p));
+}
+
+fn Root(Program: type) type {
+    return Tree(void, @FieldType(Program, "args"), scopeConfigs(Program.inner));
+}
+
+pub fn ChildScope(ParentScope: type, Config: type) type {
+    return Tree(ParentScope.Ref, @TypeOf(Config.args), scopeConfigs(Config.inner));
+}
+
+// Mirror the sequence. An ordinary stage takes no storage. A using starts
+// its own tree per item, so this walk stops at that boundary.
+fn scopeConfigs(comptime spec: Operator) []const type {
+    const stages = if (spec == .sequence) spec.sequence else &[_]Operator{spec};
+    var configs: [stages.len]type = @splat(void);
+    var found = false;
+    for (stages, 0..) |stage, i| {
+        if (stage == .provide) {
+            configs[i] = stage.provide;
+            found = true;
+        }
+    }
+    const result = configs;
+    return if (found) &result else &.{};
+}
+
+fn Tree(Parent: type, Args: type, comptime configs: []const type) type {
     @setEvalBranchQuota(100_000);
-    const bindings = assert.bindings(Bindings);
-    const types = providedTypes(bindings);
-    const order = acquisitionOrder(bindings, &types);
+    const bindings = types.bindings(Args);
+    const provided = providedTypes(bindings);
+    const order = acquisitionOrder(bindings, &provided);
 
     return struct {
         const Self = @This();
+        const ChildScopes = blk: {
+            var list: [configs.len]type = undefined;
+            for (configs, 0..) |Config, i| list[i] = if (Config == void) void else ChildScope(Self, Config);
+            break :blk list;
+        };
 
-        parent: Parent,
-        values: @Tuple(&types),
+        values: @Tuple(&provided),
+        children: @Tuple(&ChildScopes) = undefined,
 
-        // Slots for resources stay uninitialized until their dependencies are ready.
-        pub fn init(inputs: Bindings) Self {
-            return initWithParent({}, inputs);
+        // Make references to ancestors only while borrowing the acquired tree.
+        pub const Ref = if (Parent == void) *const Self else View;
+        const View = struct {
+            parent: Parent,
+            local: *const Self,
+
+            pub fn get(self: View, T: type) T {
+                if (comptime std.mem.indexOfScalar(type, &provided, T) == null)
+                    return self.parent.get(T);
+                return self.local.get(T);
+            }
+        };
+
+        pub fn ref(self: *const Self, parent: Parent) Ref {
+            return if (Parent == void) self else .{ .local = self, .parent = parent };
         }
 
-        fn initWithParent(parent: Parent, inputs: Bindings) Self {
-            var self: Self = .{ .parent = parent, .values = undefined };
+        pub fn child(scope: Ref, comptime i: usize, Config: type) ChildScope(Self, Config).Ref {
+            if (i >= configs.len or configs[i] != Config)
+                @compileError("provide needs the scope returned by z.di.acquire(program)");
+            const local = if (Parent == void) scope else scope.local;
+            return local.children[i].ref(scope);
+        }
+
+        pub fn get(self: *const Self, T: type) T {
+            return self.values[comptime providerIndex(&provided, T)];
+        }
+
+        pub fn init(args: Args) Self {
+            var self: Self = .{ .values = undefined };
             inline for (bindings, 0..) |B, i| {
-                if (comptime !marked(B, .resource)) self.values[i] = inputs[i];
+                if (comptime !marked(B, .resource)) self.values[i] = args[i];
             }
             return self;
         }
 
-        // An output type can depend on these errors before any dependencies are bound.
         pub const AcquireError = blk: {
             var errors: type = error{};
             for (order) |i| errors = errors || bindings[i].AcquireError;
+            for (ChildScopes) |Child| {
+                if (Child != void) errors = errors || Child.AcquireError;
+            }
             break :blk errors;
         };
 
         pub fn acquire(self: *Self) AcquireError!void {
-            inline for (order, 0..) |i, n| {
-                self.values[i] = bindings[i].acquire(self) catch |err| {
-                    self.releaseFirst(n);
-                    return err;
-                };
-            }
+            return self.acquireWith({});
         }
 
         pub fn release(self: *Self) void {
-            self.releaseFirst(order.len);
+            self.releaseWith({});
         }
 
-        fn releaseFirst(self: *Self, comptime n: usize) void {
-            inline for (0..n) |offset| {
-                const i = order[n - 1 - offset];
-                bindings[i].release(self, self.values[i]);
+        pub fn acquireWith(self: *Self, parent: Parent) AcquireError!void {
+            const scope = self.ref(parent);
+            inline for (order, 0..) |i, acquired| {
+                errdefer self.releaseResources(scope, acquired);
+                self.values[i] = try bindings[i].acquire(scope);
+            }
+            errdefer self.releaseResources(scope, order.len);
+
+            // Downstream scopes open first. Only later children are live on failure.
+            inline for (0..configs.len) |offset| {
+                const i = configs.len - 1 - offset;
+                if (configs[i] == void) continue;
+                errdefer self.releaseChildren(scope, i + 1);
+                self.children[i] = .init(configs[i].args);
+                try self.children[i].acquireWith(scope);
             }
         }
 
-        pub fn get(self: *const Self, T: type) T {
-            if (comptime Parent != void and std.mem.indexOfScalar(type, &types, T) == null)
-                return self.parent.get(T);
-            return self.values[comptime assert.provider(&types, T)];
+        pub fn releaseWith(self: *Self, parent: Parent) void {
+            const scope = self.ref(parent);
+            self.releaseChildren(scope, 0);
+            self.releaseResources(scope, order.len);
         }
 
-        /// Only Bound fields are injected. State keeps its declared defaults.
-        pub fn bind(self: *const Self, H: type) H {
-            const fields = @typeInfo(H).@"struct";
-            var handler: H = undefined;
-            inline for (fields.field_names, fields.field_types, fields.field_attrs) |name, T, attrs| {
-                if (attrs.@"comptime") continue;
-                @field(handler, name) = if (comptime marked(T, .bound))
-                    T.init(self)
-                else
-                    attrs.defaultValue(T) orelse assert.missingDefault(H, name);
+        fn releaseChildren(self: *Self, scope: Ref, comptime first: usize) void {
+            inline for (first..configs.len) |i| {
+                if (configs[i] != void) self.children[i].releaseWith(scope);
             }
-            return handler;
+        }
+
+        fn releaseResources(self: *Self, scope: Ref, comptime acquired: usize) void {
+            inline for (0..acquired) |offset| {
+                const i = order[acquired - 1 - offset];
+                bindings[i].release(scope, self.values[i]);
+            }
         }
     };
 }
 
+/// Only Bound fields are injected. State keeps its declared defaults.
+pub fn bind(scope: anytype, H: type) H {
+    const fields = @typeInfo(H).@"struct";
+    var handler: H = undefined;
+    inline for (fields.field_names, fields.field_types, fields.field_attrs) |name, T, attrs| {
+        if (attrs.@"comptime") continue;
+        @field(handler, name) = if (comptime marked(T, .bound))
+            T.init(scope)
+        else
+            attrs.defaultValue(T) orelse assert.missingDefault(H, name);
+    }
+    return handler;
+}
+
 /// Bind the leading parameters once. Trailing arguments come from the operator.
 pub fn Bound(comptime f: anytype, comptime arity: usize) type {
-    const params = assert.handler(f, arity);
+    const params = types.parameters(f, arity);
     const n = params.len - arity;
     var leading: [n]type = undefined;
     var keys: []const type = &.{};
     for (params[0..n], 0..) |param, i| {
-        const T = assert.concrete(param);
+        const T = types.Concrete(param);
         leading[i] = T;
         if (std.mem.indexOfScalar(type, keys, T) == null) keys = keys ++ [_]type{T};
     }
@@ -109,9 +193,9 @@ pub fn Bound(comptime f: anytype, comptime arity: usize) type {
 
         deps: @Tuple(needs),
 
-        pub fn init(di: anytype) Self {
+        pub fn init(scope: anytype) Self {
             var self: Self = undefined;
-            inline for (needs, 0..) |T, i| self.deps[i] = di.get(T);
+            inline for (needs, 0..) |T, i| self.deps[i] = scope.get(T);
             return self;
         }
 
@@ -129,17 +213,11 @@ pub fn Bound(comptime f: anytype, comptime arity: usize) type {
             // One slot per dependency, even when a parameter type repeats.
             var values: @Tuple(&prefix) = undefined;
             inline for (prefix, 0..) |T, i| {
-                values[i] = self.deps[comptime assert.provider(needs, T)];
+                values[i] = self.deps[comptime providerIndex(needs, T)];
             }
             return @call(.auto, f, values ++ args);
         }
     };
-}
-
-pub fn acquire(parent: anytype, inputs: anytype) !Scope(@TypeOf(parent), @TypeOf(inputs)) {
-    var scope = Scope(@TypeOf(parent), @TypeOf(inputs)).initWithParent(parent, inputs);
-    try scope.acquire();
-    return scope;
 }
 
 /// Acquire once per scope. The acquired value is the last argument to release.
@@ -161,13 +239,13 @@ fn Resource(comptime open: anytype, comptime close: anytype) type {
         pub const AcquireError = if (@typeInfo(Result) == .error_union) @typeInfo(Result).error_union.error_set else error{};
         pub const needs = Open.needs ++ Close.needs;
 
-        fn acquire(di: anytype) AcquireError!T {
-            const f: Open = .init(di);
+        fn acquire(scope: anytype) AcquireError!T {
+            const f: Open = .init(scope);
             return f.call(.{});
         }
 
-        fn release(di: anytype, value: T) void {
-            const f: Close = .init(di);
+        fn release(scope: anytype, value: T) void {
+            const f: Close = .init(scope);
             f.call(.{value});
         }
     };
@@ -180,17 +258,22 @@ fn marked(T: type, kind: Marker) bool {
         @TypeOf(T.zrx_di) == Marker and T.zrx_di == kind;
 }
 
-fn providedTypes(bindings: []const type) [bindings.len]type {
-    var types: [bindings.len]type = undefined;
-    for (bindings, 0..) |B, i| {
-        const T = if (marked(B, .resource)) B.Provides else B;
-        assert.binding(types[0..i], T);
-        types[i] = T;
-    }
-    return types;
+fn providerIndex(provided: []const type, T: type) usize {
+    return std.mem.indexOfScalar(type, provided, T) orelse
+        @compileError("missing dependency of type " ++ @typeName(T));
 }
 
-fn acquisitionOrder(bindings: []const type, types: []const type) []const usize {
+fn providedTypes(bindings: []const type) [bindings.len]type {
+    var provided: [bindings.len]type = undefined;
+    for (bindings, 0..) |B, i| {
+        const T = if (marked(B, .resource)) B.Provides else B;
+        assert.binding(provided[0..i], T);
+        provided[i] = T;
+    }
+    return provided;
+}
+
+fn acquisitionOrder(bindings: []const type, provided: []const type) []const usize {
     const Set = std.StaticBitSet(bindings.len);
     var ready: Set = .empty;
     var needs: [bindings.len]Set = @splat(.empty);
@@ -200,7 +283,7 @@ fn acquisitionOrder(bindings: []const type, types: []const type) []const usize {
         if (marked(B, .resource)) {
             // Inherited dependencies are already acquired.
             for (B.needs) |T| {
-                if (std.mem.indexOfScalar(type, types, T)) |slot| needs[i].set(slot);
+                if (std.mem.indexOfScalar(type, provided, T)) |slot| needs[i].set(slot);
             }
         } else {
             ready.set(i);

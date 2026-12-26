@@ -6,7 +6,7 @@ const source = @import("core/source.zig");
 
 pub const Flow = pipes.Flow;
 pub const End = pipes.End;
-pub const Pipe = pipes.Pipe;
+pub const Pipe = pipes.Operator;
 pub const Emit = pipes.Emit;
 pub const DI = di.DI;
 pub const empty_di = di.empty;
@@ -15,7 +15,7 @@ pub const resource = di.resource;
 
 pub const transform = pipes.transform;
 pub const flatten = pipes.flatten;
-pub const pipe = pipes.pipe;
+pub const pipe = pipes.sequence;
 pub const provide = pipes.provide;
 pub const using = pipes.using;
 
@@ -25,9 +25,11 @@ pub fn map(comptime f: anytype) Pipe {
     const Callback = Bound(f, 1);
 
     return transform(struct {
+        const Self = @This();
+
         callback: Callback,
 
-        pub fn apply(self: *@This(), item: anytype) Emit(Callback.Result(&.{@TypeOf(item)})) {
+        pub fn apply(self: *Self, item: anytype) Emit(Callback.Result(&.{@TypeOf(item)})) {
             comptime {
                 assert.handled(@TypeOf(item), Callback.inputs[0]);
                 assert.mapResult(Callback.Result(&.{@TypeOf(item)}));
@@ -42,9 +44,11 @@ pub fn filter(comptime f: anytype) Pipe {
     const Predicate = Bound(f, 1);
 
     return transform(struct {
+        const Self = @This();
+
         predicate: Predicate,
 
-        pub fn apply(self: *@This(), item: anytype) Emit(@TypeOf(item)) {
+        pub fn apply(self: *Self, item: anytype) Emit(@TypeOf(item)) {
             comptime assert.handled(@TypeOf(item), Predicate.inputs[0]);
 
             return if (self.predicate.call(.{item})) .{ .one = item } else .skip;
@@ -54,9 +58,11 @@ pub fn filter(comptime f: anytype) Pipe {
 
 pub fn take(comptime n: usize) Pipe {
     return transform(struct {
+        const Self = @This();
+
         remaining: usize = n,
 
-        pub fn apply(self: *@This(), item: anytype) Emit(@TypeOf(item)) {
+        pub fn apply(self: *Self, item: anytype) Emit(@TypeOf(item)) {
             comptime assert.handled(@TypeOf(item), null);
 
             if (self.remaining == 0) return .end;
@@ -73,10 +79,12 @@ pub fn fold(comptime seed: anytype, comptime f: anytype) Pipe {
     comptime assert.foldState(State);
 
     return transform(struct {
+        const Self = @This();
+
         reducer: Reducer,
         value: State = seed,
 
-        pub fn apply(self: *@This(), item: anytype) void {
+        pub fn apply(self: *Self, item: anytype) void {
             comptime {
                 assert.handled(@TypeOf(item), Input);
                 assert.foldResult(State, Reducer.Result(&.{ State, @TypeOf(item) }));
@@ -85,7 +93,7 @@ pub fn fold(comptime seed: anytype, comptime f: anytype) Pipe {
             self.value = self.reducer.call(.{ self.value, item });
         }
 
-        pub fn flush(self: *@This()) Emit(State) {
+        pub fn flush(self: *Self) Emit(State) {
             return .{ .one = self.value };
         }
     });
@@ -95,9 +103,11 @@ pub fn forEach(comptime f: anytype) Pipe {
     const Callback = Bound(f, 1);
 
     return transform(struct {
+        const Self = @This();
+
         callback: Callback,
 
-        pub fn apply(self: *@This(), item: anytype) void {
+        pub fn apply(self: *Self, item: anytype) void {
             comptime assert.handled(@TypeOf(item), Callback.inputs[0]);
 
             return self.callback.call(.{item});

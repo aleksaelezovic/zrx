@@ -1,8 +1,8 @@
 //! Compile-time rules specific to pipes. Zig checks the calls themselves.
 const std = @import("std");
-const Emit = @import("pipe.zig").Emit;
+const types = @import("types.zig");
 
-pub fn pipe(Ops: type) void {
+pub fn sequence(Ops: type) void {
     const info = @typeInfo(Ops);
     if (info != .@"struct" or !info.@"struct".is_tuple)
         @compileError("expected a pipe or a tuple of pipes, found " ++ @typeName(Ops));
@@ -22,53 +22,14 @@ pub fn source(Source: type) void {
         @compileError("run expects a source, such as fromSlice(items), found " ++ @typeName(Source));
 }
 
-pub fn input(Item: ?type) type {
-    return Item orelse @compileError("nothing can follow a sink");
-}
-
 pub fn terminated(Item: ?type) void {
     if (Item != null) @compileError("end the pipe with forEach");
 }
 
-pub fn output(Apply: type, Flush: type) ?type {
-    if (Apply != void and Flush != void and Flush != Apply)
-        @compileError("flush must emit the same item type as apply");
-    const Result = if (Apply == void) Flush else Apply;
-    if (Result == void) return null;
-    if (@typeInfo(Result) != .@"union" or !@hasDecl(Result, "Item") or Result != Emit(Result.Item))
-        @compileError("a transform must return Emit(T) or void");
-    return Result.Item;
-}
-
-// Elem also accepts types that cannot be iterated, such as optional slices.
-pub fn element(In: type) type {
-    switch (@typeInfo(In)) {
-        .array => |a| return a.child,
-        .pointer => |p| if (p.size == .slice or (p.size == .one and @typeInfo(p.child) == .array))
-            return std.meta.Elem(In),
-        else => {},
-    }
-    @compileError("flatten expects slices or arrays, found " ++ @typeName(In));
-}
-
-pub fn handler(comptime f: anytype, comptime arity: usize) []const ?type {
-    if (@typeInfo(@TypeOf(f)) != .@"fn")
-        @compileError("expected a handler function, found " ++ @typeName(@TypeOf(f)));
-    const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
-    if (params.len < arity)
-        @compileError(std.fmt.comptimePrint("expected a handler with at least {d} parameters", .{arity}));
-
-    return params;
-}
-
 pub fn handled(In: type, declared: ?type) void {
-    if (!fallible(In)) return;
-    if (declared) |T| if (fallible(T)) return;
+    if (!types.isFallible(In)) return;
+    if (declared) |T| if (types.isFallible(T)) return;
     @compileError("unhandled error item: consume it with an explicitly typed handler");
-}
-
-fn fallible(T: type) bool {
-    return @typeInfo(T) == .error_union or @typeInfo(T) == .error_set;
 }
 
 pub fn mapResult(Result: type) void {
@@ -87,12 +48,6 @@ pub fn foldResult(State: type, Result: type) void {
         @compileError("fold expects a reducer that returns its state, a " ++ @typeName(State) ++ ", found one that returns " ++ @typeName(Result));
 }
 
-pub fn bindings(T: type) []const type {
-    if (@typeInfo(T) != .@"struct" or !@typeInfo(T).@"struct".is_tuple)
-        @compileError("dependencies must be a tuple");
-    return @typeInfo(T).@"struct".field_types;
-}
-
 pub fn binding(previous: []const type, T: type) void {
     switch (@typeInfo(T)) {
         .type, .comptime_int, .comptime_float, .enum_literal, .null, .undefined, .noreturn, .void => @compileError("give the dependency a concrete value type"),
@@ -100,15 +55,6 @@ pub fn binding(previous: []const type, T: type) void {
     }
     if (std.mem.indexOfScalar(type, previous, T) != null)
         @compileError("duplicate dependency of type " ++ @typeName(T));
-}
-
-pub fn concrete(T: ?type) type {
-    return T orelse @compileError("give leading dependency parameters a concrete type");
-}
-
-pub fn provider(types: []const type, T: type) usize {
-    return std.mem.indexOfScalar(type, types, T) orelse
-        @compileError("missing dependency of type " ++ @typeName(T));
 }
 
 pub fn resourceCycle() noreturn {

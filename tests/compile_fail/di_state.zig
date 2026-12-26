@@ -5,5 +5,5 @@ const H = struct {
     pub fn apply(_: *@This(), _: u32) void {}
 };
 test {
-    try z.transform(H).run(z.fromSlice(&[_]u32{}), .{});
+    try z.provide(.{}, z.transform(H)).run(z.fromSlice(&[_]u32{}));
 }

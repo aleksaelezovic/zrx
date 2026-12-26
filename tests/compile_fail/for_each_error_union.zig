@@ -6,5 +6,5 @@ fn fail(_: u32) error{Failed}!void {
 
 test {
     const src = z.fromSlice(&[_]u32{ 1, 2, 3 });
-    try z.forEach(fail).run(src, .{});
+    try z.provide(.{}, z.forEach(fail)).run(src);
 }
