@@ -1,6 +1,13 @@
 //! Compile a complete pipe for targets without an operating system.
 const z = @import("zrx");
 
+fn run(comptime app: z.Operator, items: []const u32) void {
+    var stream: app.Stream(u32) = .empty;
+    var recv = stream.init() catch unreachable;
+    defer recv.deinit();
+    for (items) |x| if (recv.push(x) == .done) break;
+}
+
 fn add(sum: u64, value: u32) u64 {
     return sum +% value;
 }
@@ -16,7 +23,7 @@ fn store(value: u64) void {
 
 export fn total(ptr: [*]const u32, len: usize) u64 {
     const first = z.pipe(.{ z.filter(even), z.take(2) });
-    z.provide(.{}, z.pipe(.{ first, z.fold(0, add), z.forEach(store) })).run(z.fromSlice(ptr[0..len])) catch unreachable;
+    run(z.pipe(.{ first, z.fold(0, add), z.forEach(store) }), ptr[0..len]);
     return result;
 }
 
@@ -26,16 +33,23 @@ fn scale(factor: Factor, value: u32) u32 {
     return factor.value *% value;
 }
 
+var input: Factor = undefined;
+fn read() Factor {
+    return input;
+}
+fn close(_: Factor) void {}
+
 export fn scaledTotal(ptr: [*]const u32, len: usize, k: u32) u64 {
     const p = z.pipe(.{ z.map(scale), z.fold(0, add), z.forEach(store) });
-    z.provide(.{Factor{ .value = k }}, p).run(z.fromSlice(ptr[0..len])) catch unreachable;
+    input = .{ .value = k };
+    run(z.provide(p, .{z.resource(read, close)}), ptr[0..len]);
     return result;
 }
 
 export fn scopedTotal(ptr: [*]const u32, len: usize) u64 {
-    const p = z.provide(.{Factor{ .value = 3 }}, .{
+    const p = z.provide(.{
         z.using(.{}, z.map(scale)), z.fold(0, add), z.forEach(store),
-    });
-    p.run(z.fromSlice(ptr[0..len])) catch unreachable;
+    }, .{z.value(Factor{ .value = 3 })});
+    run(p, ptr[0..len]);
     return result;
 }

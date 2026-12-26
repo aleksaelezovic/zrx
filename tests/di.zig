@@ -1,6 +1,7 @@
 //! Public DI behavior. None of these tests reach into the planner.
 const std = @import("std");
-const z = @import("zrx");
+const internal = @import("zrx_test");
+const z = internal.zrx;
 const equal = std.testing.expectEqual;
 
 const Config = struct { factor: u32 };
@@ -29,11 +30,13 @@ fn add(out: *u32, x: u32) void {
 test "leading args bind by type, trailing args supply the item and fold state" {
     const p = z.pipe(.{ z.map(scale), z.filter(small), z.fold(7, accumulate), z.forEach(save) });
     const source = z.fromSlice(&[_]u32{ 1, 2, 3, 4 });
-    var out: u64 = 0;
-    try z.provide(.{ &out, Limit{ .max = 6 }, Config{ .factor = 3 } }, p).run(source);
-    try equal(22, out);
-    try z.provide(.{ Config{ .factor = 2 }, &out, Limit{ .max = 6 } }, p).run(source);
-    try equal(25, out);
+    const out = &struct {
+        var data: u64 = 0;
+    }.data;
+    try internal.run(z.provide(p, .{ z.value(out), z.value(Limit{ .max = 6 }), z.value(Config{ .factor = 3 }) }), source);
+    try equal(22, out.*);
+    try internal.run(z.provide(p, .{ z.value(Config{ .factor = 2 }), z.value(out), z.value(Limit{ .max = 6 }) }), source);
+    try equal(25, out.*);
 }
 
 test "repeated dependencies share storage and keep their parameter positions" {
@@ -48,10 +51,12 @@ test "repeated dependencies share storage and keep their parameter positions" {
             return x;
         }
     }.pure, 1)));
-    var sum: u32 = 0;
+    const sum = &struct {
+        var data: u32 = 0;
+    }.data;
     const p = z.pipe(.{ z.map(H.f), z.forEach(add) });
-    try z.provide(.{ Limit{ .max = 5 }, Config{ .factor = 3 }, &sum }, p).run(z.fromSlice(&[_]u32{ 2, 3 }));
-    try equal(31, sum);
+    try internal.run(z.provide(p, .{ z.value(Limit{ .max = 5 }), z.value(Config{ .factor = 3 }), z.value(sum) }), z.fromSlice(&[_]u32{ 2, 3 }));
+    try equal(31, sum.*);
 }
 
 test "custom transform binds several callbacks, keeps state defaults and flushes" {
@@ -70,20 +75,24 @@ test "custom transform binds several callbacks, keeps state defaults and flushes
             self.result.call(.{self.maybe orelse self.total});
         }
     };
-    var out: u32 = 0;
+    const out = &struct {
+        var data: u32 = 0;
+    }.data;
     const p = z.transform(H);
-    try z.provide(.{ &out, Config{ .factor = 2 } }, p).run(z.fromSlice(&[_]u32{ 1, 3 }));
-    try equal(27, out);
-    try z.provide(.{ &out, Config{ .factor = 8 } }, p).run(z.fromSlice(&[_]u32{}));
-    try equal(36, out);
+    try internal.run(z.provide(p, .{ z.value(out), z.value(Config{ .factor = 2 }) }), z.fromSlice(&[_]u32{ 1, 3 }));
+    try equal(27, out.*);
+    try internal.run(z.provide(p, .{ z.value(out), z.value(Config{ .factor = 8 }) }), z.fromSlice(&[_]u32{}));
+    try equal(36, out.*);
 }
 
 test "handlers after flatten inherit their dependencies" {
     const p = z.pipe(.{ z.flatten(), z.filter(small), z.map(scale), z.forEach(add) });
     const rows = [_][3]u32{ .{ 2, 8, 1 }, .{ 0, 9, 3 } };
-    var total: u32 = 0;
-    try z.provide(.{ &total, Limit{ .max = 3 }, Config{ .factor = 4 } }, p).run(z.fromSlice(&rows));
-    try equal(24, total);
+    const total = &struct {
+        var data: u32 = 0;
+    }.data;
+    try internal.run(z.provide(p, .{ z.value(total), z.value(Limit{ .max = 3 }), z.value(Config{ .factor = 4 }) }), z.fromSlice(&rows));
+    try equal(24, total.*);
 }
 
 test "binding never treats arbitrary marker names or defaulted user state as DI" {
@@ -99,9 +108,11 @@ test "binding never treats arbitrary marker names or defaulted user state as DI"
             self.callback.call(.{self.state.seed + x});
         }
     };
-    var out: u32 = 0;
-    try z.provide(.{ &out, Foreign{} }, z.transform(H)).run(z.fromSlice(&[_]u32{1}));
-    try equal(42, out);
+    const out = &struct {
+        var data: u32 = 0;
+    }.data;
+    try internal.run(z.provide(z.transform(H), .{ z.value(out), z.value(Foreign{}) }), z.fromSlice(&[_]u32{1}));
+    try equal(42, out.*);
 }
 
 const Trace = struct {
@@ -180,31 +191,36 @@ const Session = struct {
     }
 };
 
-fn run(t: *Trace, items: []const u32) !void {
+fn run(comptime t: *Trace, items: []const u32) !void {
     const p = z.pipe(.{ z.take(1), z.fold(0, accumulate), z.forEach(Session.save) });
-    try z.provide(.{
+    try internal.run(z.provide(p, .{
         z.resource(Session.open, Session.close),
         z.resource(Reader.open, Reader.close),
         z.resource(Writer.open, Writer.close),
         z.resource(DB.open, DB.close),
-        Config{ .factor = 1 },
-        t,
-    }, p).run(z.fromSlice(items));
+        z.value(Config{ .factor = 1 }),
+        z.value(t),
+    }), z.fromSlice(items));
 }
 
 test "diamond opens once in dependency order and releases after the final flush" {
-    var t: Trace = .{};
-    try run(&t, &.{ 2, 3, 4 });
+    const t = &struct {
+        var data: Trace = .{};
+    }.data;
+    try run(t, &.{ 2, 3, 4 });
     try t.check("ABCD3dcba");
-    t = .{};
-    try run(&t, &.{});
+    t.* = .{};
+    try run(t, &.{});
     try t.check("ABCD0dcba");
 }
 
 test "failure at each depth unwinds only successful acquisitions, in reverse" {
     for ("ABCD", [_][]const u8{ "A", "ABa", "ABCba", "ABCDcba" }) |key, expected| {
-        var t: Trace = .{ .fail_at = key };
-        try std.testing.expectError(error.Aborted, run(&t, &.{3}));
+        const t = &struct {
+            var data: Trace = undefined;
+        }.data;
+        t.* = .{ .fail_at = key };
+        try std.testing.expectError(error.Aborted, run(t, &.{3}));
         try t.check(expected);
     }
 }
@@ -220,15 +236,19 @@ test "a dependency needed only on release is live during cleanup" {
             db.trace.event('0' + @as(u8, @intCast(c.factor)));
         }
     };
-    var t: Trace = .{};
-    var out: u32 = 0;
-    try z.provide(.{
+    const t = &struct {
+        var data: Trace = .{};
+    }.data;
+    const out = &struct {
+        var data: u32 = 0;
+    }.data;
+    try internal.run(z.provide(z.forEach(add), .{
         z.resource(H.open, H.release),
         z.resource(DB.open, DB.close),
-        &t,
-        &out,
-    }, z.forEach(add)).run(z.fromSlice(&[_]u32{1}));
-    try equal(1, out);
+        z.value(t),
+        z.value(out),
+    }), z.fromSlice(&[_]u32{1}));
+    try equal(1, out.*);
     try t.check("AB7a");
 }
 
@@ -248,12 +268,14 @@ test "a source and a sink see the same resource and failure never starts the sou
         }
     };
     const p = z.forEach(S.consume);
-    var trace: Trace = .{};
-    const deps = .{ z.resource(DB.open, DB.close), &trace };
-    try z.provide(deps, p).run(S{});
+    const trace = &struct {
+        var data: Trace = .{};
+    }.data;
+    const deps = .{ z.resource(DB.open, DB.close), z.value(trace) };
+    try internal.run(z.provide(p, deps), S{});
     try trace.check("AS5a");
-    trace = .{ .fail_at = 'A' };
-    try std.testing.expectError(error.Aborted, z.provide(deps, p).run(S{}));
+    trace.* = .{ .fail_at = 'A' };
+    try std.testing.expectError(error.Aborted, internal.run(z.provide(p, deps), S{}));
     try trace.check("A");
 }
 
@@ -265,12 +287,12 @@ test "a transform's unrelated init declaration is never a DI hook" {
 
         pub fn apply(_: *@This(), _: u32) void {}
     };
-    try z.provide(.{}, z.transform(H)).run(z.fromSlice(&[_]u32{1}));
+    try internal.run(z.transform(H), z.fromSlice(&[_]u32{1}));
 }
 
 test "querying the output type of an open pipe needs no bindings" {
     const p = z.pipe(.{ z.map(scale), z.fold(1, accumulate) });
-    try std.testing.expect(p.Instance(u32, void, void).Out == u64);
+    try std.testing.expect(internal.Instance(p, u32, void, void).Out == u64);
 }
 
 test "an allocated resource is shared across scopes and released after the final flush" {
@@ -303,15 +325,17 @@ test "an allocated resource is shared across scopes and released after the final
     };
     const p = z.pipe(.{
         z.using(.{}, z.map(H.observe)),
-        z.provide(.{}, .{ z.fold(2, H.sum), z.forEach(H.record) }),
+        z.provide(.{ z.fold(2, H.sum), z.forEach(H.record) }, .{}),
     });
-    var out: u32 = 0;
-    try z.provide(.{
+    const out = &struct {
+        var data: u32 = 0;
+    }.data;
+    try internal.run(z.provide(p, .{
         z.resource(H.open, H.close),
-        std.testing.allocator,
-        &out,
-    }, p).run(z.fromSlice(&[_]u32{ 1, 3, 5 }));
-    try equal(14, out);
+        z.value(std.testing.allocator),
+        z.value(out),
+    }), z.fromSlice(&[_]u32{ 1, 3, 5 }));
+    try equal(14, out.*);
 }
 
 test "a manual root and an open instance borrow the same acquired resource" {
@@ -326,15 +350,17 @@ test "a manual root and an open instance borrow the same acquired resource" {
         }
     };
 
-    var trace: Trace = .{};
-    const deps = .{ z.resource(DB.open, DB.close), &trace };
+    const trace = &struct {
+        var data: Trace = .{};
+    }.data;
+    const deps = .{ z.resource(DB.open, DB.close), z.value(trace) };
     {
-        var di: z.DI(@TypeOf(deps)) = .init(deps);
-        try di.acquire();
-        defer di.release();
+        var di: internal.Root(z.provide(z.forEach(H.write), deps)) = .{};
+        try di.acquire({});
+        defer di.release({});
 
-        var root: z.forEach(H.write).Instance(u32, @TypeOf(di), z.End) = .init(&di, .{});
-        var stage: z.map(H.read).Instance(u32, @TypeOf(di), @TypeOf(&root)) = .init(&di, &root);
+        var root: internal.Instance(z.forEach(H.write), u32, @TypeOf(di), internal.End) = .init(&di, .{});
+        var stage: internal.Instance(z.map(H.read), u32, @TypeOf(di), @TypeOf(&root)) = .init(&di, &root);
         _ = stage.push(4);
         stage.deinit();
         root.deinit();
@@ -354,7 +380,123 @@ test "using computes acquisition and child init errors without binding the paren
         }
         fn stop(_: u16) void {}
     };
-    const child = z.provide(.{z.resource(H.start, H.stop)}, .{ z.map(scale), z.filter(small) });
+    const child = z.provide(.{ z.map(scale), z.filter(small) }, .{z.resource(H.start, H.stop)});
     const p = z.using(.{z.resource(H.open, H.close)}, child);
-    try std.testing.expect(p.Instance(u32, void, void).Out == error{ Busy, Unavailable }!u32);
+    try std.testing.expect(internal.Instance(p, u32, void, void).Out == error{ Busy, Unavailable }!u32);
+}
+
+test "main requires process setup only for the built-in process resource" {
+    const H = struct {
+        fn save(_: std.mem.Allocator, _: u8) void {}
+        fn consume(_: error{MissingProcessInit}) void {}
+    };
+    const source = comptime z.fromSlice(&[_]u8{1});
+    const sink = z.forEach(H.save);
+    const plain = z.provide(sink, .{z.value(std.testing.allocator)});
+    const deps = .{ z.process.allocator, z.process.init };
+    const app = z.provide(sink, deps);
+    const nested = z.pipe(.{ z.take(1), app });
+    const each = z.pipe(.{ z.using(deps, sink), z.forEach(H.consume) });
+    const Juicy = fn (std.process.Init) anyerror!void;
+    try std.testing.expect(@TypeOf(z.main(plain, source)) == fn () anyerror!void);
+    try z.main(plain, source)();
+    inline for (.{ app, nested, each }) |op| try std.testing.expect(@TypeOf(z.main(op, source)) == Juicy);
+    try std.testing.expectError(error.MissingProcessInit, internal.run(app, source));
+}
+
+test "a failed acquisition rolls back through the original borrowed address" {
+    const H = struct {
+        const Count = struct { n: u8 = 0 };
+        var address: *const Count = undefined;
+        var released: bool = false;
+
+        fn open() Count {
+            return .{};
+        }
+        fn fail(count: *Count) error{Refused}!u16 {
+            address = count;
+            count.n = 7;
+            return error.Refused;
+        }
+        fn close(count: *const Count) void {
+            released = count == address and count.n == 7;
+        }
+        fn unexpected(_: u16) void {
+            unreachable;
+        }
+    };
+    const app = z.provide(z.forEach(H.unexpected), .{
+        z.resource(H.fail, H.unexpected),
+        z.resource(H.open, H.close),
+    });
+    try std.testing.expectError(error.Refused, internal.run(app, z.fromSlice(&[_]u16{1})));
+    try std.testing.expect(H.released);
+}
+
+test "two streams keep independent addresses through nested use, flush and release" {
+    const H = struct {
+        const Count = struct { n: u32 = 0 };
+        const Observation = struct { count: *const Count };
+        var totals: [3]u32 = undefined;
+        var closed: usize = 0;
+
+        fn open() Count {
+            return .{};
+        }
+        fn borrow(count: *const Count) Observation {
+            return .{ .count = count };
+        }
+        fn check(count: *Count, reader: Observation) void {
+            if (count != reader.count) @panic("resource moved");
+        }
+        fn record(count: *Count, reader: Observation, item: u32) void {
+            check(count, reader);
+            count.n += item;
+        }
+        fn close(count: *Count) void {
+            totals[closed] = count.n;
+            closed += 1;
+        }
+        fn sum(acc: u32, item: u32) u32 {
+            return acc + item;
+        }
+    };
+    const app = z.provide(.{
+        z.fold(1, H.sum),
+        z.using(.{}, z.forEach(H.record)),
+    }, .{ z.resource(H.borrow, H.check), z.resource(H.open, H.close) });
+    var left: app.Stream(u32) = .empty;
+    var right: app.Stream(u32) = .empty;
+    var a = try left.init();
+    var b = try right.init();
+    _ = a.push(2);
+    _ = b.push(8);
+    b.deinit();
+    _ = a.push(3);
+    a.deinit();
+    var again = try left.init();
+    _ = again.push(4);
+    again.deinit();
+    try equal(3, H.closed);
+    try std.testing.expectEqualSlices(u32, &.{ 9, 6, 5 }, &H.totals);
+}
+
+test "zero-sized resources still release after a nested pipe" {
+    const H = struct {
+        var closed = false;
+        fn open() @This() {
+            return .{};
+        }
+        fn close(_: *@This()) void {
+            closed = true;
+        }
+        fn consume(_: u32) void {}
+    };
+    const app = z.pipe(.{z.provide(z.forEach(H.consume), .{z.resource(H.open, H.close)})});
+    var stream: app.Stream(u32) = .empty;
+    try equal(0, @sizeOf(@TypeOf(stream)));
+    var input = try stream.init();
+    try std.testing.expect(!H.closed);
+    input.deinit();
+    try std.testing.expect(H.closed);
 }

@@ -9,6 +9,6 @@ fn constant(_: anytype) u32 {
 fn ignore(_: u32) void {}
 
 test {
-    const src = z.fromSlice(&[_]u32{ 1, 2, 3 });
-    try z.provide(.{}, z.pipe(.{ z.map(parse), z.map(constant), z.forEach(ignore) })).run(src);
+    const src = comptime z.fromSlice(&[_]u32{ 1, 2, 3 });
+    try z.main(z.pipe(.{ z.map(parse), z.map(constant), z.forEach(ignore) }), src)();
 }

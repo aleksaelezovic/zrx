@@ -9,13 +9,13 @@ pub fn flatten() Operator {
     return .flatten;
 }
 
-pub fn Flatten(In: type, Scope: type, Downstream: type) type {
-    return Pipe(In, Scope, Downstream, struct {
+pub fn Flatten(In: type, Downstream: type) type {
+    return Pipe(In, Downstream, struct {
         const Self = @This();
         pub const Out: ?type = types.Element(In);
         const Receiver = ReceiverOf(Out, Downstream);
 
-        pub fn push(_: *Self, items: In, recv: Receiver) Flow {
+        pub inline fn push(_: *Self, items: In, recv: Receiver) Flow {
             for (items) |item| {
                 if (recv.push(item) == .done) return .done;
             }

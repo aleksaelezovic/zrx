@@ -5,6 +5,6 @@ fn double(x: u32) u32 {
 }
 
 test {
-    const src = z.fromSlice(&[_]u32{ 1, 2, 3 });
-    try z.provide(.{}, z.map(double)).run(src);
+    const src = comptime z.fromSlice(&[_]u32{ 1, 2, 3 });
+    try z.main(z.map(double), src)();
 }

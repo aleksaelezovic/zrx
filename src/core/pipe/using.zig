@@ -1,61 +1,59 @@
 const di = @import("../di.zig");
 const pipes = @import("../pipe.zig");
-const pipe_provide = @import("provide.zig");
-const Operator = pipes.Operator;
 const Pipe = pipes.Pipe;
+const Config = @import("provide.zig").Config;
+const Operator = pipes.Operator;
 const ReceiverOf = pipes.ReceiverOf;
 const Flow = pipes.Flow;
 
 /// A fresh inner pipe and its resources live for exactly one push.
 /// Acquisition errors are items. A terminal child emits only those errors.
+/// Consume borrowed output during the push or copy it before this scope ends.
 pub fn using(comptime deps: anytype, comptime sub: anytype) Operator {
-    return .{ .using = pipe_provide.Config(deps, sub) };
+    return .{ .using = Config(sub, deps) };
 }
 
-pub fn Using(In: type, Config: type, ParentScope: type, Downstream: type) type {
-    const Scope = di.ChildScope(ParentScope, Config);
-    return Pipe(In, ParentScope, Downstream, struct {
+pub fn Using(In: type, P: type, ParentScope: type, Downstream: type) type {
+    const Scope = di.Scope(ParentScope, P);
+    return Pipe(In, Downstream, struct {
         const Self = @This();
-        const Inner = Config.inner.Instance(In, Scope, InnerReceiver);
+        const Inner = pipes.InstanceOf(P.child, In, Scope, InnerReceiver, 0);
         const Errors = Scope.AcquireError;
         const fallible = if (@typeInfo(Errors).error_set.error_names) |names| names.len > 0 else true;
         pub const Out = if (fallible) output(Errors, Inner.Out) else Inner.Out;
         const Receiver = ReceiverOf(Out, Downstream);
 
         parent_scope: ParentScope.Ref,
-        done: bool = false,
 
         pub fn init(parent_scope: ParentScope.Ref) Self {
             return .{ .parent_scope = parent_scope };
         }
 
         pub fn push(self: *Self, item: In, recv: Receiver) Flow {
-            if (self.done) return .done;
             const parent = self.parent_scope;
-            const inner_recv: InnerReceiver = .{ .done = &self.done, .recv = recv };
-            var scope = Scope.init(Config.args);
-            scope.acquireWith(parent) catch |err| {
+            var flow: Flow = .more;
+            const inner_recv: InnerReceiver = .{ .flow = &flow, .recv = recv };
+            var scope: Scope = .{};
+            scope.acquire(parent) catch |err| {
                 if (!fallible) unreachable;
-                return inner_recv.push(err);
+                return recv.push(err);
             };
-            defer scope.releaseWith(parent);
+            defer scope.release(parent);
             const local = scope.ref(parent);
-            var inner = pipes.initInstance(Config.inner, Inner, local, inner_recv, 0);
+            var inner: Inner = .init(local, inner_recv);
             _ = inner.push(item);
             inner.deinit();
-            return if (self.done) .done else .more;
+            return flow;
         }
 
         // A local stop ends this item. Only the output can stop the stream.
         const InnerReceiver = struct {
-            done: *bool,
+            flow: *Flow,
             recv: Receiver,
 
             pub fn push(self: InnerReceiver, item: Out.?) Flow {
-                if (self.done.*) return .done;
-                const flow = self.recv.push(item);
-                self.done.* = flow == .done;
-                return flow;
+                self.flow.* = self.recv.push(item);
+                return self.flow.*;
             }
         };
     });

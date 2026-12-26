@@ -1,5 +1,6 @@
 const std = @import("std");
-const z = @import("zrx");
+const internal = @import("zrx_test");
+const z = internal.zrx;
 
 fn square(x: u32) u32 {
     return x * x;
@@ -29,10 +30,10 @@ test "a nested pipeline widens the item and reuses fresh state" {
     };
     const sub = z.pipe(.{ z.map(H.widen), z.filter(H.keep) });
     const p = z.pipe(.{ sub, z.take(2), z.fold(0, H.sum), z.forEach(H.save) });
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u32{ 1, 2, 3, 4, 5 }));
+    try internal.run(p, z.fromSlice(&[_]u32{ 1, 2, 3, 4, 5 }));
     try std.testing.expectEqual(6, H.result);
     try std.testing.expectEqual(4, H.calls);
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u32{ 10, 12, 14 }));
+    try internal.run(p, z.fromSlice(&[_]u32{ 10, 12, 14 }));
     try std.testing.expectEqual(22, H.result);
     try std.testing.expectEqual(6, H.calls);
 }
@@ -46,8 +47,8 @@ test "take zero and an empty source both flush the downstream fold once" {
         }
     };
     const p = z.pipe(.{ z.take(0), z.fold(42, add), z.forEach(H.save) });
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u32{ 1, 2 }));
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u32{}));
+    try internal.run(p, z.fromSlice(&[_]u32{ 1, 2 }));
+    try internal.run(p, z.fromSlice(&[_]u32{}));
     try std.testing.expectEqual(2, H.results);
 }
 
@@ -62,13 +63,13 @@ test "flatten handles arrays and slices, and stops inside a row" {
     const slices = [_][]const u32{ &rows[1], &rows[0] };
     const refs = [_]*const [2]u32{ &rows[0], &rows[1] };
     const p = z.pipe(.{ z.flatten(), z.take(3), z.fold(0, add), z.forEach(H.save) });
-    try z.provide(.{}, p).run(z.fromSlice(&rows));
+    try internal.run(p, z.fromSlice(&rows));
     try std.testing.expectEqual(6, H.result);
-    try z.provide(.{}, p).run(z.fromSlice(&slices));
+    try internal.run(p, z.fromSlice(&slices));
     try std.testing.expectEqual(8, H.result);
-    try z.provide(.{}, p).run(z.fromSlice(&refs));
+    try internal.run(p, z.fromSlice(&refs));
     try std.testing.expectEqual(6, H.result);
-    try z.provide(.{}, p).run(z.fromSlice(&[_][0]u32{.{}}));
+    try internal.run(p, z.fromSlice(&[_][0]u32{.{}}));
     try std.testing.expectEqual(0, H.result);
 }
 
@@ -86,11 +87,11 @@ test "generic callbacks and optional null items" {
         }
     };
     const values = [_]?u32{ null, 1, null };
-    try z.provide(.{}, z.pipe(.{ z.map(H.identity), z.filter(H.absent), z.forEach(H.count) })).run(z.fromSlice(&values));
+    try internal.run(z.pipe(.{ z.map(H.identity), z.filter(H.absent), z.forEach(H.count) }), z.fromSlice(&values));
     try std.testing.expectEqual(2, H.received);
 }
 
-test "a downstream stop suppresses an pending upstream flush" {
+test "a downstream stop suppresses a pending upstream flush" {
     const H = struct {
         var flushed = false;
         pub fn apply(_: *@This(), item: u32) z.Emit(u32) {
@@ -102,7 +103,7 @@ test "a downstream stop suppresses an pending upstream flush" {
         }
         fn discard(_: u32) void {}
     };
-    try z.provide(.{}, z.pipe(.{ z.transform(H), z.take(1), z.forEach(H.discard) })).run(z.fromSlice(&[_]u32{1}));
+    try internal.run(z.pipe(.{ z.transform(H), z.take(1), z.forEach(H.discard) }), z.fromSlice(&[_]u32{1}));
     try std.testing.expect(!H.flushed);
 }
 
@@ -117,7 +118,7 @@ test "a flush can stop the chain and still flush the next fold" {
         }
     };
     const p = z.pipe(.{ z.fold(0, add), z.take(1), z.fold(10, H.sum), z.forEach(H.save) });
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u32{ 1, 2 }));
+    try internal.run(p, z.fromSlice(&[_]u32{ 1, 2 }));
     try std.testing.expectEqual(13, H.total);
 }
 
@@ -130,15 +131,14 @@ test "a stop inside nested batches wins over the outer last" {
     };
     const rows = [_][2][2]u32{ .{ .{ 1, 2 }, .{ 3, 4 } }, .{ .{ 5, 6 }, .{ 7, 8 } } };
     const p = z.pipe(.{ z.take(1), z.flatten(), z.flatten(), z.take(3), z.fold(0, add), z.forEach(H.save) });
-    try z.provide(.{}, p).run(z.fromSlice(&rows));
+    try internal.run(p, z.fromSlice(&rows));
     try std.testing.expectEqual(6, H.result);
 }
 
-test "a stopped source stays stopped and the fold flushes after the source returns" {
+test "the source stops on done and the fold flushes after the source returns" {
     const Counter = struct {
         pub const Item = u32;
         var sent: u32 = 0;
-        var after_stop: z.Flow = .more;
         var before_close: u64 = 0;
 
         pub fn run(_: @This(), recv: anytype) void {
@@ -146,7 +146,6 @@ test "a stopped source stays stopped and the fold flushes after the source retur
                 sent += 1;
                 if (recv.push(sent) == .done) break;
             }
-            after_stop = recv.push(42);
             before_close = total;
         }
 
@@ -156,9 +155,8 @@ test "a stopped source stays stopped and the fold flushes after the source retur
         }
     };
     const p = z.pipe(.{ z.take(2), z.fold(0, add), z.forEach(Counter.save) });
-    try z.provide(.{}, p).run(Counter{});
+    try internal.run(p, Counter{});
     try std.testing.expectEqual(2, Counter.sent);
-    try std.testing.expectEqual(.done, Counter.after_stop);
     try std.testing.expectEqual(0, Counter.before_close);
     try std.testing.expectEqual(3, Counter.total);
 }
@@ -172,7 +170,7 @@ test "last before flatten delivers the entire final batch" {
     };
     const rows = [_][3]u32{ .{ 1, 2, 3 }, .{ 4, 5, 6 } };
     const p = z.pipe(.{ z.take(1), z.flatten(), z.fold(0, add), z.forEach(H.save) });
-    try z.provide(.{}, p).run(z.fromSlice(&rows));
+    try internal.run(p, z.fromSlice(&rows));
     try std.testing.expectEqual(6, H.result);
 }
 
@@ -187,7 +185,7 @@ test "map and flatten expand each item into a pair and stop inside the next pair
         }
     };
     const p = z.pipe(.{ z.map(H.pair), z.flatten(), z.take(3), z.fold(0, add), z.forEach(H.save) });
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u32{ 1, 2, 3 }));
+    try internal.run(p, z.fromSlice(&[_]u32{ 1, 2, 3 }));
     try std.testing.expectEqual(14, H.result);
 }
 
@@ -202,7 +200,7 @@ test "fold emits one array on close and flatten expands it" {
         }
     };
     const p = z.pipe(.{ z.fold([2]u32{ 0, 0 }, H.lastTwo), z.flatten(), z.fold(0, add), z.forEach(H.save) });
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u32{ 1, 2, 3 }));
+    try internal.run(p, z.fromSlice(&[_]u32{ 1, 2, 3 }));
     try std.testing.expectEqual(5, H.result);
 }
 
@@ -218,7 +216,7 @@ test "a reused child has independent state at each position" {
     };
     const child = z.pipe(.{ z.take(2), z.fold(10, H.sum) });
     const p = z.pipe(.{ child, z.pipe(.{ child, z.forEach(H.save) }) });
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u64{ 1, 2, 3 }));
+    try internal.run(p, z.fromSlice(&[_]u64{ 1, 2, 3 }));
     try std.testing.expectEqual(23, H.received);
 }
 
@@ -229,7 +227,7 @@ test "a single stage is a runnable pipe" {
             received += x;
         }
     };
-    try z.provide(.{}, z.forEach(H.save)).run(z.fromSlice(&[_]u32{ 1, 2, 3 }));
+    try internal.run(z.forEach(H.save), z.fromSlice(&[_]u32{ 1, 2, 3 }));
     try std.testing.expectEqual(6, H.received);
 }
 
@@ -252,7 +250,7 @@ test "a stop in a sibling group suppresses an earlier flush but flushes both lat
     const before = z.pipe(.{ z.transform(H), z.map(square) });
     const middle = z.pipe(.{ z.pipe(.{z.take(2)}), z.fold(5, add) });
     const after = z.pipe(.{ z.fold(10, H.plus), z.forEach(H.save) });
-    try z.provide(.{}, z.pipe(.{ before, middle, after })).run(z.fromSlice(&[_]u32{ 2, 3, 4 }));
+    try internal.run(z.pipe(.{ before, middle, after }), z.fromSlice(&[_]u32{ 2, 3, 4 }));
     try std.testing.expectEqual(28, H.result);
 }
 
@@ -266,7 +264,7 @@ test "a flattened group stops inside a row when a sibling stops" {
     const rows = [_][3]u32{ .{ 1, 2, 3 }, .{ 4, 5, 6 } };
     const before = z.pipe(.{ z.take(1), z.pipe(.{z.flatten()}) });
     const after = z.pipe(.{ z.take(2), z.pipe(.{ z.fold(0, add), z.forEach(H.save) }) });
-    try z.provide(.{}, z.pipe(.{ before, after })).run(z.fromSlice(&rows));
+    try internal.run(z.pipe(.{ before, after }), z.fromSlice(&rows));
     try std.testing.expectEqual(3, H.result);
 }
 
@@ -283,7 +281,7 @@ test "an early stop inside the first child leaves both folds due exactly once" {
     const child = z.pipe(.{ z.take(1), z.fold(10, add) });
     const p = z.pipe(.{ child, z.fold(100, H.plus), z.forEach(H.save) });
     const source = z.fromSlice(&[_]u32{ 2, 3 });
-    try z.provide(.{}, p).run(source);
+    try internal.run(p, source);
     try std.testing.expectEqual(112, H.sum);
 }
 
@@ -306,7 +304,7 @@ test "flushing one child can advance the stop into a later sibling" {
     const before = z.pipe(.{ z.take(1), z.fold(2, add) });
     const after = z.pipe(.{ z.take(1), z.fold(10, H.plus) });
     const p = z.pipe(.{ before, z.transform(H), after, z.forEach(H.save) });
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u32{ 5, 6 }));
+    try internal.run(p, z.fromSlice(&[_]u32{ 5, 6 }));
     try std.testing.expectEqual(17, H.result);
 }
 
@@ -332,11 +330,11 @@ test "a transform can flush with skip, end or a final row" {
     };
     const p = z.pipe(.{ z.transform(H), .{ z.flatten(), z.fold(10, add) }, z.forEach(H.save) });
     const source = z.fromSlice(&[_]u32{});
-    try z.provide(.{}, p).run(source);
+    try internal.run(p, source);
     H.final = .end;
-    try z.provide(.{}, p).run(source);
+    try internal.run(p, source);
     H.final = .{ .last = .{ 1, 2 } };
-    try z.provide(.{}, p).run(source);
+    try internal.run(p, source);
     try std.testing.expectEqual(3, H.saves);
     try std.testing.expectEqual(33, H.total);
 }
@@ -357,7 +355,7 @@ test "a custom terminal flushes after the final item exactly once" {
         }
     };
     const p = z.pipe(.{ z.fold(4, add), z.transform(Sink) });
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u32{ 2, 3 }));
+    try internal.run(p, z.fromSlice(&[_]u32{ 2, 3 }));
     try std.testing.expectEqual(9, Sink.total);
     try std.testing.expectEqual(1, Sink.calls);
 }
@@ -377,7 +375,7 @@ test "a typed handler consumes error items before the fold" {
         }
     };
     const p = z.pipe(.{ z.map(H.parse), z.map(H.recover), z.fold(0, add), z.forEach(H.save) });
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u32{ 1, 0, 3 }));
+    try internal.run(p, z.fromSlice(&[_]u32{ 1, 0, 3 }));
     try std.testing.expectEqual(14, H.result);
 }
 
@@ -401,8 +399,38 @@ test "each run gives a mutable source its own cursor" {
     const source = Counter{};
     const p = z.pipe(.{ z.take(2), z.fold(0, add), z.forEach(Counter.save) });
     for (0..2) |_| {
-        try z.provide(.{}, p).run(source);
+        try internal.run(p, source);
         try std.testing.expectEqual(3, Counter.total);
+    }
+}
+
+test "plain operators and sequences run directly on the Operator union" {
+    const Sum = struct {
+        var total: u32 = 0;
+        fn save(item: u32) void {
+            total += item;
+        }
+    };
+    const source = z.fromSlice(&[_]u32{ 2, 3 });
+    const sink: z.Operator = z.forEach(Sum.save);
+    try internal.run(sink, source);
+    try std.testing.expectEqual(5, Sum.total);
+
+    const ops: struct { z.Operator, z.Operator } = .{ z.map(square), sink };
+    const p: z.Operator = z.pipe(ops);
+    try std.testing.expect(p == .sequence);
+    try internal.run(p, source);
+    try std.testing.expectEqual(18, Sum.total);
+}
+
+test "every declaration is an Operator and exposes Stream" {
+    const m = z.map(square);
+    const supplied = z.provide(m, .{z.value(@as(u32, 3))});
+    inline for (.{ m, supplied, z.using(.{}, m), z.pipe(.{ m, supplied }), z.flatten() }) |p| {
+        try std.testing.expect(@TypeOf(p) == z.Operator);
+        try std.testing.expect(@hasDecl(@TypeOf(p), "Stream"));
+        inline for (.{ "run", "Instance", "Root", "resolve", "init" }) |name|
+            try std.testing.expect(!@hasDecl(@TypeOf(p), name));
     }
 }
 
@@ -416,26 +444,26 @@ test "each pipe variant can run as an open pipe instance" {
         }
     };
     const group = z.pipe(.{ z.map(square), z.take(2), z.fold(0, add) });
-    const Group = group.Instance(u32, @TypeOf(z.empty_di), *Downstream);
+    const Group = internal.Instance(group, u32, @TypeOf(internal.empty), *Downstream);
     try std.testing.expect(Group.Out == u64);
 
     var recv: Downstream = .{};
-    var instance: Group = .init(&z.empty_di, &recv);
+    var instance: Group = .init(&internal.empty, &recv);
     try std.testing.expectEqual(.more, instance.push(2));
     try std.testing.expectEqual(.done, instance.push(3));
     try std.testing.expectEqual(0, recv.sum);
     instance.deinit();
     try std.testing.expectEqual(13, recv.sum);
 
-    try std.testing.expectEqual(@sizeOf(u64), @sizeOf(z.fold(0, add).Instance(u32, void, void)));
+    try std.testing.expectEqual(@sizeOf(u64), @sizeOf(internal.Instance(z.fold(0, add), u32, void, void)));
 
-    var map: z.map(square).Instance(u32, @TypeOf(z.empty_di), *Downstream) = .init(&z.empty_di, &recv);
+    var map: internal.Instance(z.map(square), u32, @TypeOf(internal.empty), *Downstream) = .init(&internal.empty, &recv);
     try std.testing.expectEqual(@sizeOf(*Downstream), @sizeOf(@TypeOf(map)));
     try std.testing.expectEqual(.more, map.push(4));
     map.deinit();
     try std.testing.expectEqual(29, recv.sum);
 
-    var flatten: z.flatten().Instance([2]u32, @TypeOf(z.empty_di), *Downstream) = .init(&z.empty_di, &recv);
+    var flatten: internal.Instance(z.flatten(), [2]u32, @TypeOf(internal.empty), *Downstream) = .init(&internal.empty, &recv);
     try std.testing.expectEqual(@sizeOf(*Downstream), @sizeOf(@TypeOf(flatten)));
     try std.testing.expectEqual(.more, flatten.push(.{ 1, 2 }));
     flatten.deinit();
@@ -464,18 +492,18 @@ test "a bare transform uses the last push result to decide whether to flush" {
             return if (x == 2) .done else .more;
         }
     };
-    const Instance = z.transform(H).Instance(u32, @TypeOf(z.empty_di), *Downstream);
+    const Instance = internal.Instance(z.transform(H), u32, @TypeOf(internal.empty), *Downstream);
     // End, last, downstream stop, then an open receiver.
     for ([_]u32{ 0, 1, 2, 3 }, [_]u32{ 0, 1, 2, 13 }) |item, expected| {
         var recv: Downstream = .{};
-        var stage: Instance = .init(&z.empty_di, &recv);
+        var stage: Instance = .init(&internal.empty, &recv);
         _ = stage.push(item);
         stage.deinit();
         try std.testing.expectEqual(expected, recv.sum);
     }
 
     var recv: Downstream = .{};
-    var empty: Instance = .init(&z.empty_di, &recv);
+    var empty: Instance = .init(&internal.empty, &recv);
     empty.deinit();
     try std.testing.expectEqual(10, recv.sum);
 }
@@ -491,9 +519,8 @@ test "an open pipe respects a downstream stop during push" {
     };
     const group = z.pipe(.{ z.flatten(), z.map(square) });
     var recv: Downstream = .{};
-    var instance: group.Instance([2]u32, @TypeOf(z.empty_di), *Downstream) = .init(&z.empty_di, &recv);
+    var instance: internal.Instance(group, [2]u32, @TypeOf(internal.empty), *Downstream) = .init(&internal.empty, &recv);
     try std.testing.expectEqual(.done, instance.push(.{ 2, 3 }));
-    try std.testing.expectEqual(.done, instance.push(.{ 4, 5 }));
     instance.deinit();
     try std.testing.expectEqual(4, recv.received);
 }
@@ -507,7 +534,8 @@ test "a manual root stops early and flushes its downstream fold on close" {
         }
     };
     const p = z.pipe(.{ z.take(2), z.fold(10, add), z.forEach(H.save) });
-    var root: p.Instance(u32, @TypeOf(z.empty_di), z.End) = .init(&z.empty_di, .{});
+    var stream: p.Stream(u32) = .empty;
+    var root = try stream.init();
 
     try std.testing.expectEqual(.more, root.push(2));
     try std.testing.expectEqual(.done, root.push(3));
@@ -527,9 +555,12 @@ test "manual roots from the same pipe keep independent state" {
         }
     };
     const p = z.pipe(.{ z.fold(1, add), z.forEach(H.save) });
-    var a: p.Instance(u32, @TypeOf(z.empty_di), z.End) = .init(&z.empty_di, .{});
-    var b: p.Instance(u32, @TypeOf(z.empty_di), z.End) = .init(&z.empty_di, .{});
-    var empty: p.Instance(u32, @TypeOf(z.empty_di), z.End) = .init(&z.empty_di, .{});
+    var stream_a: p.Stream(u32) = .empty;
+    var a = try stream_a.init();
+    var stream_b: p.Stream(u32) = .empty;
+    var b = try stream_b.init();
+    var stream_empty: p.Stream(u32) = .empty;
+    var empty = try stream_empty.init();
 
     try std.testing.expectEqual(.more, a.push(2));
     try std.testing.expectEqual(.more, b.push(7));
@@ -555,7 +586,10 @@ test "a single terminal transform can be driven manually" {
             result = self.total;
         }
     };
-    var root: z.transform(Sink).Instance(u32, @TypeOf(z.empty_di), z.End) = .init(&z.empty_di, .{});
+    var stream: z.transform(Sink).Stream(u32) = .empty;
+    var root = try stream.init();
+    try std.testing.expectEqual(0, @sizeOf(@TypeOf(stream)));
+    try std.testing.expectEqual(@sizeOf(Sink), @sizeOf(@TypeOf(root)));
     try std.testing.expectEqual(.more, root.push(5));
     try std.testing.expectEqual(null, Sink.result);
     root.deinit();
@@ -577,7 +611,34 @@ test "an emitter that returned last or end has no pending flush" {
         }
     };
     const p = z.pipe(.{ z.transform(H), z.forEach(H.save) });
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u32{ 2, 3 }));
-    try z.provide(.{}, p).run(z.fromSlice(&[_]u32{ 0, 3 }));
+    try internal.run(p, z.fromSlice(&[_]u32{ 2, 3 }));
+    try internal.run(p, z.fromSlice(&[_]u32{ 0, 3 }));
     try std.testing.expectEqual(2, H.total);
+}
+
+test "wrapping a stateless operator does not add a stop flag" {
+    const Receiver = struct {
+        pub fn push(_: *@This(), _: u32) z.Flow {
+            return .done;
+        }
+    };
+    const bare = z.map(square);
+    const p = z.pipe(.{ bare, bare });
+    try std.testing.expectEqual(@sizeOf(*Receiver), @sizeOf(internal.Instance(p, u32, void, *Receiver)));
+    try std.testing.expect(@TypeOf(p) == z.Operator);
+}
+
+test "a void flush runs once after the last item" {
+    const H = struct {
+        var flushed: usize = 0;
+        pub fn apply(_: *@This(), item: u32) z.Emit(u32) {
+            return .{ .last = item };
+        }
+        pub fn flush(_: *@This()) void {
+            flushed += 1;
+        }
+        fn discard(_: u32) void {}
+    };
+    try internal.run(z.pipe(.{ z.transform(H), z.forEach(H.discard) }), z.fromSlice(&[_]u32{ 1, 2 }));
+    try std.testing.expectEqual(1, H.flushed);
 }

@@ -8,7 +8,7 @@ comptime {
         @compileError("zrx requires exactly Zig " ++ required ++ " (see .zigversion)");
 }
 
-/// Behavior suites in `tests/`, each importing only the public `zrx` module.
+/// Behavior suites also exercise manual execution through the test-only module.
 const suites = .{ "pipes", "di", "scopes" };
 
 /// Targets whose optimized code the zero-overhead check compares. Fixed, so
@@ -22,6 +22,8 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const zrx = b.addModule("zrx", .{ .root_source_file = b.path("src/ops.zig"), .target = target, .optimize = optimize });
+
+    const testing = b.createModule(.{ .root_source_file = b.path("src/testing.zig"), .target = target, .optimize = optimize });
 
     const test_step = b.step("test", "Run every check that does not need another target's toolchain");
     const unit = b.step("unit", "Run the behavior suites");
@@ -43,19 +45,30 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tests/" ++ name ++ ".zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "zrx", .module = zrx }},
+            .imports = &.{.{ .name = "zrx_test", .module = testing }},
         }) });
         const run = b.addRunArtifact(suite);
         unit.dependOn(&run.step);
         b.step("test-" ++ name, "Run the " ++ name ++ " suite").dependOn(&run.step);
     }
 
+    const entry = b.addExecutable(.{ .name = "test-main", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zrx", .module = zrx }},
+    }) });
+    unit.dependOn(&b.addRunArtifact(entry).step);
+
     inline for (compile_fail.cases) |case| {
         const invalid = b.addTest(.{ .name = case[0], .root_module = b.createModule(.{
             .root_source_file = b.path("tests/compile_fail/" ++ case[0] ++ ".zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "zrx", .module = zrx }},
+            .imports = &.{
+                .{ .name = "zrx", .module = zrx },
+                .{ .name = "zrx_test", .module = testing },
+            },
         }) });
         invalid.expect_errors = .{ .contains = case[1] };
         contracts.dependOn(&invalid.step);
@@ -134,8 +147,8 @@ fn casesModule(
         .target = target,
         .optimize = optimize,
         .imports = &.{
-            .{ .name = "zrx", .module = b.createModule(.{
-                .root_source_file = b.path("src/ops.zig"),
+            .{ .name = "zrx_test", .module = b.createModule(.{
+                .root_source_file = b.path("src/testing.zig"),
                 .target = target,
                 .optimize = optimize,
             }) },

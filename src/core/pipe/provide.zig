@@ -1,47 +1,46 @@
-const assert = @import("../assert.zig");
 const di = @import("../di.zig");
 const pipes = @import("../pipe.zig");
-const sources = @import("../source.zig");
-const pipe_sequence = @import("sequence.zig");
 const Operator = pipes.Operator;
+const sequence = @import("sequence.zig");
 
-/// Supply runtime dependencies to a program. A nested provide is part of
-/// the comptime pipe and can inherit runtime dependencies from its parent.
-pub fn provide(args: anytype, comptime sub: anytype) Provide(@TypeOf(args), pipe_sequence.asOperator(sub)) {
-    return .{ .args = args };
+/// Supply dependencies for this pipe. Only the outermost provide also
+/// supplies the source. Nested bindings shadow their parent for this child.
+pub fn provide(comptime sub: anytype, comptime deps: anytype) Operator {
+    return .{ .provide = Config(sub, deps) };
 }
 
-const Mark = struct {};
-
-pub fn isProvided(T: type) bool {
-    return @typeInfo(T) == .@"struct" and @hasDecl(T, "zrx_provide") and @TypeOf(T.zrx_provide) == Mark;
-}
-
-/// A program stores runtime arguments. Its pipe is fixed at compile time.
-fn Provide(Args: type, comptime sub: Operator) type {
+pub fn Config(comptime sub: anytype, comptime deps: anytype) type {
     return struct {
-        const Self = @This();
-        pub const zrx_provide: Mark = .{};
-        pub const inner = sub;
-
-        args: Args,
-
-        pub fn run(self: *const Self, input: anytype) !void {
-            const Source = @TypeOf(input);
-            comptime assert.source(Source);
-            var scope = try di.acquire(self.*);
-            defer scope.release();
-
-            var instance = inner.init(Source.Item, &scope, pipes.End{});
-            defer instance.deinit();
-            sources.run(input, &scope, &instance);
-        }
+        pub const child = sequence.asOperator(sub);
+        pub const bindings = @TypeOf(deps);
     };
 }
 
-pub fn Config(comptime deps: anytype, comptime sub: anytype) type {
+pub fn Provide(In: type, P: type, Parent: type, Downstream: type, comptime index: ?usize) type {
+    const Scope = di.Scope(if (index == null) void else Parent, P);
+    const Child = pipes.InstanceOf(P.child, In, Scope, Downstream, 0);
     return struct {
-        pub const args = deps;
-        pub const inner = pipe_sequence.asOperator(sub);
+        const Self = @This();
+        pub const Out = Child.Out;
+        inner: Child,
+
+        pub fn init(parent: Parent.Ref, downstream: Downstream) Self {
+            if (index == null and Parent != Scope)
+                @compileError("provide needs its own acquired scope");
+            const scope = if (index) |i| Parent.child(parent, i, P) else parent;
+            return .{ .inner = .init(scope, downstream) };
+        }
+
+        pub fn push(self: *Self, item: In) pipes.Flow {
+            return self.inner.push(item);
+        }
+
+        pub inline fn recv(self: *Self) *Downstream {
+            return self.inner.recv();
+        }
+
+        pub fn deinit(self: *Self) void {
+            self.inner.deinit();
+        }
     };
 }

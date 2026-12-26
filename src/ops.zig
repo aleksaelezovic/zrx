@@ -1,17 +1,22 @@
-//! Synchronous, typed push streams.
+//! Export `pub const main = z.main(app, source);` or push items manually.
+//!
+//!     var stream: app.Stream(Item) = .empty;
+//!     var input = try stream.init();
+//!     defer input.deinit();
+//!     for (items) |item| if (input.push(item) == .done) break;
 const assert = @import("core/assert.zig");
 const pipes = @import("core/pipe.zig");
-pub const di = @import("core/di.zig");
+const di = @import("core/di.zig");
 const source = @import("core/source.zig");
 
 pub const Flow = pipes.Flow;
-pub const End = pipes.End;
-pub const Pipe = pipes.Operator;
+pub const Operator = pipes.Operator;
 pub const Emit = pipes.Emit;
-pub const DI = di.DI;
-pub const empty_di = di.empty;
+pub const process = @import("process.zig");
+pub const main = process.main;
 pub const Bound = di.Bound;
 pub const resource = di.resource;
+pub const value = di.value;
 
 pub const transform = pipes.transform;
 pub const flatten = pipes.flatten;
@@ -21,7 +26,7 @@ pub const using = pipes.using;
 
 pub const fromSlice = source.fromSlice;
 
-pub fn map(comptime f: anytype) Pipe {
+pub fn map(comptime f: anytype) Operator {
     const Callback = Bound(f, 1);
 
     return transform(struct {
@@ -40,7 +45,7 @@ pub fn map(comptime f: anytype) Pipe {
     });
 }
 
-pub fn filter(comptime f: anytype) Pipe {
+pub fn filter(comptime f: anytype) Operator {
     const Predicate = Bound(f, 1);
 
     return transform(struct {
@@ -56,7 +61,7 @@ pub fn filter(comptime f: anytype) Pipe {
     });
 }
 
-pub fn take(comptime n: usize) Pipe {
+pub fn take(comptime n: usize) Operator {
     return transform(struct {
         const Self = @This();
 
@@ -72,7 +77,7 @@ pub fn take(comptime n: usize) Pipe {
     });
 }
 
-pub fn fold(comptime seed: anytype, comptime f: anytype) Pipe {
+pub fn fold(comptime seed: anytype, comptime f: anytype) Operator {
     const Reducer = Bound(f, 2);
     const Accumulator, const Input = Reducer.inputs;
     const State = Accumulator orelse @TypeOf(seed);
@@ -99,7 +104,7 @@ pub fn fold(comptime seed: anytype, comptime f: anytype) Pipe {
     });
 }
 
-pub fn forEach(comptime f: anytype) Pipe {
+pub fn forEach(comptime f: anytype) Operator {
     const Callback = Bound(f, 1);
 
     return transform(struct {

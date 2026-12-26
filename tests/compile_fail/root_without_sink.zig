@@ -1,6 +1,7 @@
-const z = @import("zrx");
+const internal = @import("zrx_test");
+const z = internal.zrx;
 
 test {
-    const bad: z.take(1).Instance(u32, @TypeOf(z.empty_di), z.End) = .init(&z.empty_di, .{});
+    const bad: internal.Instance(z.take(1), u32, @TypeOf(internal.empty), internal.End) = .init(&internal.empty, .{});
     _ = bad;
 }

@@ -2,6 +2,16 @@
 const std = @import("std");
 const Emit = @import("pipe.zig").Emit;
 
+// Pipe declarations, DI trees and lazy sequence resolution can each start
+// a separate comptime evaluation.
+pub const branch_quota = 100_000;
+
+// Only inside @TypeOf. A call expression preserves the argument type without
+// asking Zig to coerce a comptime undefined error into an error union.
+pub fn sample(T: type) T {
+    unreachable;
+}
+
 pub fn Input(Item: ?type) type {
     return Item orelse @compileError("nothing can follow a sink");
 }

@@ -65,8 +65,8 @@ pub fn missingDefault(H: type, comptime field: []const u8) noreturn {
     @compileError("missing default for " ++ @typeName(H) ++ "." ++ field);
 }
 
-pub fn resource(T: type, Close: type) void {
+pub fn resource(T: type, Close: type, comptime by_ref: bool) void {
     if (T == void) @compileError("acquire must return a value");
-    if (Close.Result(&.{T}) != void)
+    if (Close.Result(&.{if (by_ref) *T else T}) != void)
         @compileError("release must return void");
 }

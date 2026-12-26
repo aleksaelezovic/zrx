@@ -66,3 +66,7 @@ test "provided and per-item resources match handwritten cleanup" {
         }
     }
 }
+
+test "manual streams borrow a resource through its release" {
+    for (inputs) |items| try expectEqual(cases.di.borrowed(false, items), cases.di.borrowed(true, items));
+}

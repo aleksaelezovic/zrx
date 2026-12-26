@@ -1,5 +1,21 @@
-const z = @import("zrx");
+const internal = @import("zrx_test");
+const z = internal.zrx;
 const with_zrx = @import("variant").with_zrx;
+
+// Model an application that acquires external values from its environment.
+// Only these benchmark fixtures use the slots, overwritten before every run.
+fn Input(T: type) type {
+    return struct {
+        var data: T = undefined;
+        fn read() T {
+            return data;
+        }
+        fn close(_: T) void {
+            if (@typeInfo(T) == .pointer) data = undefined;
+        }
+        const binding = z.resource(read, close);
+    };
+}
 
 const Scale = struct { factor: u32 };
 const Limit = struct { value: u32 };
@@ -28,7 +44,12 @@ pub fn injected(comptime library: bool, items: []const u32, k: u32, max: u32, bi
     var result: u64 = 0;
     if (library) {
         const p = z.pipe(.{ z.map(scale), z.filter(below), z.fold(0, sum), z.forEach(store) });
-        z.provide(.{ l, &result, b, s }, p).run(z.fromSlice(items)) catch unreachable;
+        Input(Limit).data = l;
+        Input(*u64).data = &result;
+        Input(Bias).data = b;
+        Input(Scale).data = s;
+        const app = z.provide(p, .{ Input(Limit).binding, Input(*u64).binding, Input(Bias).binding, Input(Scale).binding });
+        internal.run(app, z.fromSlice(items)) catch unreachable;
     } else {
         for (items) |x| {
             const y = scale(s, x);
@@ -76,12 +97,15 @@ pub fn resources(comptime library: bool, items: []const u32, c: *Counter, k: u32
     const limit = Limit{ .value = k };
     if (library) {
         const p = z.pipe(.{ z.map(scale), z.fold(7, sum), z.forEach(Counter.record) });
-        try z.provide(.{
+        Input(*Counter).data = c;
+        Input(Limit).data = limit;
+        const app = z.provide(p, .{
             z.resource(Counter.open, Counter.close),
             z.resource(begin, Counter.release),
-            c,
-            limit,
-        }, p).run(z.fromSlice(items));
+            Input(*Counter).binding,
+            Input(Limit).binding,
+        });
+        try internal.run(app, z.fromSlice(items));
     } else {
         const b = begin(c);
         defer c.release(b);
@@ -120,7 +144,11 @@ pub fn produced(comptime library: bool, items: []const u32, k: u32, bias: u64) u
     var result: u64 = 0;
     if (library) {
         const p = z.pipe(.{ z.fold(11, sum), z.forEach(store) });
-        z.provide(.{ s, b, &result }, p).run(Scaled{ .items = items }) catch unreachable;
+        Input(Scale).data = s;
+        Input(Bias).data = b;
+        Input(*u64).data = &result;
+        const app = z.provide(p, .{ Input(Scale).binding, Input(Bias).binding, Input(*u64).binding });
+        internal.run(app, Scaled{ .items = items }) catch unreachable;
     } else {
         result = 11;
         for (items) |x| result = sum(b, result, scale(s, x));
@@ -140,8 +168,11 @@ pub fn provided(comptime library: bool, items: []const u32, seed: u64, k: u32) u
     var counter = Counter{ .value = seed };
     const factor = Scale{ .factor = k };
     if (library) {
-        const child = z.provide(.{z.resource(Counter.acquire, Counter.release)}, z.map(adjusted));
-        z.provide(.{ &counter, factor }, z.pipe(.{ child, z.forEach(Counter.record) })).run(z.fromSlice(items)) catch unreachable;
+        Input(Scale).data = factor;
+        Input(*Counter).data = &counter;
+        const child = z.provide(z.map(adjusted), .{ Input(Scale).binding, z.resource(Counter.acquire, Counter.release) });
+        const app = z.provide(.{ child, z.forEach(Counter.record) }, .{Input(*Counter).binding});
+        internal.run(app, z.fromSlice(items)) catch unreachable;
     } else {
         const bias = counter.acquire(factor);
         defer counter.release(bias);
@@ -158,8 +189,11 @@ pub fn perItem(comptime library: bool, items: []const u32, seed: u64, k: u32) u6
     var counter = Counter{ .value = seed };
     const factor = Scale{ .factor = k };
     if (library) {
-        const child = z.using(.{z.resource(Counter.acquire, Counter.release)}, z.map(adjusted));
-        z.provide(.{ &counter, factor }, z.pipe(.{ child, z.forEach(Counter.record) })).run(z.fromSlice(items)) catch unreachable;
+        Input(Scale).data = factor;
+        Input(*Counter).data = &counter;
+        const child = z.using(.{ Input(Scale).binding, z.resource(Counter.acquire, Counter.release) }, z.map(adjusted));
+        const app = z.provide(.{ child, z.forEach(Counter.record) }, .{Input(*Counter).binding});
+        internal.run(app, z.fromSlice(items)) catch unreachable;
     } else {
         for (items) |x| {
             const bias = counter.acquire(factor);
@@ -171,4 +205,39 @@ pub fn perItem(comptime library: bool, items: []const u32, seed: u64, k: u32) u6
 }
 export fn same_using(ptr: [*]const u32, len: usize, seed: u64, k: u32) u64 {
     return perItem(with_zrx, ptr[0..len], seed, k);
+}
+
+const Total = struct {
+    n: u64 = 0,
+    fn open() Total {
+        return .{};
+    }
+    fn close(out: *u64, self: *Total) void {
+        out.* = self.n;
+    }
+    fn add(self: *Total, bias: Bias, x: u32) void {
+        self.n +%= x +% bias.value;
+    }
+};
+
+pub fn borrowed(comptime library: bool, items: []const u32) u64 {
+    const bias = Bias{ .value = 9 };
+    var result: u64 = 0;
+    if (library) {
+        Input(*u64).data = &result;
+        const app = z.provide(z.forEach(Total.add), .{ z.value(bias), z.resource(Total.open, Total.close), Input(*u64).binding });
+        var stream: app.Stream(u32) = .empty;
+        var input = stream.init() catch unreachable;
+        defer input.deinit();
+        for (items) |item| if (input.push(item) == .done) break;
+    } else {
+        var total = Total.open();
+        defer Total.close(&result, &total);
+        for (items) |item| total.add(bias, item);
+    }
+    return result;
+}
+
+export fn same_borrowed(ptr: [*]const u32, len: usize) u64 {
+    return borrowed(with_zrx, ptr[0..len]);
 }

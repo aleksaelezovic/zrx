@@ -1,6 +1,7 @@
-//! Operators describe the pipeline at comptime. Each run owns its mutable state.
+//! Operators describe streams at comptime. A stream stores resources for its live input.
 const assert = @import("assert.zig");
 const di = @import("di.zig");
+const sources = @import("source.zig");
 
 const pipe_transform = @import("pipe/transform.zig");
 const pipe_flatten = @import("pipe/flatten.zig");
@@ -15,22 +16,16 @@ pub const sequence = pipe_sequence.sequence;
 pub const provide = pipe_provide.provide;
 pub const using = pipe_using.using;
 
-const Transform = pipe_transform.Transform;
-const Flatten = pipe_flatten.Flatten;
-const Sequence = pipe_sequence.Sequence;
-const Using = pipe_using.Using;
-
+/// Stop pushing on done. Always call deinit once, including after an early stop.
 pub const Flow = enum { more, done };
 
 pub const End = struct {
-    const Self = @This();
-
-    pub fn push(_: Self, _: anytype) Flow {
+    pub fn push(_: End, _: anytype) Flow {
         return .done;
     }
 };
 
-/// A compile-time description. The public API calls this type z.Pipe.
+/// Every operator is a comptime declaration, including the scoped operators.
 pub const Operator = union(enum) {
     transform: type,
     flatten,
@@ -38,41 +33,70 @@ pub const Operator = union(enum) {
     provide: type,
     using: type,
 
-    const Self = @This();
+    /// One stream holds resources for one live input at a time. Keep it in
+    /// place until input.deinit() flushes the pipe and releases its resources.
+    /// After deinit the same stream can be initialized again.
+    pub fn Stream(comptime op: Operator, Item: type) type {
+        const Scope = di.Root(op);
+        return struct {
+            pub const empty: @This() = .{};
+            scope: Scope = .{},
 
-    /// A sequence finalizes its own stages. A supplied output stays caller-owned.
-    pub fn Instance(comptime self: Self, In: type, ScopeType: type, Downstream: type) type {
-        const Scope = if (ScopeType == void) @TypeOf(di.empty) else ScopeType;
-        const P = switch (self) {
-            .transform => |H| Transform(In, H, Scope, Downstream),
-            .flatten => Flatten(In, Scope, Downstream),
-            .sequence => |children| Sequence(In, children, Scope, Downstream),
-            .provide => |Config| return Config.inner.Instance(In, di.ChildScope(Scope, Config), Downstream),
-            .using => |Config| Using(In, Config, Scope, Downstream),
+            /// Acquire resources and build a fresh pipe. On failure all
+            /// successful acquisitions have already been rolled back.
+            pub fn init(self: *@This()) Scope.AcquireError!Input {
+                try self.scope.acquire({});
+                return .{
+                    .scope = if (Scope.has_resources) &self.scope else {},
+                    .instance = .init(&self.scope, .{}),
+                };
+            }
+
+            // Keep the live pipe separate. Storing its borrowed pointers in
+            // the same allocation as their targets blocks LLVM scalarization.
+            const Input = struct {
+                scope: if (Scope.has_resources) *Scope else void,
+                instance: InstanceOf(op, Item, Scope, End, null),
+
+                pub inline fn push(self: *@This(), item: Item) Flow {
+                    return self.instance.push(item);
+                }
+
+                pub fn deinit(self: *@This()) void {
+                    self.instance.deinit();
+                    if (Scope.has_resources) self.scope.release({});
+                }
+            };
         };
-        if (Downstream == End) assert.terminated(P.Out);
-        return P;
-    }
-
-    /// Keep the acquired scope at this address through deinit. A using
-    /// borrows it to initialize a fresh scope for each item.
-    pub fn init(comptime self: Self, In: type, scope: anytype, recv: anytype) self.Instance(In, @TypeOf(scope.*), @TypeOf(recv)) {
-        const P = self.Instance(In, @TypeOf(scope.*), @TypeOf(recv));
-        return initInstance(self, P, scope, recv, 0);
     }
 };
 
-// A provided pipe has exactly the state of its inner stage.
-pub inline fn initInstance(comptime spec: Operator, Instance: type, scope: anytype, recv: anytype, comptime i: usize) Instance {
-    if (spec != .provide) return .init(scope, recv);
-    const Config = spec.provide;
-    const Scope = if (@typeInfo(@TypeOf(scope)) == .pointer) @TypeOf(scope.*) else @TypeOf(scope.local.*);
-    return initInstance(Config.inner, Instance, Scope.child(scope, i, Config), recv, 0);
+pub fn run(comptime op: Operator, input: anytype) !void {
+    const Source = @TypeOf(input);
+    comptime assert.source(Source);
+    var stream: op.Stream(Source.Item) = .empty;
+    var recv = try stream.init();
+    defer recv.deinit();
+    sources.run(input, &stream.scope, &recv);
+}
+
+// Internal to the core. Each child has a position in its scope.
+// The root has no index and must end in a sink when run with End.
+pub fn InstanceOf(comptime op: Operator, In: type, Scope: type, Downstream: type, comptime index: ?usize) type {
+    const T = switch (op) {
+        .transform => |H| pipe_transform.Transform(In, H, Downstream),
+        .flatten => pipe_flatten.Flatten(In, Downstream),
+        .sequence => |stages| pipe_sequence.Sequence(In, stages, Scope, Downstream),
+        .provide => |P| pipe_provide.Provide(In, P, Scope, Downstream, index),
+        .using => |P| pipe_using.Using(In, P, Scope, Downstream),
+    };
+    if (index == null and Downstream == End) assert.terminated(T.Out);
+    return T;
 }
 
 /// State declares Out and push. Without init its fields use their defaults.
 /// Optional flush may emit final items before optional deinit cleans up state.
-pub fn Pipe(In: type, Scope: type, Downstream: type, State: type) type {
+pub fn Pipe(In: type, Downstream: type, State: type) type {
     return struct {
         const Self = @This();
         pub const Out = State.Out;
@@ -80,7 +104,7 @@ pub fn Pipe(In: type, Scope: type, Downstream: type, State: type) type {
         state: State,
         downstream: Downstream,
 
-        pub fn init(scope: Scope.Ref, downstream: Downstream) Self {
+        pub fn init(scope: anytype, downstream: Downstream) Self {
             return .{
                 .state = if (@hasDecl(State, "init")) State.init(scope) else .{},
                 .downstream = downstream,
@@ -91,7 +115,7 @@ pub fn Pipe(In: type, Scope: type, Downstream: type, State: type) type {
             return &self.downstream;
         }
 
-        pub fn push(self: *Self, item: In) Flow {
+        pub inline fn push(self: *Self, item: In) Flow {
             return self.state.push(item, self.borrowReceiver());
         }
 
