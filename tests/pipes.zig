@@ -10,6 +10,29 @@ fn add(sum: u64, x: u32) u64 {
     return sum + x;
 }
 
+test "root aliases and namespaced operators build the same stream type" {
+    const H = struct {
+        var result: u64 = 0;
+        fn save(x: u64) void {
+            result = x;
+        }
+    };
+    const flat = z.pipe(.{ z.map(square), z.take(2), z.fold(0, add), z.forEach(H.save) });
+    const qualified: z.core.Operator = z.core.pipe(.{
+        z.ops.map(square), z.ops.take(2), z.ops.fold(0, add), z.ops.forEach(H.save),
+    });
+    try std.testing.expect(flat.Stream(u32) == qualified.Stream(u32));
+    try z.core.run(qualified, z.range(u32, 1, 5));
+    try std.testing.expectEqual(5, H.result);
+}
+
+test "the public core keeps pipe construction and borrowed receivers internal" {
+    inline for (.{ "Pipe", "InstanceOf", "ReceiverOf", "End", "Root" }) |name| {
+        try std.testing.expect(!@hasDecl(z.core, name));
+        try std.testing.expect(!@hasDecl(z, name));
+    }
+}
+
 test "a nested pipeline widens the item and reuses fresh state" {
     const H = struct {
         var result: u64 = 0;

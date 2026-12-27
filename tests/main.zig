@@ -84,11 +84,12 @@ pub fn main(context: std.process.Init) !void {
     var stream: app.Stream(u8) = .empty;
     try std.testing.expectError(error.MissingProcessInit, stream.init());
 
-    const log = .{ process, z.file(Log, path) };
-    const file = z.provide(z.forEach(checkFile), .{
-        log, z.reader(z.File(Log), 2), z.reader(z.File(Log), 5).as(Second),
+    const io = z.ext.io;
+    const log = .{ process, io.file(Log, path) };
+    const file = z.core.provide(z.ops.forEach(checkFile), .{
+        log, io.reader(io.File(Log), 2), io.reader(io.File(Log), 5).as(Second),
     });
-    try z.main(file, z.lines(Input, 4))(context);
+    try z.main(file, io.lines(Input, 4))(context);
     try std.testing.expectEqual(2, file_count);
 
     // "abc\n" needs four bytes for LF. The final "abcd" needs five to see EOF.

@@ -1,5 +1,5 @@
 //! Test-only access to open pipes and their scopes.
-pub const zrx = @import("ops.zig");
+pub const zrx = @import("root.zig");
 const pipes = @import("core/pipe.zig");
 pub const Root = @import("core/di.zig").Root;
 pub const End = pipes.End;

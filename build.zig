@@ -21,7 +21,7 @@ const freestanding_targets = .{ "wasm32-freestanding", "thumb-freestanding-eabi"
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const zrx = b.addModule("zrx", .{ .root_source_file = b.path("src/ops.zig"), .target = target, .optimize = optimize });
+    const zrx = b.addModule("zrx", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize });
 
     const testing = b.createModule(.{ .root_source_file = b.path("src/testing.zig"), .target = target, .optimize = optimize });
 
@@ -122,7 +122,7 @@ pub fn build(b: *std.Build) void {
             .target = resolved,
             .optimize = .ReleaseFast,
             .imports = &.{.{ .name = "zrx", .module = b.createModule(.{
-                .root_source_file = b.path("src/ops.zig"),
+                .root_source_file = b.path("src/root.zig"),
                 .target = resolved,
                 .optimize = .ReleaseFast,
             }) }},
