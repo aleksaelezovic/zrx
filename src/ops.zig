@@ -1,9 +1,15 @@
 //! General-purpose stream operators.
-const stateless = @import("ops/stateless.zig");
+const item = @import("ops/item.zig");
+const prefix = @import("ops/prefix.zig");
+const accumulate = @import("ops/accumulate.zig");
 
-pub const map = stateless.map;
-pub const filter = stateless.filter;
-pub const take = @import("ops/prefix.zig").take;
-pub const fold = @import("ops/accumulate.zig").fold;
+pub const map = item.map;
+pub const filter = item.filter;
+pub const tap = item.tap;
+pub const take = prefix.take;
+pub const skip = prefix.skip;
+pub const takeWhile = prefix.takeWhile;
+pub const fold = accumulate.fold;
+pub const scan = accumulate.scan;
 pub const flatten = @import("core/pipe.zig").flatten;
 pub const forEach = @import("ops/sink.zig").forEach;

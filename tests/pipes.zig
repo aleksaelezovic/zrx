@@ -26,6 +26,21 @@ test "root aliases and namespaced operators build the same stream type" {
     try std.testing.expectEqual(5, H.result);
 }
 
+test "custom operators can check error items without exposing core internals" {
+    const Item = error{Bad}!u8;
+    const H = struct {
+        fn consume(_: Item) void {}
+    };
+    const Callback = z.core.Bound(H.consume, 1);
+    comptime z.core.assert.handled(Item, Callback.inputs[0]);
+    comptime z.core.assert.handled(u8, null);
+    try std.testing.expect(!@hasDecl(z.core, "types"));
+    try std.testing.expect(!@hasDecl(z, "assert"));
+    inline for (.{ "resource", "binding", "terminated" }) |name| {
+        try std.testing.expect(!@hasDecl(z.core.assert, name));
+    }
+}
+
 test "the public core keeps pipe construction and borrowed receivers internal" {
     inline for (.{ "Pipe", "InstanceOf", "ReceiverOf", "End", "Root" }) |name| {
         try std.testing.expect(!@hasDecl(z.core, name));

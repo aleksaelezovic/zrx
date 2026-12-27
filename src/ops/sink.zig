@@ -1,5 +1,5 @@
 const core = @import("../core.zig");
-const assert = @import("../core/assert.zig");
+const assert = core.assert;
 
 pub fn forEach(comptime f: anytype) core.Operator {
     const Callback = core.Bound(f, 1);

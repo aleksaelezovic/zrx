@@ -1,0 +1,11 @@
+const z = @import("zrx");
+
+fn parse(_: u32) error{Bad}!u8 {
+    return error.Bad;
+}
+fn consume(_: error{Bad}!u8) void {}
+
+test {
+    const src = comptime z.fromSlice(&[_]u32{ 1, 2, 3 });
+    try z.main(z.pipe(.{ z.map(parse), z.skip(0), z.forEach(consume) }), src)();
+}

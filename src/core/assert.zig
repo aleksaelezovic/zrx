@@ -68,22 +68,6 @@ pub fn handled(In: type, declared: ?type) void {
     @compileError("unhandled error item: consume it with an explicitly typed handler");
 }
 
-pub fn mapResult(Result: type) void {
-    if (Result == void)
-        @compileError("map expects a handler that returns a value: use forEach for an effect");
-}
-
-pub fn foldState(State: type) void {
-    if (State == comptime_int or State == comptime_float)
-        @compileError("fold cannot tell the type of its state: write the seed as @as(T, seed)");
-}
-
-pub fn foldResult(State: type, Result: type) void {
-    // Assignment alone would silently widen a narrower result.
-    if (Result != State)
-        @compileError("fold expects a reducer that returns its state, a " ++ @typeName(State) ++ ", found one that returns " ++ @typeName(Result));
-}
-
 pub fn binding(previous: []const type, T: type) void {
     switch (@typeInfo(T)) {
         .type, .comptime_int, .comptime_float, .enum_literal, .null, .undefined, .noreturn, .void => @compileError("give the dependency a concrete value type"),

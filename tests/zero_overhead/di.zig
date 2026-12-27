@@ -63,8 +63,39 @@ export fn same_di(ptr: [*]const u32, len: usize, k: u32, max: u32, bias: u64) u6
     return injected(with_zrx, ptr[0..len], k, max, bias);
 }
 
+pub fn takenWhile(comptime library: bool, items: []const u32, max: u32) u64 {
+    const limit = Limit{ .value = max };
+    var result: u64 = 0;
+    if (library) {
+        Input(Limit).data = limit;
+        Input(*u64).data = &result;
+        const p = z.provide(.{ z.takeWhile(below), z.fold(0, add), z.forEach(store) }, .{
+            Input(Limit).binding, Input(*u64).binding,
+        });
+        z.run(p, z.fromSlice(items)) catch unreachable;
+    } else {
+        for (items) |x| {
+            if (!below(limit, x)) break;
+            result +%= x;
+        }
+    }
+    return result;
+}
+
+fn add(acc: u64, x: u32) u64 {
+    return acc +% x;
+}
+
+export fn same_take_while(ptr: [*]const u32, len: usize, max: u32) u64 {
+    return takenWhile(with_zrx, ptr[0..len], max);
+}
+
 const Counter = struct {
     value: u64,
+
+    fn note(c: *Counter, x: u32) void {
+        c.value = c.value *% 31 +% x;
+    }
 
     fn acquire(c: *Counter, s: Scale) Bias {
         c.value +%= 7;
@@ -88,6 +119,30 @@ const Counter = struct {
         c.value +%= value;
     }
 };
+
+// Both callbacks borrow the same counter. Their order affects the answer.
+pub fn running(comptime library: bool, items: []const u32, seed: u64) u64 {
+    var counter = Counter{ .value = seed };
+    if (library) {
+        Input(*Counter).data = &counter;
+        const p = z.provide(.{
+            z.tap(Counter.note), z.scan(0, add), z.forEach(Counter.record),
+        }, .{Input(*Counter).binding});
+        z.run(p, z.fromSlice(items)) catch unreachable;
+    } else {
+        var total: u64 = 0;
+        for (items) |x| {
+            counter.note(x);
+            total +%= x;
+            counter.record(total);
+        }
+    }
+    return counter.value;
+}
+
+export fn same_tap_scan(ptr: [*]const u32, len: usize, seed: u64) u64 {
+    return running(with_zrx, ptr[0..len], seed);
+}
 
 fn begin(c: *Counter) Bias {
     return Counter.acquire(c, .{ .factor = 3 });

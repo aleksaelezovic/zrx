@@ -7,8 +7,10 @@ const Operator = pipes.Operator;
 const ReceiverOf = pipes.ReceiverOf;
 const Flow = pipes.Flow;
 
-/// A handler applies each item and may flush one final result on deinit.
-/// For a flush-only emitter, apply returns void.
+/// The required apply(item) and optional flush() each return Emit(T) or void.
+/// A void apply consumes the item and continues without emitting. If only
+/// flush emits, it determines the output type. If both emit, T must match.
+/// A handler with no emitting method is a sink.
 /// Returning .last or .end suppresses a later emission. A void flush always runs.
 pub fn transform(H: type) Operator {
     @setEvalBranchQuota(types.branch_quota);

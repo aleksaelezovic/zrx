@@ -105,6 +105,45 @@ export fn same_take(ptr: [*]const u32, len: usize) u64 {
     return first(with_zrx, ptr[0..len], 2);
 }
 
+pub fn skipped(comptime library: bool, items: []const u32, comptime count: usize) u64 {
+    if (library) {
+        z.run(z.pipe(.{ z.filter(even), z.skip(count), total }), z.fromSlice(items)) catch unreachable;
+        return result;
+    }
+    var remaining: usize = count;
+    var sum: u64 = 0;
+    for (items) |x| {
+        if (!even(x)) continue;
+        const skipping = remaining != 0;
+        remaining -|= 1;
+        if (skipping) continue;
+        sum = add(sum, x);
+    }
+    return sum;
+}
+
+export fn same_filtered_skip(ptr: [*]const u32, len: usize) u64 {
+    return skipped(with_zrx, ptr[0..len], 3);
+}
+
+pub fn prefix(comptime library: bool, items: []const u32, comptime count: usize) u64 {
+    if (library) {
+        z.run(z.pipe(.{ z.skip(count), z.takeWhile(even), total }), z.fromSlice(items)) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 0;
+    for (items[@min(items.len, count)..]) |x| {
+        if (!even(x)) break;
+        sum = add(sum, x);
+    }
+    return sum;
+}
+
+// The loop can slice directly. The general push operator counts down in registers.
+export fn lean_skip_take_while(ptr: [*]const u32, len: usize) u64 {
+    return prefix(with_zrx, ptr[0..len], 5);
+}
+
 pub fn manual(comptime library: bool, items: []const u32) u64 {
     if (!library) return first(false, items, 3);
 
@@ -167,6 +206,25 @@ export fn same_arrays(ptr: [*]const u32, len: usize) u64 {
 
 fn addWide(acc: u64, x: u64) u64 {
     return acc +% x;
+}
+
+pub fn scanned(comptime library: bool, items: []const u32) u64 {
+    if (library) {
+        const p = z.pipe(.{ z.scan(7, add), z.fold(0, addWide), z.forEach(store) });
+        z.run(p, z.fromSlice(items)) catch unreachable;
+        return result;
+    }
+    var running: u64 = 7;
+    var sum: u64 = 0;
+    for (items) |x| {
+        running = add(running, x);
+        sum +%= running;
+    }
+    return sum;
+}
+
+export fn same_scan_fold(ptr: [*]const u32, len: usize) u64 {
+    return scanned(with_zrx, ptr[0..len]);
 }
 
 // The first fold's flush closes take. The second fold still has to flush.

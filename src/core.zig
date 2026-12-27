@@ -10,6 +10,13 @@ pub const Emit = pipes.Emit;
 pub const transform = pipes.transform;
 pub const pipe = pipes.sequence;
 
+/// Compile-time checks for custom operators.
+pub const assert = struct {
+    /// Require an explicitly fallible parameter for error items.
+    /// Pass the input type and the corresponding Bound.inputs entry.
+    pub const handled = @import("core/assert.zig").handled;
+};
+
 pub const Bound = di.Bound;
 pub const resource = di.resource;
 pub const value = di.value;

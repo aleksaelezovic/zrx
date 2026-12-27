@@ -46,8 +46,12 @@ pub const concat = core.concat;
 
 pub const map = ops.map;
 pub const filter = ops.filter;
+pub const tap = ops.tap;
 pub const take = ops.take;
+pub const skip = ops.skip;
+pub const takeWhile = ops.takeWhile;
 pub const fold = ops.fold;
+pub const scan = ops.scan;
 pub const flatten = ops.flatten;
 pub const forEach = ops.forEach;
 

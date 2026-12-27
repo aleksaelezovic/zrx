@@ -9,7 +9,7 @@ comptime {
 }
 
 /// Behavior suites also exercise manual execution through the test-only module.
-const suites = .{ "pipes", "di", "scopes", "sources" };
+const suites = .{ "pipes", "operators", "di", "scopes", "sources" };
 
 /// Targets whose optimized code the zero-overhead check compares. Fixed, so
 /// the result does not depend on the machine running the build.

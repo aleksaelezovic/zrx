@@ -24,6 +24,27 @@ test "manual push and close match the handwritten loop" {
     for (inputs) |items| try expectEqual(cases.manual(false, items), cases.manual(true, items));
 }
 
+test "skip counts filtered items and takeWhile stops at the first rejection" {
+    for (inputs) |items| {
+        inline for (.{ 0, 1, 3, 5, 100 }) |n| {
+            try expectEqual(cases.skipped(false, items, n), cases.skipped(true, items, n));
+            try expectEqual(cases.prefix(false, items, n), cases.prefix(true, items, n));
+        }
+        for ([_]u32{ 0, 1, 7, 101, 0xffffffff }) |max| {
+            try expectEqual(cases.di.takenWhile(false, items, max), cases.di.takenWhile(true, items, max));
+        }
+    }
+}
+
+test "scan delivers every update to a fold or a sink sharing state with tap" {
+    for (inputs) |items| {
+        try expectEqual(cases.scanned(false, items), cases.scanned(true, items));
+        for ([_]u64{ 0, 7, 0xffffffffffffffff }) |seed| {
+            try expectEqual(cases.di.running(false, items, seed), cases.di.running(true, items, seed));
+        }
+    }
+}
+
 test "concatenated sources match a single accumulator over successive loops" {
     for (inputs) |items| {
         try expectEqual(cases.iterated(false, items), cases.iterated(true, items));
