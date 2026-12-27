@@ -4,7 +4,8 @@ const Operator = pipes.Operator;
 const sequence = @import("sequence.zig");
 
 /// Supply dependencies for this pipe. Only the outermost provide also
-/// supplies the source. Nested bindings shadow their parent for this child.
+/// supplies the source. Nested tuples share a scope. A nested provide can
+/// shadow the parent's bindings for its child.
 pub fn provide(comptime sub: anytype, comptime deps: anytype) Operator {
     return .{ .provide = Config(sub, deps) };
 }

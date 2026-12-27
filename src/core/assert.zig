@@ -1,12 +1,11 @@
-//! Compile-time rules specific to pipes. Zig checks the calls themselves.
+//! Compile-time rules for pipes, sources and bindings. Zig checks the calls themselves.
 const std = @import("std");
 const types = @import("types.zig");
 
 pub fn sequence(Ops: type) void {
-    const info = @typeInfo(Ops);
-    if (info != .@"struct" or !info.@"struct".is_tuple)
+    const stages = types.tupleFields(Ops) orelse
         @compileError("expected a pipe or a tuple of pipes, found " ++ @typeName(Ops));
-    if (info.@"struct".field_types.len == 0)
+    if (stages.len == 0)
         @compileError("pipe expects a tuple of at least one pipe, found " ++ @typeName(Ops));
 }
 
@@ -20,6 +19,43 @@ pub fn transform(H: type) void {
 pub fn source(Source: type) void {
     if (!std.meta.hasFn(Source, "run") or !@hasDecl(Source, "Item"))
         @compileError("run expects a source, such as fromSlice(items), found " ++ @typeName(Source));
+    const params = @typeInfo(@TypeOf(Source.run)).@"fn".param_types;
+    if (params.len != 2)
+        @compileError(@typeName(Source) ++ " must declare run(self, ctx) void. Use ctx.get(T) for dependencies");
+}
+
+pub fn sourceResult(Result: type) void {
+    if (Result != void)
+        @compileError("source run must return void: push errors as items through ctx.push");
+}
+
+pub fn fromValue(T: type) void {
+    switch (@typeInfo(T)) {
+        .comptime_int, .comptime_float, .enum_literal, .null, .undefined, .type, .@"fn" => @compileError("fromValue expects a concrete item type, such as @as(u32, 42)"),
+        else => {},
+    }
+}
+
+pub fn iterator(Pointer: type) void {
+    const info = @typeInfo(Pointer);
+    if (info != .pointer or info.pointer.size != .one or info.pointer.attrs.@"const" or
+        !std.meta.hasFn(info.pointer.child, "next"))
+        @compileError("fromIterator expects a mutable pointer to an iterator with next");
+
+    const Cursor = info.pointer.child;
+    const params = @typeInfo(@TypeOf(Cursor.next)).@"fn".param_types;
+    // A by-value next would advance a fresh copy on every call.
+    if (params.len != 1 or params[0] == Cursor)
+        @compileError("iterator next must take the cursor by pointer");
+}
+
+pub fn concat(sources: []const type) void {
+    if (sources.len == 0) @compileError("concat expects a nonempty tuple of sources");
+    for (sources) |S| {
+        source(S);
+        if (S.Item != sources[0].Item)
+            @compileError("concat expects the same item type, found " ++ @typeName(sources[0].Item) ++ " and " ++ @typeName(S.Item));
+    }
 }
 
 pub fn terminated(Item: ?type) void {

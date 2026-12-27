@@ -144,10 +144,10 @@ test "using rolls back before sending an error and continues the same fold" {
 test "a source pushes errors as items and the handled stream flushes normally" {
     const Source = struct {
         pub const Item = error{Refused}!u8;
-        pub fn run(_: @This(), recv: anytype) void {
-            if (recv.push(30) == .done) return;
-            if (recv.push(error.Refused) == .done) return;
-            _ = recv.push(35);
+        pub fn run(_: @This(), ctx: anytype) void {
+            if (ctx.push(30) == .done) return;
+            if (ctx.push(error.Refused) == .done) return;
+            _ = ctx.push(35);
         }
     };
     const p = z.provide(.{ z.map(recover), z.fold(@as(u8, 0), add), z.forEach(Session.write) }, bindings('A'));
@@ -376,8 +376,9 @@ test "using prepares nested provides per item and leaves the persistent parent o
 test "source sees runtime root bindings while a provided sink sees its own bindings" {
     const Source = struct {
         pub const Item = u8;
-        pub fn run(n: Name, _: @This(), recv: anytype) void {
-            _ = recv.push(n.c);
+        pub fn run(_: @This(), ctx: anytype) void {
+            const n = ctx.get(Name);
+            _ = ctx.push(n.c);
         }
         fn save(t: *Trace, n: Name, item: u8) void {
             t.put(item);
@@ -442,9 +443,10 @@ test "runtime Io and allocator pass through provide and using to the source and 
     const Source = struct {
         const Self = @This();
         pub const Item = u8;
-        pub fn run(io: std.Io, _: Self, recv: anytype) void {
+        pub fn run(_: Self, ctx: anytype) void {
+            const io = ctx.get(std.Io);
             if (io.userdata != std.testing.io.userdata or io.vtable != std.testing.io.vtable) return;
-            _ = recv.push('X');
+            _ = ctx.push('X');
         }
         fn save(t: *Trace, io: std.Io, allocator: std.mem.Allocator, item: u8) void {
             if (io.userdata != std.testing.io.userdata or io.vtable != std.testing.io.vtable) return;

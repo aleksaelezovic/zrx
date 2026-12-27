@@ -1,4 +1,4 @@
-//! Infer pipe item types and read handler and binding signatures at comptime.
+//! Infer item types and read source, handler and binding signatures at comptime.
 const std = @import("std");
 const Emit = @import("pipe.zig").Emit;
 
@@ -37,6 +37,22 @@ pub fn Element(In: type) type {
     @compileError("flatten expects slices or arrays, found " ++ @typeName(In));
 }
 
+pub fn RangeCounter(T: type) type {
+    if (@typeInfo(T) != .int) @compileError("range expects an integer type, found " ++ @typeName(T));
+    // The counter must represent the increment even when T cannot.
+    return if (T == i1 or T == u0) i8 else T;
+}
+
+// Remove the iterator's EOF marker while preserving its exact error set.
+pub fn IteratorItem(Next: type) type {
+    const info = @typeInfo(Next);
+    const Maybe = if (info == .error_union) info.error_union.payload else Next;
+    if (@typeInfo(Maybe) != .optional)
+        @compileError("iterator next must return ?T or E!?T");
+    const T = @typeInfo(Maybe).optional.child;
+    return if (info == .error_union) info.error_union.error_set!T else T;
+}
+
 pub fn parameters(comptime f: anytype, comptime arity: usize) []const ?type {
     if (@typeInfo(@TypeOf(f)) != .@"fn")
         @compileError("expected a handler function, found " ++ @typeName(@TypeOf(f)));
@@ -47,10 +63,28 @@ pub fn parameters(comptime f: anytype, comptime arity: usize) []const ?type {
     return params;
 }
 
+pub fn tupleFields(T: type) ?[]const type {
+    const info = @typeInfo(T);
+    if (info != .@"struct" or !info.@"struct".is_tuple) return null;
+    return info.@"struct".field_types;
+}
+
+/// A declaration such as reader can contribute several ordinary bindings.
+pub const BindingGroup = struct { members: type };
+
 pub fn bindings(T: type) []const type {
-    if (@typeInfo(T) != .@"struct" or !@typeInfo(T).@"struct".is_tuple)
-        @compileError("dependencies must be a tuple");
-    return @typeInfo(T).@"struct".field_types;
+    const fields = tupleFields(T) orelse @compileError("dependencies must be a tuple");
+    var flat: []const type = &.{};
+    for (fields) |B| {
+        if (tupleFields(B) != null) {
+            flat = flat ++ bindings(B);
+        } else if (@typeInfo(B) == .@"struct" and @hasDecl(B, "zrx_bindings") and @TypeOf(B.zrx_bindings) == BindingGroup) {
+            flat = flat ++ bindings(B.zrx_bindings.members);
+        } else {
+            flat = flat ++ [_]type{B};
+        }
+    }
+    return flat;
 }
 
 pub fn Concrete(T: ?type) type {

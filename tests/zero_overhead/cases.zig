@@ -41,6 +41,48 @@ export fn same_map_filter(ptr: [*]const u32, len: usize) u64 {
     return mapFilter(with_zrx, ptr[0..len]);
 }
 
+pub fn concatenated(comptime library: bool, items: []const u32, end: u32) u64 {
+    if (library) {
+        const input = z.concat(.{ z.fromValue(@as(u32, 7)), z.fromSlice(items), z.range(u32, 0, end) });
+        z.run(total, input) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 7;
+    for (items) |x| sum = add(sum, x);
+    var i: u32 = 0;
+    while (i < end) : (i += 1) sum = add(sum, i);
+    return sum;
+}
+
+// LLVM reduces the range sum to arithmetic, sometimes at a different width.
+export fn lean_concat_range(ptr: [*]const u32, len: usize, end: u32) u64 {
+    return concatenated(with_zrx, ptr[0..len], end);
+}
+
+pub fn iterated(comptime library: bool, items: []const u32) u64 {
+    const Cursor = struct {
+        slice: []const u32,
+        pub fn next(self: *@This()) ?u32 {
+            if (self.slice.len == 0) return null;
+            defer self.slice = self.slice[1..];
+            return self.slice[0];
+        }
+    };
+    var it = Cursor{ .slice = items };
+    if (library) {
+        const input = z.concat(.{ z.fromValue(@as(u32, 7)), z.fromIterator(&it) });
+        z.run(total, input) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 7;
+    while (it.next()) |x| sum = add(sum, x);
+    return sum;
+}
+
+export fn same_concat_iterator(ptr: [*]const u32, len: usize) u64 {
+    return iterated(with_zrx, ptr[0..len]);
+}
+
 pub fn first(comptime library: bool, items: []const u32, comptime limit: usize) u64 {
     if (library) {
         internal.run(z.pipe(.{ transformed, z.take(limit), total }), z.fromSlice(items)) catch unreachable;

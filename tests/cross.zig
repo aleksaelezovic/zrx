@@ -27,6 +27,12 @@ export fn total(ptr: [*]const u32, len: usize) u64 {
     return result;
 }
 
+export fn joinedTotal(ptr: [*]const u32, len: usize, end: u32) u64 {
+    const input_items = z.concat(.{ z.fromSlice(ptr[0..len]), z.range(u32, 0, end) });
+    z.run(z.pipe(.{ z.take(3), z.fold(0, add), z.forEach(store) }), input_items) catch unreachable;
+    return result;
+}
+
 const Factor = struct { value: u32 };
 
 fn scale(factor: Factor, value: u32) u32 {

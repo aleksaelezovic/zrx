@@ -1,5 +1,9 @@
 # Pipe design rules
 
+- **Use Zig's standard library first.** Check `std` in the project's pinned Zig
+  version before writing custom code. Never reimplement functionality that
+  `std` already provides. When it covers only part of the required behavior,
+  reuse it and implement only the missing part.
 - **Keep pipes opaque.** Use a pipe's contract. Never inspect a child instance's
   fields or infer its implementation from its layout.
 - **Keep one lifecycle.** Every pipe instance supports `init(scope, out)`,
@@ -12,6 +16,10 @@
 - **Let DI own resources.** DI handles acquisition, rollback and release.
   Acquire the scope before initializing its pipes and release it after their
   teardown.
+- **Keep DI matching exact.** Resolve dependencies by type and preserve the
+  existing borrowing rules for `*T` and `*const T`. Never add custom matching
+  or interface discovery to DI. Generic consumers check the methods they need
+  on the explicitly supplied type.
 - **Send processing errors as values.** Sources and operators push errors
   through the stream. A failure to acquire the initial scope returns to the
   caller before the stream starts.

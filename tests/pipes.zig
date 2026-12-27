@@ -141,10 +141,10 @@ test "the source stops on done and the fold flushes after the source returns" {
         var sent: u32 = 0;
         var before_close: u64 = 0;
 
-        pub fn run(_: @This(), recv: anytype) void {
+        pub fn run(_: @This(), ctx: anytype) void {
             while (sent < 5) {
                 sent += 1;
-                if (recv.push(sent) == .done) break;
+                if (ctx.push(sent) == .done) break;
             }
             before_close = total;
         }
@@ -384,10 +384,10 @@ test "each run gives a mutable source its own cursor" {
         pub const Item = u32;
         cursor: u32 = 0,
 
-        pub fn run(self: *@This(), recv: anytype) void {
+        pub fn run(self: *@This(), ctx: anytype) void {
             while (self.cursor < 5) {
                 self.cursor += 1;
-                if (recv.push(self.cursor) == .done) break;
+                if (ctx.push(self.cursor) == .done) break;
             }
         }
 

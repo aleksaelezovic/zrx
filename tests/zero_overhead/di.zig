@@ -131,9 +131,10 @@ const Scaled = struct {
     pub const Item = u32;
     items: []const u32,
 
-    pub fn run(s: Scale, self: *const @This(), recv: anytype) void {
+    pub fn run(self: *const @This(), ctx: anytype) void {
+        const s = ctx.get(Scale);
         for (self.items) |x| {
-            if (recv.push(scale(s, x)) == .done) break;
+            if (ctx.push(scale(s, x)) == .done) break;
         }
     }
 };

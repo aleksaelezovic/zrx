@@ -39,6 +39,19 @@ test "leading args bind by type, trailing args supply the item and fold state" {
     try equal(25, out.*);
 }
 
+test "nested binding tuples share one scope in provide and using" {
+    const out = &struct {
+        var data: u32 = 0;
+    }.data;
+    const group = .{ .{}, .{.{z.value(Config{ .factor = 3 })}}, z.value(Limit{ .max = 7 }) };
+    const p = .{ z.map(scale), z.filter(small), z.forEach(add) };
+    const input = z.fromSlice(&[_]u32{ 1, 2, 3 });
+    try z.run(z.provide(p, .{ group, z.value(out) }), input);
+    try equal(9, out.*);
+    try z.run(z.provide(z.using(.{group}, p), .{z.value(out)}), input);
+    try equal(18, out.*);
+}
+
 test "repeated dependencies share storage and keep their parameter positions" {
     const H = struct {
         fn f(c: Config, l: Limit, same: Config, x: u32) u32 {
@@ -257,10 +270,11 @@ test "a source and a sink see the same resource and failure never starts the sou
         pub const Item = u32;
         index: u32 = 4,
 
-        pub fn run(db: DB, self: *@This(), recv: anytype) void {
+        pub fn run(self: *@This(), ctx: anytype) void {
+            const db = ctx.get(DB);
             db.trace.event('S');
             self.index += 1;
-            _ = recv.push(self.index);
+            _ = ctx.push(self.index);
         }
 
         fn consume(db: DB, value: u32) void {

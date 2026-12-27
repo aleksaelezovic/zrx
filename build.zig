@@ -9,7 +9,7 @@ comptime {
 }
 
 /// Behavior suites also exercise manual execution through the test-only module.
-const suites = .{ "pipes", "di", "scopes" };
+const suites = .{ "pipes", "di", "scopes", "sources" };
 
 /// Targets whose optimized code the zero-overhead check compares. Fixed, so
 /// the result does not depend on the machine running the build.
@@ -58,7 +58,10 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "zrx", .module = zrx }},
     }) });
-    unit.dependOn(&b.addRunArtifact(entry).step);
+    const run_entry = b.addRunArtifact(entry);
+    run_entry.addFileArg(b.addWriteFiles().add("lines.txt", "abc\nabcd"));
+    run_entry.setStdIn(.{ .bytes = "first\nsecond\nthird\n" });
+    unit.dependOn(&run_entry.step);
 
     inline for (compile_fail.cases) |case| {
         const invalid = b.addTest(.{ .name = case[0], .root_module = b.createModule(.{

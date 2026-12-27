@@ -67,17 +67,38 @@ pub const Operator = union(enum) {
                     if (Scope.has_resources) self.scope.release({});
                 }
             };
+
+            // Borrow the live input without exposing its scope tree or teardown.
+            const Context = *align(@alignOf(Input)) opaque {
+                pub fn get(ctx: Context, T: type) T {
+                    if (!Scope.has_resources) @compileError("missing dependency of type " ++ @typeName(T));
+                    const input: *Input = @ptrCast(ctx);
+                    return input.scope.get(T);
+                }
+
+                pub inline fn push(ctx: Context, item: Item) Flow {
+                    const input: *Input = @ptrCast(ctx);
+                    return input.push(item);
+                }
+            };
         };
     }
 };
 
+/// A source declares Item and run(self, ctx) void. It borrows ctx for the
+/// duration of run, reads root bindings with ctx.get(T), and stops when
+/// ctx.push(item) returns .done. Only acquisition can fail here.
+/// Sources push processing errors as items. The stream owns teardown.
+/// A handwritten main using process.init must install its context first.
 pub fn run(comptime op: Operator, input: anytype) !void {
     const Source = @TypeOf(input);
     comptime assert.source(Source);
-    var stream: op.Stream(Source.Item) = .empty;
+    const Stream = op.Stream(Source.Item);
+    var stream: Stream = .empty;
     var recv = try stream.init();
     defer recv.deinit();
-    sources.run(input, &stream.scope, &recv);
+    const ctx: Stream.Context = @ptrCast(&recv);
+    sources.invoke(input, ctx);
 }
 
 // Internal to the core. Each child has a position in its scope.

@@ -24,6 +24,15 @@ test "manual push and close match the handwritten loop" {
     for (inputs) |items| try expectEqual(cases.manual(false, items), cases.manual(true, items));
 }
 
+test "concatenated sources match a single accumulator over successive loops" {
+    for (inputs) |items| {
+        try expectEqual(cases.iterated(false, items), cases.iterated(true, items));
+        for ([_]u32{ 0, 1, 20 }) |end| {
+            try expectEqual(cases.concatenated(false, items, end), cases.concatenated(true, items, end));
+        }
+    }
+}
+
 test "flatten on slices and arrays, including arrays produced by map" {
     const slices = [_][]const []const u32{ &.{}, &.{&.{}}, &inputs };
     for (slices) |rows| try expectEqual(cases.flattened(false, rows), cases.flattened(true, rows));
@@ -32,7 +41,7 @@ test "flatten on slices and arrays, including arrays produced by map" {
     for (inputs) |items| try expectEqual(cases.arrays(false, items), cases.arrays(true, items));
 }
 
-test "bound handlers, predicates and source match runtime parameters used by hand" {
+test "handler and source dependencies match runtime parameters used by hand" {
     const di = cases.di;
     for (inputs) |items| {
         for ([_]u32{ 0, 1, 2, 7, 0xffffffff }) |k| {

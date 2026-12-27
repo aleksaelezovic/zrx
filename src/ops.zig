@@ -1,19 +1,32 @@
-//! Export `pub const main = z.main(app, source);` or push items manually.
+//! Export `pub const main = z.main(app, source);`, call `try z.run(app, source)`
+//! with runtime inputs, or push items manually.
 //!
 //!     var stream: app.Stream(Item) = .empty;
 //!     var input = try stream.init();
 //!     defer input.deinit();
 //!     for (items) |item| if (input.push(item) == .done) break;
+//!
+//! Read a file with the same reader type regardless of buffer size.
+//! The handler accepts `error{ ReadFailed, StreamTooLong }!z.Line(4096)`.
+//!
+//!     const Log = struct {};
+//!     const app = z.provide(z.forEach(onLine), .{
+//!         z.process.init, z.process.io,
+//!         z.file(Log, "./access.log"), z.reader(z.File(Log), 8192),
+//!     });
+//!     pub const main = z.main(app, z.lines(z.Reader(Log), 4096));
 const assert = @import("core/assert.zig");
 const pipes = @import("core/pipe.zig");
 const di = @import("core/di.zig");
 const source = @import("core/source.zig");
+const io = @import("ext/io.zig");
 
 pub const Flow = pipes.Flow;
 pub const Operator = pipes.Operator;
 pub const Emit = pipes.Emit;
 pub const process = @import("process.zig");
 pub const main = process.main;
+pub const run = pipes.run;
 pub const Bound = di.Bound;
 pub const resource = di.resource;
 pub const value = di.value;
@@ -24,7 +37,19 @@ pub const pipe = pipes.sequence;
 pub const provide = pipes.provide;
 pub const using = pipes.using;
 
+pub const fromValue = source.fromValue;
 pub const fromSlice = source.fromSlice;
+pub const range = source.range;
+pub const fromIterator = source.fromIterator;
+pub const concat = source.concat;
+pub const File = io.File;
+pub const file = io.file;
+pub const stdin = io.stdin;
+pub const Reader = io.Reader;
+pub const reader = io.reader;
+pub const Line = io.Line;
+pub const lines = io.lines;
+pub const lineViews = io.lineViews;
 
 pub fn map(comptime f: anytype) Operator {
     const Callback = Bound(f, 1);
