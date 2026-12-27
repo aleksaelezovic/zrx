@@ -33,7 +33,7 @@ const Function = struct {
     fn count(function: Function, comptime opcode: []const u8) usize {
         var total: usize = 0;
         for (function.instructions) |line| {
-            if (std.mem.startsWith(u8, line, opcode ++ " ") or std.mem.indexOf(u8, line, "= " ++ opcode ++ " ") != null) total += 1;
+            if (std.mem.startsWith(u8, line, opcode ++ " ") or std.mem.find(u8, line, "= " ++ opcode ++ " ") != null) total += 1;
         }
         return total;
     }
@@ -43,8 +43,8 @@ const Function = struct {
         var total: usize = 0;
         for (function.instructions) |line| {
             const is_call = std.mem.startsWith(u8, line, "call ") or std.mem.startsWith(u8, line, "tail call ") or
-                std.mem.indexOf(u8, line, "= call ") != null or std.mem.indexOf(u8, line, "= tail call ") != null;
-            if (is_call and std.mem.indexOf(u8, line, "@llvm.") == null) total += 1;
+                std.mem.find(u8, line, "= call ") != null or std.mem.find(u8, line, "= tail call ") != null;
+            if (is_call and std.mem.find(u8, line, "@llvm.") == null) total += 1;
         }
         return total;
     }
@@ -146,15 +146,12 @@ fn parse(arena: std.mem.Allocator, text: []const u8) ![]Function {
 
 /// `define internal fastcc void @cases.same_take(ptr %0)` is `same_take`.
 fn definedName(line: []const u8) []const u8 {
-    const at = std.mem.indexOfScalar(u8, line, '@') orelse return line;
-    var name = line[at + 1 ..];
-    if (name.len != 0 and name[0] == '"') {
-        name = name[1..];
-        name = name[0 .. std.mem.indexOfScalar(u8, name, '"') orelse name.len];
-    } else {
-        name = name[0 .. std.mem.indexOfScalar(u8, name, '(') orelse name.len];
-    }
-    return if (std.mem.lastIndexOfScalar(u8, name, '.')) |dot| name[dot + 1 ..] else name;
+    _, const symbol = std.mem.cutScalar(u8, line, '@') orelse return line;
+    const name = if (std.mem.cutPrefix(u8, symbol, "\"")) |quoted|
+        std.mem.sliceTo(quoted, '"')
+    else
+        std.mem.sliceTo(symbol, '(');
+    return if (std.mem.cutScalarLast(u8, name, '.')) |parts| parts[1] else name;
 }
 
 fn lessThan(_: void, a: []const u8, b: []const u8) bool {
@@ -181,7 +178,7 @@ fn normalize(arena: std.mem.Allocator, raw: []const u8) ![]const u8 {
             '@' => {
                 const end = skipName(raw, i + 1);
                 // Anonymous constants are numbered per compilation; named symbols are kept.
-                if (std.mem.indexOf(u8, raw[i..end], "__anon_") != null) {
+                if (std.mem.find(u8, raw[i..end], "__anon_") != null) {
                     try out.appendSlice(arena, "@anon");
                 } else {
                     try out.appendSlice(arena, raw[i..end]);
@@ -204,18 +201,18 @@ fn normalize(arena: std.mem.Allocator, raw: []const u8) ![]const u8 {
 
 /// Rewrites a normalized instruction into one spelling among identical ones.
 fn canonical(arena: std.mem.Allocator, line: []const u8) ![]const u8 {
-    if (std.mem.indexOf(u8, line, "= phi ")) |at| return canonicalPhi(arena, line, at + "= phi ".len);
-    if (std.mem.indexOf(u8, line, "= icmp ")) |at| return canonicalCompare(arena, line, at + "= icmp ".len);
+    if (std.mem.find(u8, line, "= phi ")) |at| return canonicalPhi(arena, line, at + "= phi ".len);
+    if (std.mem.find(u8, line, "= icmp ")) |at| return canonicalCompare(arena, line, at + "= icmp ".len);
     return line;
 }
 
 /// `phi i64 [ %, % ], [ 0, % ]`: sort the incoming `[ value, block ]` pairs.
 fn canonicalPhi(arena: std.mem.Allocator, line: []const u8, start: usize) ![]const u8 {
-    const first = std.mem.indexOfScalarPos(u8, line, start, '[') orelse return line;
+    const first = std.mem.findScalarPos(u8, line, start, '[') orelse return line;
     var pairs: std.ArrayList([]const u8) = .empty;
     var rest = line[first..];
-    while (std.mem.indexOfScalar(u8, rest, '[')) |open| {
-        const close = std.mem.indexOfScalarPos(u8, rest, open, ']') orelse break;
+    while (std.mem.findScalar(u8, rest, '[')) |open| {
+        const close = std.mem.findScalarPos(u8, rest, open, ']') orelse break;
         try pairs.append(arena, rest[open .. close + 1]);
         rest = rest[close + 1 ..];
     }
@@ -341,6 +338,14 @@ fn expectSame(expected: bool, comptime a: []const u8, comptime b: []const u8) !v
     const two = try parse(arena, wrap ++ b ++ "\n}\n");
     try std.testing.expectEqual(@as(usize, 1), one.len);
     try std.testing.expectEqual(expected, same(one[0].instructions, two[0].instructions));
+}
+
+test "extract function names from bare and quoted LLVM symbols" {
+    const check = std.testing.expectEqualStrings;
+    try check("same_take", definedName("define void @same_take(ptr %0)"));
+    try check("same_take", definedName("define void @cases.same_take(ptr %0)"));
+    try check("same_take", definedName("define void @\"core.pipe(u8).same_take\"(ptr %0)"));
+    try check("same (quoted)", definedName("define void @\"same (quoted)\"()"));
 }
 
 test "names, block order and phi input order do not matter" {

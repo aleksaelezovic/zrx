@@ -89,7 +89,7 @@ pub fn binding(previous: []const type, T: type) void {
         .type, .comptime_int, .comptime_float, .enum_literal, .null, .undefined, .noreturn, .void => @compileError("give the dependency a concrete value type"),
         else => {},
     }
-    if (std.mem.indexOfScalar(type, previous, T) != null)
+    if (std.mem.findScalar(type, previous, T) != null)
         @compileError("duplicate dependency of type " ++ @typeName(T));
 }
 

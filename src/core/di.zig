@@ -44,7 +44,7 @@ fn Tree(Parent: type, Args: type, comptime op: Operator) type {
 
         // Queries include per-item providers even though only a push acquires them.
         pub fn contains(B: type) bool {
-            if (std.mem.indexOfScalar(type, bindings, B) != null) return true;
+            if (std.mem.findScalar(type, bindings, B) != null) return true;
             for (stages) |stage| switch (stage) {
                 .provide, .using => |P| if (Scope(Self, P).contains(B)) return true,
                 else => {},
@@ -152,7 +152,7 @@ pub fn Bound(comptime f: anytype, comptime arity: usize) type {
     for (params[0..n], 0..) |param, i| {
         const T = types.Concrete(param);
         leading[i] = T;
-        if (std.mem.indexOfScalar(type, keys, T) == null) keys = keys ++ [_]type{T};
+        if (std.mem.findScalar(type, keys, T) == null) keys = keys ++ [_]type{T};
     }
     const prefix = leading;
     const unique = keys;
@@ -247,7 +247,7 @@ fn marked(T: type, kind: Marker) bool {
 }
 
 fn providerIndex(provided: []const type, T: type) usize {
-    return std.mem.indexOfScalar(type, provided, T) orelse
+    return std.mem.findScalar(type, provided, T) orelse
         @compileError("missing dependency of type " ++ @typeName(T));
 }
 
@@ -265,9 +265,9 @@ fn providedTypes(bindings: []const type) [bindings.len]type {
 // Prefer an exact binding (including pointer-valued resources). Otherwise
 // *T and *const T borrow the same T slot used by acquisition and release.
 fn slot(provided: []const type, T: type) ?usize {
-    if (std.mem.indexOfScalar(type, provided, T)) |i| return i;
+    if (std.mem.findScalar(type, provided, T)) |i| return i;
     if (@typeInfo(T) == .pointer and @typeInfo(T).pointer.size == .one)
-        return std.mem.indexOfScalar(type, provided, @typeInfo(T).pointer.child);
+        return std.mem.findScalar(type, provided, @typeInfo(T).pointer.child);
     return null;
 }
 
