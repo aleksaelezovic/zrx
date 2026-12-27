@@ -43,13 +43,13 @@ pub fn RangeCounter(T: type) type {
     return if (T == i1 or T == u0) i8 else T;
 }
 
-// Remove the iterator's EOF marker while preserving its exact error set.
-pub fn IteratorItem(Next: type) type {
-    const info = @typeInfo(Next);
-    const Maybe = if (info == .error_union) info.error_union.payload else Next;
+// Strip one optional layer while preserving any enclosing error set.
+pub fn OptionalItem(comptime producer: []const u8, Result: type) type {
+    const info = @typeInfo(Result);
+    const Maybe = if (info == .error_union) info.error_union.payload else Result;
     if (@typeInfo(Maybe) != .optional)
-        @compileError("iterator next must return ?T or E!?T");
-    const T = @typeInfo(Maybe).optional.child;
+        @compileError(producer ++ " must return ?T or E!?T");
+    const T = std.meta.Child(Maybe);
     return if (info == .error_union) info.error_union.error_set!T else T;
 }
 

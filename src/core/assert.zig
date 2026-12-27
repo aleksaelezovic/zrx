@@ -59,7 +59,10 @@ pub fn concat(sources: []const type) void {
 }
 
 pub fn terminated(Item: ?type) void {
-    if (Item != null) @compileError("end the pipe with forEach");
+    if (Item) |T| {
+        if (types.isFallible(T)) @compileError("end the pipe with forEach");
+        @compileError("end the pipe with forEach or drain");
+    }
 }
 
 pub fn handled(In: type, declared: ?type) void {

@@ -41,6 +41,17 @@ export fn runningTotal(ptr: [*]const u32, len: usize) u64 {
     return observed ^ result;
 }
 
+fn halfEven(x: u32) ?u32 {
+    return if (even(x)) x / 2 else null;
+}
+
+export fn selectedTotal(ptr: [*]const u32, len: usize) u64 {
+    observed = 0;
+    const p = z.pipe(.{ z.skipWhile(even), z.filterMap(halfEven), z.tap(note), z.drain() });
+    run(p, ptr[0..len]);
+    return observed;
+}
+
 export fn joinedTotal(ptr: [*]const u32, len: usize, end: u32) u64 {
     const input_items = z.concat(.{ z.fromSlice(ptr[0..len]), z.range(u32, 0, end) });
     z.run(z.pipe(.{ z.take(3), z.fold(0, add), z.forEach(store) }), input_items) catch unreachable;

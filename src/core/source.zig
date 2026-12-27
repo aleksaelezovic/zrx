@@ -77,7 +77,7 @@ pub fn fromIterator(iterator: anytype) Iterator(@TypeOf(iterator)) {
 fn Iterator(Pointer: type) type {
     assert.iterator(Pointer);
     const Next = @TypeOf(types.sample(Pointer).next());
-    const T = types.IteratorItem(Next);
+    const T = types.OptionalItem("iterator next", Next);
     return struct {
         pub const Item = T;
         iterator: Pointer,

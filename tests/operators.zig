@@ -251,3 +251,102 @@ test "stateless handlers add no storage and scan stores only the accumulator" {
     try equal(0, @sizeOf(internal.Instance(p, u8, void, void)));
     try equal(@sizeOf(u8), @sizeOf(internal.Instance(z.scan(0, add), u8, void, void)));
 }
+
+test "skipWhile tests only the prefix and the first non-match" {
+    const H = struct {
+        var calls: usize = 0;
+        fn space(x: u8) bool {
+            calls += 1;
+            return x == ' ';
+        }
+    };
+    const op = z.ops.skipWhile(H.space);
+    for ([_][]const u8{ "", "   ", "a b", "  a b  " }) |items| {
+        H.calls = 0;
+        const expected = std.mem.trimStart(u8, items, " ");
+        try expectBytes(op, z.fromSlice(items), expected);
+        try equal(@min(items.len, items.len - expected.len + 1), H.calls);
+    }
+}
+
+test "skipWhile spans concatenated sources and resets for each inner pipe" {
+    const op = z.skipWhile(std.ascii.isWhitespace);
+    const rows = [_][]const u8{ "  a", " b ", "  ", "\tc" };
+    const joined = z.concat(.{ z.fromSlice(rows[0]), z.fromSlice(rows[1]) });
+    try expectBytes(op, joined, "a b ");
+    try expectBytes(z.using(.{}, .{ z.flatten(), op }), z.fromSlice(&rows), "ab c");
+}
+
+test "skipWhile and filterMap borrow dependencies and stop at the last requested result" {
+    const State = struct {
+        seen: u8 = 0,
+        fn header(self: *const @This(), word: []const u8) bool {
+            if (self.seen != 0) unreachable;
+            return word[0] == '#';
+        }
+        fn singlePosition(self: *@This(), word: []const u8) ?u8 {
+            self.seen += 1;
+            return if (word.len == 1) self.seen else null;
+        }
+    };
+    var words = std.mem.tokenizeScalar(u8, "#header abc x # y", ' ');
+    const p = z.provide(.{
+        z.skipWhile(State.header), z.ops.filterMap(State.singlePosition), z.take(2),
+    }, .{z.value(State{})});
+    try expectBytes(p, z.fromIterator(&words), &.{ 2, 3 });
+    try std.testing.expectEqualStrings("y", words.next().?);
+}
+
+test "filterMap unwraps one optional layer and keeps a present null" {
+    const H = struct {
+        fn identity(x: anytype) @TypeOf(x) {
+            return x;
+        }
+        fn read(x: ?u8) u8 {
+            return x orelse 99;
+        }
+    };
+    const values = [_]??u8{ null, @as(?u8, null), 0, 7, null };
+    const op = z.filterMap(H.identity);
+    try expectBytes(z.pipe(.{ op, z.map(H.read) }), z.fromSlice(&values), &.{ 99, 0, 7 });
+    try expectBytes(op, z.fromSlice(&[_]?u8{ null, null }), &.{});
+    try expectBytes(op, z.fromSlice(&[_]?u8{}), &.{});
+}
+
+test "filterMap emits exact errors and skips nulls without ending the stream" {
+    const H = struct {
+        fn parse(x: u8) error{Invalid}!?u8 {
+            if (x == ' ') return null;
+            if (!std.ascii.isDigit(x)) return error.Invalid;
+            return x - '0';
+        }
+        fn below(x: error{Invalid}!u8) bool {
+            return (x catch return false) < 2;
+        }
+        fn recover(x: error{Invalid}!u8) ?u8 {
+            return x catch 99;
+        }
+    };
+    const p = z.pipe(.{ z.filterMap(H.parse), z.skipWhile(H.below), z.filterMap(H.recover) });
+    try expectBytes(p, z.fromSlice("0 1x 2 0y"), &.{ 99, 2, 0, 99 });
+}
+
+test "drain runs upstream effects including flush and adds no storage" {
+    const H = struct {
+        var seen: usize = 0;
+        var total: u8 = 0;
+        fn count(_: u8) void {
+            seen += 1;
+        }
+        fn save(x: u8) void {
+            total = x;
+        }
+    };
+    const p = z.pipe(.{ z.tap(H.count), z.fold(1, add), z.tap(H.save), z.ops.drain() });
+    try z.run(p, z.range(u8, 1, 4));
+    try equal(3, H.seen);
+    try equal(7, H.total);
+    try z.run(p, z.fromSlice(&[_]u8{}));
+    try equal(1, H.total);
+    try equal(0, @sizeOf(internal.Instance(z.drain(), u8, void, void)));
+}

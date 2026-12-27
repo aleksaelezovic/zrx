@@ -90,6 +90,31 @@ export fn same_take_while(ptr: [*]const u32, len: usize, max: u32) u64 {
     return takenWhile(with_zrx, ptr[0..len], max);
 }
 
+pub fn skippedWhile(comptime library: bool, items: []const u32, max: u32) u64 {
+    const limit = Limit{ .value = max };
+    var result: u64 = 0;
+    if (library) {
+        Input(Limit).data = limit;
+        Input(*u64).data = &result;
+        const p = z.provide(.{ z.skipWhile(below), z.fold(0, add), z.forEach(store) }, .{
+            Input(Limit).binding, Input(*u64).binding,
+        });
+        z.run(p, z.fromSlice(items)) catch unreachable;
+    } else {
+        var skipping = true;
+        for (items) |x| {
+            if (skipping and below(limit, x)) continue;
+            skipping = false;
+            result +%= x;
+        }
+    }
+    return result;
+}
+
+export fn same_skip_while(ptr: [*]const u32, len: usize, max: u32) u64 {
+    return skippedWhile(with_zrx, ptr[0..len], max);
+}
+
 const Counter = struct {
     value: u64,
 
@@ -142,6 +167,22 @@ pub fn running(comptime library: bool, items: []const u32, seed: u64) u64 {
 
 export fn same_tap_scan(ptr: [*]const u32, len: usize, seed: u64) u64 {
     return running(with_zrx, ptr[0..len], seed);
+}
+
+pub fn drained(comptime library: bool, items: []const u32, seed: u64) u64 {
+    var counter = Counter{ .value = seed };
+    if (library) {
+        Input(*Counter).data = &counter;
+        const p = z.provide(.{ z.tap(Counter.note), z.drain() }, .{Input(*Counter).binding});
+        z.run(p, z.fromSlice(items)) catch unreachable;
+    } else {
+        for (items) |x| counter.note(x);
+    }
+    return counter.value;
+}
+
+export fn same_tap_drain(ptr: [*]const u32, len: usize, seed: u64) u64 {
+    return drained(with_zrx, ptr[0..len], seed);
 }
 
 fn begin(c: *Counter) Bias {

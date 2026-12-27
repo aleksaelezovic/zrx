@@ -53,3 +53,23 @@ pub fn takeWhile(comptime f: anytype) core.Operator {
         }
     });
 }
+
+/// Drop the matching prefix. Forward the first non-match and all later
+/// items without calling the predicate again.
+pub fn skipWhile(comptime f: anytype) core.Operator {
+    const Predicate = core.Bound(f, 1);
+
+    return core.transform(struct {
+        const Self = @This();
+
+        predicate: Predicate,
+        skipping: bool = true,
+
+        pub fn apply(self: *Self, item: anytype) core.Emit(@TypeOf(item)) {
+            comptime assert.handled(@TypeOf(item), Predicate.inputs[0]);
+
+            if (self.skipping) self.skipping = self.predicate.call(.{item});
+            return if (self.skipping) .skip else .{ .one = item };
+        }
+    });
+}

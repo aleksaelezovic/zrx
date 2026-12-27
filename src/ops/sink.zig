@@ -16,3 +16,10 @@ pub fn forEach(comptime f: anytype) core.Operator {
         }
     });
 }
+
+/// Consume every item for upstream effects. Handle error items explicitly first.
+pub fn drain() core.Operator {
+    return forEach(discard);
+}
+
+fn discard(_: anytype) void {}

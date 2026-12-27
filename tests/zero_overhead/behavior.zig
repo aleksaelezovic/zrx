@@ -24,6 +24,22 @@ test "manual push and close match the handwritten loop" {
     for (inputs) |items| try expectEqual(cases.manual(false, items), cases.manual(true, items));
 }
 
+test "filterMap and drain match optional values, errors and effects in loops" {
+    for (inputs) |items| {
+        try expectEqual(cases.mappedValues(false, items), cases.mappedValues(true, items));
+        try expectEqual(cases.mappedErrors(false, items), cases.mappedErrors(true, items));
+        try expectEqual(cases.di.drained(false, items, 13), cases.di.drained(true, items, 13));
+    }
+}
+
+test "filterMap stops after three accepted digits" {
+    const text = [_]u32{ '/', '0', 'x', '9', ':', '3', '7' };
+    for (0..text.len + 1) |len| {
+        try expectEqual(cases.firstDigits(false, text[0..len]), cases.firstDigits(true, text[0..len]));
+    }
+    try expectEqual(12, cases.firstDigits(true, &text));
+}
+
 test "skip counts filtered items and takeWhile stops at the first rejection" {
     for (inputs) |items| {
         inline for (.{ 0, 1, 3, 5, 100 }) |n| {
@@ -32,6 +48,7 @@ test "skip counts filtered items and takeWhile stops at the first rejection" {
         }
         for ([_]u32{ 0, 1, 7, 101, 0xffffffff }) |max| {
             try expectEqual(cases.di.takenWhile(false, items, max), cases.di.takenWhile(true, items, max));
+            try expectEqual(cases.di.skippedWhile(false, items, max), cases.di.skippedWhile(true, items, max));
         }
     }
 }

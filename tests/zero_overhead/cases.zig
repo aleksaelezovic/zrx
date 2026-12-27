@@ -41,6 +41,81 @@ export fn same_map_filter(ptr: [*]const u32, len: usize) u64 {
     return mapFilter(with_zrx, ptr[0..len]);
 }
 
+fn halfEven(x: u32) ?u32 {
+    return if (even(x)) x / 2 else null;
+}
+
+// Compare the same optional-returning callback on both sides. Zig can
+// materialize its optional in memory even when called from a plain loop.
+pub fn mappedValues(comptime library: bool, items: []const u32) u64 {
+    if (library) {
+        z.run(z.pipe(.{ z.filterMap(halfEven), total }), z.fromSlice(items)) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 0;
+    for (items) |x| sum +%= halfEven(x) orelse continue;
+    return sum;
+}
+
+export fn same_filter_map(ptr: [*]const u32, len: usize) u64 {
+    return mappedValues(with_zrx, ptr[0..len]);
+}
+
+fn digit(x: u32) ?u32 {
+    if (x < '0' or x > '9') return null;
+    return x - '0';
+}
+
+// Also compare to a direct loop with no optional or callback.
+pub fn firstDigits(comptime library: bool, items: []const u32) u64 {
+    if (library) {
+        const p = z.pipe(.{ z.filterMap(digit), z.take(3), total });
+        z.run(p, z.fromSlice(items)) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 0;
+    var left: usize = 3;
+    for (items) |x| {
+        if (x < '0' or x > '9') continue;
+        sum +%= x - '0';
+        left -= 1;
+        if (left == 0) break;
+    }
+    return sum;
+}
+
+// LLVM can reuse the subtraction for both the digit check and the value.
+export fn lean_filter_map_take(ptr: [*]const u32, len: usize) u64 {
+    return firstDigits(with_zrx, ptr[0..len]);
+}
+
+fn checkedHalf(x: u32) error{Invalid}!?u32 {
+    if (x == 0xffffffff) return error.Invalid;
+    return halfEven(x);
+}
+
+fn recover(x: error{Invalid}!u32) u32 {
+    return x catch 7;
+}
+
+pub fn mappedErrors(comptime library: bool, items: []const u32) u64 {
+    if (library) {
+        const p = z.pipe(.{ z.filterMap(checkedHalf), z.map(recover), total });
+        z.run(p, z.fromSlice(items)) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 0;
+    for (items) |x| {
+        const value: error{Invalid}!u32 = if (checkedHalf(x)) |maybe| maybe orelse continue else |err| err;
+        sum +%= recover(value);
+    }
+    return sum;
+}
+
+export fn same_filter_map_error(ptr: [*]const u32, len: usize) u64 {
+    return mappedErrors(with_zrx, ptr[0..len]);
+}
+
 pub fn concatenated(comptime library: bool, items: []const u32, end: u32) u64 {
     if (library) {
         const input = z.concat(.{ z.fromValue(@as(u32, 7)), z.fromSlice(items), z.range(u32, 0, end) });

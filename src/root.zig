@@ -46,14 +46,17 @@ pub const concat = core.concat;
 
 pub const map = ops.map;
 pub const filter = ops.filter;
+pub const filterMap = ops.filterMap;
 pub const tap = ops.tap;
 pub const take = ops.take;
 pub const skip = ops.skip;
 pub const takeWhile = ops.takeWhile;
+pub const skipWhile = ops.skipWhile;
 pub const fold = ops.fold;
 pub const scan = ops.scan;
 pub const flatten = ops.flatten;
 pub const forEach = ops.forEach;
+pub const drain = ops.drain;
 
 pub const File = ext.io.File;
 pub const file = ext.io.file;
