@@ -4,9 +4,9 @@ const Flow = @import("pipe.zig").Flow;
 const types = @import("types.zig");
 
 // Give mutable sources a fresh cursor on each invocation.
-pub fn invoke(input: anytype, ctx: anytype) void {
+pub inline fn invoke(input: anytype, ctx: anytype) void {
     var source = input;
-    comptime assert.sourceResult(@TypeOf(source.run(ctx)));
+    assert.sourceResult(@TypeOf(source.run(ctx)));
     source.run(ctx);
 }
 
@@ -38,7 +38,9 @@ fn Slice(T: type) type {
         pub const Item = T;
         items: []const T,
 
-        pub fn run(self: Self, ctx: anytype) void {
+        // Inline this loop and invoke together. LLVM can then fuse a
+        // filtered take without duplicating the loop for each match.
+        pub inline fn run(self: Self, ctx: anytype) void {
             for (self.items) |item| {
                 if (ctx.push(item) == .done) break;
             }
@@ -129,7 +131,7 @@ fn Concat(Sources: type) type {
                     return r.out.get(T);
                 }
 
-                pub inline fn push(r: *@This(), item: Item) Flow {
+                pub fn push(r: *@This(), item: Item) Flow {
                     r.flow = r.out.push(item);
                     return r.flow;
                 }

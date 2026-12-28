@@ -1,7 +1,7 @@
 //! Compare the real stable storage and provider lifecycle with stack locals.
 const std = @import("std");
-const z = @import("stream.zig");
-const di = @import("src/core/di.zig");
+const z = @import("zrx_test").zrx;
+const di = @import("zrx_test").di;
 const pipe = z.pipe;
 const provide = z.provide;
 

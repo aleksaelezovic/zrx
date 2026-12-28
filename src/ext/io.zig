@@ -145,6 +145,7 @@ pub fn lines(Input: type, comptime max: usize) Lines(Input, max) {
 /// buffer exactly can produce StreamTooLong even without LF.
 /// Borrow each line for one push. Reading again from the same reader
 /// invalidates the view, including a read from a handler sharing this cursor.
+/// Use lines() or copy the bytes before retaining them in a batch or fold.
 /// The first error ends the source.
 pub fn lineViews(Input: type) Lines(Input, null) {
     return .{};

@@ -74,7 +74,7 @@ test "nested concat reads current values from the same scope" {
             seen = seen * 10 + value;
         }
     };
-    const app = z.provide(z.forEach(Read.record), .{z.value(Count{ .value = 1 })});
+    const app = z.provide(.{z.value(Count{ .value = 1 })}, z.forEach(Read.record));
     try z.run(app, z.concat(.{ Read{}, z.concat(.{ Increment{}, Read{}, Increment{} }), Read{} }));
     try equal(123, Read.seen);
 }
@@ -137,7 +137,7 @@ test "done on the final item skips later sources at every nesting level" {
         z.concat(.{ z.range(i8, -1, 1), Never{} }),
         Never{},
     });
-    try z.main(z.pipe(.{ z.take(3), z.forEach(Never.save) }), input)();
+    try z.run(z.pipe(.{ z.take(3), z.forEach(Never.save) }), input);
     try equal(-3, Never.sum);
 }
 
@@ -258,9 +258,9 @@ test "concat reads from different readers in a single acquired scope" {
             count += 1;
         }
     };
-    const app = z.provide(z.forEach(H.save), .{
+    const app = z.provide(.{
         z.value(Memory{ .bytes = "a" }), z.reader(Memory, 0), z.resource(H.open, H.close),
-    });
+    }, z.forEach(H.save));
     try z.run(app, z.concat(.{ z.lines(Input, 1), z.lines(z.Reader(Other), 1) }));
     try equal(1, H.closes);
     try equal(2, H.count);
@@ -299,7 +299,7 @@ test "owned lines survive refills and teardown, including empty and unterminated
     };
     const input = ShortReads{ .calls = &.{ .{ .buffer = "abc" }, .{ .buffer = "de\n\nX\r\nlast!" } } };
     inline for (.{ 0, 1, 2, 5, 6, 16 }) |size| {
-        const app = z.provide(z.forEach(H.save), .{ .{z.reader(ShortReads, size)}, z.value(input) });
+        const app = z.provide(.{ .{z.reader(ShortReads, size)}, z.value(input) }, z.forEach(H.save));
         H.count = 0;
         try z.run(app, z.lines(Input, 5));
         try equal(4, H.count);
@@ -332,7 +332,7 @@ test "views borrow the reader bytes and leave no extra line after a trailing LF"
         }
     };
     const deps = .{ z.value(Memory{ .bytes = H.bytes }), z.reader(Memory, 0) };
-    try z.main(z.provide(z.forEach(H.save), deps), z.lineViews(Input))();
+    try z.run(z.provide(deps, z.forEach(H.save)), z.lineViews(Input));
     try equal(3, H.count);
 }
 
@@ -375,12 +375,12 @@ test "empty input, empty lines, and EOF without LF" {
             return .{ z.value(Memory{ .bytes = bytes }), z.reader(Memory, 0) };
         }
     };
-    try z.run(z.provide(z.forEach(H.empty), H.deps("")), z.lines(Input, 0));
-    try z.run(z.provide(z.forEach(H.view), H.deps("")), z.lineViews(Input));
+    try z.run(z.provide(H.deps(""), z.forEach(H.empty)), z.lines(Input, 0));
+    try z.run(z.provide(H.deps(""), z.forEach(H.view)), z.lineViews(Input));
     try equal(0, H.count);
-    try z.run(z.provide(z.forEach(H.empty), H.deps("\n\n")), z.lines(Input, 0));
+    try z.run(z.provide(H.deps("\n\n"), z.forEach(H.empty)), z.lines(Input, 0));
     try equal(2, H.count);
-    try z.run(z.provide(z.forEach(H.view), H.deps("end")), z.lineViews(Input));
+    try z.run(z.provide(H.deps("end"), z.forEach(H.view)), z.lineViews(Input));
     try equal(3, H.count);
 }
 
@@ -398,9 +398,9 @@ test "same-size aliases have independent buffers, cursors and stable output type
         }
     };
     const binding = z.reader(ShortReads, 4);
-    const app = z.provide(z.forEach(H.consume), .{
+    const app = z.provide(.{
         binding, binding.as(Other), z.value(ShortReads{ .calls = &.{.{ .buffer = "a\nbb\n" }} }),
-    });
+    }, z.forEach(H.consume));
     try z.run(app, z.lineViews(Input));
     try equal(2, H.count);
 }
@@ -418,7 +418,7 @@ test "a handler can borrow a reader in a fresh using scope on every push" {
         }
     };
     const deps = .{ z.reader(Memory, 0), z.value(Memory{ .bytes = "xy" }) };
-    const app = z.provide(.{ z.using(.{deps}, z.map(H.read)), z.forEach(H.save) }, deps);
+    const app = z.provide(deps, .{ z.using(.{deps}, z.map(H.read)), z.forEach(H.save) });
     try z.run(app, z.fromSlice("ab"));
     try equal(2, H.count);
     try strings("xx", &H.seen);
@@ -440,9 +440,9 @@ test "done leaves the next line for another run on the same reader" {
     };
     const deps = .{z.value(Input{ .inner = &H.cursor })};
     const tail = .{ z.take(1), z.forEach(H.sum) };
-    try z.run(z.provide(.{ z.map(H.length), tail }, deps), z.lines(Input, 3));
+    try z.run(z.provide(deps, .{ z.map(H.length), tail }), z.lines(Input, 3));
     try strings("two\nthree\n", H.cursor.buffered());
-    try z.run(z.provide(.{ z.map(H.view), tail }, deps), z.lineViews(Input));
+    try z.run(z.provide(deps, .{ z.map(H.view), tail }), z.lineViews(Input));
     try strings("three\n", H.cursor.buffered());
     try equal(6, H.total);
 }
@@ -452,19 +452,22 @@ test "oversize and read failure each push one final error and flush normally" {
         var delivered: usize = 0;
         var failed: ?ReadError = null;
         var flushed: usize = 0;
-        pub fn apply(_: *@This(), item: anytype) void {
+
+        pub fn push(_: anytype, item: anytype) z.Flow {
             if (failed != null) @panic("push after terminal error");
             const line = item catch |err| {
                 failed = err;
-                return;
+                return .more;
             };
             const bytes = if (@TypeOf(line) == []const u8) line else line.text();
             strings("ok", bytes) catch unreachable;
             delivered += 1;
+            return .more;
         }
-        pub fn flush(_: *@This()) void {
+        pub fn flush(_: anytype) void {
             flushed += 1;
         }
+
         fn check(err: ReadError) !void {
             try equal(1, delivered);
             try equal(err, failed.?);
@@ -475,7 +478,7 @@ test "oversize and read failure each push one final error and flush normally" {
         }
     };
     const input = ShortReads{ .calls = &.{.{ .buffer = "ok\nlong\nskip\n" }} };
-    const small = z.provide(z.transform(H), .{ z.value(input), z.reader(ShortReads, 3) });
+    const small = z.provide(.{ z.value(input), z.reader(ShortReads, 3) }, z.Stream(H));
     const Broken = struct {
         pub const Key = Log;
         pub fn reader(_: *@This(), buffer: []u8) std.Io.Reader {
@@ -486,7 +489,7 @@ test "oversize and read failure each push one final error and flush normally" {
             return r;
         }
     };
-    const broken = z.provide(z.transform(H), .{ z.value(Broken{}), z.reader(Broken, 8) });
+    const broken = z.provide(.{ z.value(Broken{}), z.reader(Broken, 8) }, z.Stream(H));
     inline for (.{ z.lines(Input, 2), z.lineViews(Input) }) |source| {
         try z.run(small, source);
         try H.check(error.StreamTooLong);
@@ -521,24 +524,25 @@ test "a file closes after flush or during rollback, never after a failed open" {
         };
         const io: Io = .{ .userdata = null, .vtable = &table };
 
-        pub fn apply(_: *@This(), _: u8) void {
+        pub fn push(_: anytype, _: u8) z.Flow {
             event('p');
+            return .more;
         }
-        pub fn flush(_: *@This()) void {
+        pub fn flush(_: anytype) void {
             event('f');
         }
     };
     const Other = struct {};
     const deps = .{ z.value(H.io), z.file(Log, "log"), z.reader(z.File(Log), 8) };
     const missing = z.file(Other, "missing");
-    const sink = z.transform(H);
+    const sink = z.Stream(H);
     const data = z.fromSlice("x");
-    try z.run(z.provide(sink, deps), data);
+    try z.run(z.provide(deps, sink), data);
     try strings("opfc", H.events[0..H.n]);
     H.n = 0;
-    try std.testing.expectError(error.FileNotFound, z.run(z.provide(sink, .{ deps, missing }), data));
+    try std.testing.expectError(error.FileNotFound, z.run(z.provide(.{ deps, missing }, sink), data));
     try strings("ooc", H.events[0..H.n]);
     H.n = 0;
-    try z.run(z.provide(sink, .{ z.value(H.io), z.stdin(Log) }), data);
+    try z.run(z.provide(.{ z.value(H.io), z.stdin(Log) }, sink), data);
     try strings("pf", H.events[0..H.n]);
 }

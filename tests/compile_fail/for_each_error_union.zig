@@ -6,5 +6,5 @@ fn fail(_: u32) error{Failed}!void {
 
 test {
     const src = comptime z.fromSlice(&[_]u32{ 1, 2, 3 });
-    try z.main(z.forEach(fail), src)();
+    try z.run(z.forEach(fail), src);
 }

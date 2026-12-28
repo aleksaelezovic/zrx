@@ -6,5 +6,5 @@ fn double(x: u32) u32 {
 
 test {
     const src = comptime z.fromSlice(&[_]u32{ 1, 2, 3 });
-    try z.main(z.forEach(double), src)();
+    try z.run(z.forEach(double), src);
 }

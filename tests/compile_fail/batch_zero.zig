@@ -1,5 +1,5 @@
 const z = @import("zrx");
 
 test {
-    _ = z.transform(struct {});
+    _ = z.batch(u32, 0);
 }

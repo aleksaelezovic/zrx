@@ -6,5 +6,5 @@ fn open() u32 {
 fn close(_: u16, _: u32) void {}
 fn save(_: u32) void {}
 test {
-    try z.main(z.provide(z.forEach(save), .{z.resource(open, close)}), z.fromSlice(&[_]u32{}))();
+    try z.run(z.provide(.{z.resource(open, close)}, z.forEach(save)), z.fromSlice(&[_]u32{}));
 }

@@ -7,5 +7,5 @@ const Source = struct {
 };
 fn save(_: u8) void {}
 test {
-    try z.main(z.forEach(save), Source{})();
+    try z.run(z.forEach(save), Source{});
 }

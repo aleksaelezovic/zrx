@@ -1,7 +1,7 @@
 //! The build compares exported functions with their handwritten equivalents.
 //! The behavior tests also call both implementations on the same inputs.
-const internal = @import("zrx_test");
-const z = internal.zrx;
+const std = @import("std");
+const z = @import("zrx_test").zrx;
 const with_zrx = @import("variant").with_zrx;
 
 fn triple(x: u32) u32 {
@@ -26,7 +26,7 @@ const total = z.pipe(.{ z.fold(0, add), z.forEach(store) });
 
 pub fn mapFilter(comptime library: bool, items: []const u32) u64 {
     if (library) {
-        internal.run(z.pipe(.{ transformed, total }), z.fromSlice(items)) catch unreachable;
+        z.run(z.pipe(.{ transformed, total }), z.fromSlice(items)) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -160,7 +160,7 @@ export fn same_concat_iterator(ptr: [*]const u32, len: usize) u64 {
 
 pub fn first(comptime library: bool, items: []const u32, comptime limit: usize) u64 {
     if (library) {
-        internal.run(z.pipe(.{ transformed, z.take(limit), total }), z.fromSlice(items)) catch unreachable;
+        z.run(z.pipe(.{ transformed, z.take(limit), total }), z.fromSlice(items)) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -223,12 +223,12 @@ pub fn manual(comptime library: bool, items: []const u32) u64 {
     if (!library) return first(false, items, 3);
 
     const p = z.pipe(.{ transformed, z.take(3), total });
-    var stream: p.Stream(u32) = .empty;
-    var root = stream.init() catch unreachable;
+    var stream = p.init(.empty);
+    var root = stream.open() catch unreachable;
     for (items) |item| {
         if (root.push(item) == .done) break;
     }
-    root.deinit();
+    root.close();
     return result;
 }
 
@@ -238,7 +238,7 @@ export fn same_manual(ptr: [*]const u32, len: usize) u64 {
 
 pub fn flattened(comptime library: bool, rows: anytype) u64 {
     if (library) {
-        internal.run(z.pipe(.{ z.flatten(), total }), z.fromSlice(rows)) catch unreachable;
+        z.run(z.pipe(.{ z.flatten(), total }), z.fromSlice(rows)) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -256,13 +256,151 @@ export fn same_slices(ptr: [*]const []const u32, len: usize) u64 {
     return flattened(with_zrx, ptr[0..len]);
 }
 
+pub const Group = z.Batch(u32, 4);
+
+pub fn batchItems(comptime library: bool, groups: []const Group) u64 {
+    if (library) {
+        z.run(z.pipe(.{ z.flatten(), total }), z.fromSlice(groups)) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 0;
+    // fromSlice delivers a batch by value. A pointer capture here would
+    // borrow the source's storage and skip the copy on the handwritten side.
+    for (groups) |group| {
+        for (group.slice()) |x| sum = add(sum, x);
+    }
+    return sum;
+}
+
+export fn same_batch_items(ptr: [*]const Group, len: usize) u64 {
+    return batchItems(with_zrx, ptr[0..len]);
+}
+
+// Stop partway through the second group, including when it arrives on flush.
+pub fn batchPrefix(comptime library: bool, items: []const u32) u64 {
+    if (library) {
+        const p = z.pipe(.{ z.batch(u32, 3), z.flatten(), z.take(5), total });
+        z.run(p, z.fromSlice(items)) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 0;
+    var left: usize = 5;
+    var group: [3]u32 = undefined;
+    var len: usize = 0;
+    for (items) |x| {
+        group[len] = x;
+        len += 1;
+        if (len != group.len) continue;
+        for (&group) |y| {
+            sum = add(sum, y);
+            left -= 1;
+            if (left == 0) return sum;
+        }
+        len = 0;
+    }
+    for (group[0..len]) |y| {
+        sum = add(sum, y);
+        left -= 1;
+        if (left == 0) return sum;
+    }
+    return sum;
+}
+
+export fn lean_batch_prefix(ptr: [*]const u32, len: usize) u64 {
+    return batchPrefix(with_zrx, ptr[0..len]);
+}
+
+// A row can stop the stream before, after or partway through delivery.
+const Row = []const u32;
+const Expand = struct {
+    pub fn push(ctx: anytype, row: Row) z.Flow {
+        const out = ctx.dest;
+        if (row.len == 0) return .more;
+        if (row[0] == 0xffff_ffff) return .done;
+        if (row[0] == 0xffff_fffe) {
+            _ = out.push(row[0]);
+            return .done;
+        }
+        if (row.len == 1) return out.push(row[0]);
+        for (row) |x| {
+            if (out.push(x) == .done) return .done;
+        }
+        return .more;
+    }
+};
+
+pub fn expanded(comptime library: bool, rows: []const Row, comptime limit: ?usize) u64 {
+    if (library) {
+        const op = z.Stream(Expand);
+        const p = if (limit) |n| z.pipe(.{ op, z.take(n), total }) else z.pipe(.{ op, total });
+        z.run(p, z.fromSlice(rows)) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 0;
+    var left: usize = limit orelse 0;
+    if (limit == 0) return 0;
+    for (rows) |row| {
+        if (row.len == 0) continue;
+        if (row[0] == 0xffff_ffff) break;
+        if (row[0] == 0xffff_fffe) {
+            sum +%= row[0];
+            break;
+        }
+        if (row.len == 1) {
+            sum +%= row[0];
+            if (limit != null) {
+                left -= 1;
+                if (left == 0) return sum;
+            }
+        } else {
+            for (row) |x| {
+                sum +%= x;
+                if (limit != null) {
+                    left -= 1;
+                    if (left == 0) return sum;
+                }
+            }
+        }
+    }
+    return sum;
+}
+
+export fn same_mixed_emit(ptr: [*]const Row, len: usize) u64 {
+    return expanded(with_zrx, ptr[0..len], null);
+}
+
+export fn lean_mixed_take(ptr: [*]const Row, len: usize) u64 {
+    return expanded(with_zrx, ptr[0..len], 5);
+}
+
+fn payload(row: Row) Row {
+    return if (row.len == 0) row else row[1..];
+}
+
+pub fn payloads(comptime library: bool, rows: []const Row) u64 {
+    if (library) {
+        z.run(z.pipe(.{ z.flatMap(payload), total }), z.fromSlice(rows)) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 0;
+    for (rows) |row| {
+        for (payload(row)) |x| sum +%= x;
+    }
+    return sum;
+}
+
+// LLVM may select the offset for an empty row before it enters the loop.
+export fn lean_flat_map_slices(ptr: [*]const Row, len: usize) u64 {
+    return payloads(with_zrx, ptr[0..len]);
+}
+
 fn makeRow(value: u32) [3]u32 {
     return .{ value, value +% 1, triple(value) };
 }
 
 pub fn arrays(comptime library: bool, items: []const u32) u64 {
     if (library) {
-        internal.run(z.pipe(.{ z.filter(even), z.map(makeRow), z.flatten(), total }), z.fromSlice(items)) catch unreachable;
+        z.run(z.pipe(.{ z.filter(even), z.flatMap(makeRow), total }), z.fromSlice(items)) catch unreachable;
         return result;
     }
     var sum: u64 = 0;
@@ -306,8 +444,8 @@ export fn same_scan_fold(ptr: [*]const u32, len: usize) u64 {
 pub fn flushed(comptime library: bool, items: []const u32) u64 {
     if (library) {
         // Keep the child as a separate sequence through normalization.
-        const child = z.provide(.{ z.fold(7, add), z.take(1) }, .{});
-        internal.run(z.pipe(.{ child, z.fold(10, addWide), z.forEach(store) }), z.fromSlice(items)) catch unreachable;
+        const child = z.provide(.{}, .{ z.fold(7, add), z.take(1) });
+        z.run(z.pipe(.{ child, z.fold(10, addWide), z.forEach(store) }), z.fromSlice(items)) catch unreachable;
         return result;
     }
     var sum: u64 = 7;
@@ -323,4 +461,145 @@ pub const di = @import("di.zig");
 
 comptime {
     _ = di;
+}
+
+fn weigh(items: []const u32) u64 {
+    const largest = std.mem.max(u32, items);
+    return @as(u64, largest) *% items.len;
+}
+
+fn weighBatch(group: anytype) u64 {
+    return weigh(group.slice());
+}
+
+pub fn batched(comptime library: bool, items: []const u32, comptime n: usize) u64 {
+    if (library) {
+        const p = z.pipe(.{ z.batch(u32, n), z.map(weighBatch), z.fold(0, addWide), z.forEach(store) });
+        z.run(p, z.fromSlice(items)) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 0;
+    var group: [n]u32 = undefined;
+    var len: usize = 0;
+    for (items) |x| {
+        group[len] = x;
+        len += 1;
+        if (len == group.len) {
+            sum +%= weigh(&group);
+            len = 0;
+        }
+    }
+    if (len != 0) sum +%= weigh(group[0..len]);
+    return sum;
+}
+
+export fn lean_batch(ptr: [*]const u32, len: usize) u64 {
+    return batched(with_zrx, ptr[0..len], 4);
+}
+
+export fn lean_batch_eight(ptr: [*]const u32, len: usize) u64 {
+    return batched(with_zrx, ptr[0..len], 8);
+}
+
+// The callback constructs the row by value. Compare with filling one row
+// in place so an additional full-array copy cannot hide in both versions.
+fn largeRow(x: u32) [1024]u32 {
+    var row: [1024]u32 = undefined;
+    for (&row, 0..) |*y, i| y.* = triple(x) +% @as(u32, @intCast(i));
+    return row;
+}
+
+pub fn largeRows(comptime library: bool, items: []const u32, comptime stop: bool) u64 {
+    if (library) {
+        const rows = z.flatMap(largeRow);
+        const op = if (stop) z.pipe(.{ rows, z.take(5), total }) else z.pipe(.{ rows, total });
+        z.run(op, z.fromSlice(items)) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 0;
+    var left: usize = 5;
+    for (items) |x| {
+        var row: [1024]u32 = undefined;
+        for (&row, 0..) |*y, i| y.* = triple(x) +% @as(u32, @intCast(i));
+        for (&row) |y| {
+            sum = add(sum, y);
+            if (stop) {
+                left -= 1;
+                if (left == 0) return sum;
+            }
+        }
+    }
+    return sum;
+}
+
+export fn lean_large_rows(ptr: [*]const u32, len: usize) u64 {
+    return largeRows(with_zrx, ptr[0..len], false);
+}
+
+export fn lean_large_rows_take(ptr: [*]const u32, len: usize) u64 {
+    return largeRows(with_zrx, ptr[0..len], true);
+}
+
+// A by-value intermediate row exercises the Pipe.push inlining boundary.
+fn wideRow(x: u32) [32]u64 {
+    var row: [32]u64 = undefined;
+    for (&row, 0..) |*y, i| y.* = (triple(x) +% @as(u32, @intCast(i))) & 255;
+    return row;
+}
+
+fn addRow(acc: u64, row: [32]u64) u64 {
+    var sum = acc;
+    for (row) |x| sum +%= x;
+    return sum;
+}
+
+pub fn wideRows(comptime library: bool, items: []const u32) u64 {
+    if (library) {
+        const p = z.pipe(.{ z.map(wideRow), z.fold(0, addRow), z.forEach(store) });
+        z.run(p, z.fromSlice(items)) catch unreachable;
+        return result;
+    }
+    var sum: u64 = 0;
+    for (items) |x| sum = addRow(sum, wideRow(x));
+    return sum;
+}
+
+export fn lean_wide_rows(ptr: [*]const u32, len: usize) u64 {
+    return wideRows(with_zrx, ptr[0..len]);
+}
+
+// The generator can stop calculating a row as soon as its receiver closes.
+pub fn generated(comptime library: bool, items: []const u32) u64 {
+    if (library) {
+        const generate = z.Stream(struct {
+            pub fn push(ctx: anytype, x: anytype) z.Flow {
+                const out = ctx.dest;
+                for (0..1024) |i| {
+                    const y = triple(x) +% @as(u32, @intCast(i));
+                    if (out.push(y) == .done) return .done;
+                }
+                return .more;
+            }
+        });
+        z.run(z.pipe(.{ generate, z.take(5), total }), z.fromSlice(items)) catch unreachable;
+        return result;
+    }
+    var left: usize = 5;
+    var sum: u64 = 0;
+    for (items) |x| {
+        for (0..1024) |i| {
+            sum = add(sum, triple(x) +% @as(u32, @intCast(i)));
+            left -= 1;
+            if (left == 0) return sum;
+        }
+    }
+    return sum;
+}
+
+export fn same_generated_take(ptr: [*]const u32, len: usize) u64 {
+    return generated(with_zrx, ptr[0..len]);
+}
+
+export fn lean_batch_three(ptr: [*]const u32, len: usize) u64 {
+    return batched(with_zrx, ptr[0..len], 3);
 }

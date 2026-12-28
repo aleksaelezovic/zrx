@@ -5,10 +5,10 @@ const source = @import("core/source.zig");
 
 pub const run = pipes.run;
 pub const Flow = pipes.Flow;
-pub const Operator = pipes.Operator;
-pub const Emit = pipes.Emit;
-pub const transform = pipes.transform;
-pub const pipe = pipes.sequence;
+pub const Pipe = pipes.Pipe;
+pub const Stream = pipes.Stream;
+pub const Deps = di.Deps;
+pub const pipe = pipes.pipe;
 
 /// Compile-time checks for custom operators.
 pub const assert = struct {

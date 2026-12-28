@@ -1,10 +1,10 @@
 //! Compile a complete pipe for targets without an operating system.
 const z = @import("zrx");
 
-fn run(comptime app: z.Operator, items: []const u32) void {
-    var stream: app.Stream(u32) = .empty;
-    var recv = stream.init() catch unreachable;
-    defer recv.deinit();
+fn run(comptime app: type, items: []const u32) void {
+    var stream = app.init(.empty);
+    var recv = stream.open() catch unreachable;
+    defer recv.close();
     for (items) |x| if (recv.push(x) == .done) break;
 }
 
@@ -73,14 +73,40 @@ fn close(_: Factor) void {}
 export fn scaledTotal(ptr: [*]const u32, len: usize, k: u32) u64 {
     const p = z.pipe(.{ z.map(scale), z.fold(0, add), z.forEach(store) });
     input = .{ .value = k };
-    run(z.provide(p, .{z.resource(read, close)}), ptr[0..len]);
+    run(z.provide(.{z.resource(read, close)}, p), ptr[0..len]);
     return result;
 }
 
 export fn scopedTotal(ptr: [*]const u32, len: usize) u64 {
-    const p = z.provide(.{
+    const p = z.provide(.{z.value(Factor{ .value = 3 })}, .{
         z.using(.{}, z.map(scale)), z.fold(0, add), z.forEach(store),
-    }, .{z.value(Factor{ .value = 3 })});
+    });
     run(p, ptr[0..len]);
+    return result;
+}
+
+fn last(group: z.Batch(u32, 9)) u32 {
+    return group.slice()[group.len - 1];
+}
+
+export fn batchTotal(ptr: [*]const u32, len: usize) u64 {
+    const p = z.pipe(.{ z.batch(u32, 9), z.map(last), z.fold(0, add), z.forEach(store) });
+    run(p, ptr[0..len]);
+    return result;
+}
+
+export fn batchPrefix(ptr: [*]const u32, len: usize) u64 {
+    const p = z.pipe(.{ z.batch(u32, 3), z.flatten(), z.take(5), z.fold(0, add), z.forEach(store) });
+    run(p, ptr[0..len]);
+    return result;
+}
+
+fn pair(x: u32) [2]u32 {
+    return .{ x, x +% 1 };
+}
+
+export fn nestedTotal(ptr: [*]const []const u32, len: usize) u64 {
+    const p = z.pipe(.{ z.flatten(), z.flatMap(pair), z.take(5), z.fold(0, add), z.forEach(store) });
+    z.run(p, z.fromSlice(ptr[0..len])) catch unreachable;
     return result;
 }

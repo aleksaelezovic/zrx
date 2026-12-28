@@ -1,9 +1,10 @@
 const z = @import("zrx");
-
-const H = struct {
-    state: struct { value: usize = 1 },
-    pub fn apply(_: *@This(), _: u32) void {}
-};
 test {
-    try z.main(z.transform(H), z.fromSlice(&[_]u32{}))();
+    const S = z.Stream(struct {
+        state: u16,
+        pub fn push(_: anytype, _: u32) z.Flow {
+            return .more;
+        }
+    });
+    try z.run(S, z.fromValue(@as(u32, 1)));
 }

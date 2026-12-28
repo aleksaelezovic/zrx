@@ -9,13 +9,6 @@ pub fn sequence(Ops: type) void {
         @compileError("pipe expects a tuple of at least one pipe, found " ++ @typeName(Ops));
 }
 
-pub fn transform(H: type) void {
-    if (@typeInfo(H) != .@"struct" or !@hasDecl(H, "apply"))
-        @compileError("transform requires a struct with an apply method");
-    if (std.meta.hasFn(H, "finish") and !@hasDecl(H, "flush"))
-        @compileError("transform handlers use flush() instead of finish()");
-}
-
 pub fn source(Source: type) void {
     if (!std.meta.hasFn(Source, "run") or !@hasDecl(Source, "Item"))
         @compileError("run expects a source, such as fromSlice(items), found " ++ @typeName(Source));
@@ -58,13 +51,6 @@ pub fn concat(sources: []const type) void {
     }
 }
 
-pub fn terminated(Item: ?type) void {
-    if (Item) |T| {
-        if (types.isFallible(T)) @compileError("end the pipe with forEach");
-        @compileError("end the pipe with forEach or drain");
-    }
-}
-
 pub fn handled(In: type, declared: ?type) void {
     if (!types.isFallible(In)) return;
     if (declared) |T| if (types.isFallible(T)) return;
@@ -82,10 +68,6 @@ pub fn binding(previous: []const type, T: type) void {
 
 pub fn resourceCycle() noreturn {
     @compileError("circular resource dependencies");
-}
-
-pub fn missingDefault(H: type, comptime field: []const u8) noreturn {
-    @compileError("missing default for " ++ @typeName(H) ++ "." ++ field);
 }
 
 pub fn resource(T: type, Close: type, comptime by_ref: bool) void {

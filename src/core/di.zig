@@ -1,117 +1,27 @@
-//! Scopes own only their local values. A view borrows them along with its ancestors.
+//! Flat views borrow groups of values owned by the caller or a provider.
 const std = @import("std");
 const assert = @import("assert.zig");
-const Operator = @import("pipe.zig").Operator;
 const types = @import("types.zig");
 
-/// An outer provide is the scope shared by the source and the root pipe.
-pub fn Root(comptime op: Operator) type {
-    return if (op == .provide) Scope(void, op.provide) else Tree(void, @TypeOf(.{}), op);
-}
+pub const Deps = Flat(@TypeOf(.{}));
 
-pub fn Scope(ParentScope: type, P: type) type {
-    const Parent = if (ParentScope == void) void else ParentScope.Ref;
-    return Tree(Parent, P.bindings, P.child);
-}
-
-fn Tree(Parent: type, Args: type, comptime op: Operator) type {
-    @setEvalBranchQuota(types.branch_quota);
-    const stages = if (op == .sequence) op.sequence else &[_]Operator{op};
-    const bindings = declarations(Args);
-    const Local = Bindings(bindings);
-
+fn Flat(Groups: type) type {
     return struct {
         const Self = @This();
-        const Children = blk: {
-            var list: [stages.len]type = @splat(void);
-            for (stages, 0..) |stage, i| {
-                if (stage == .provide) list[i] = Scope(Self, stage.provide);
-            }
-            break :blk list;
-        };
+        pub const empty: Self = .{ .groups = .{} };
+        groups: Groups,
 
-        values: Local.Storage = undefined,
-        children: @Tuple(&Children) = undefined,
-
-        // A zero-sized resource can still have a release callback.
-        pub const has_resources = bindings.len != 0 or blk: {
-            for (Children) |C| {
-                if (C != void and C.has_resources) break :blk true;
-            }
-            break :blk false;
-        };
-
-        // Queries include per-item providers even though only a push acquires them.
-        pub fn contains(B: type) bool {
-            if (std.mem.findScalar(type, bindings, B) != null) return true;
-            for (stages) |stage| switch (stage) {
-                .provide, .using => |P| if (Scope(Self, P).contains(B)) return true,
-                else => {},
-            };
-            return false;
+        pub fn extend(self: Self, local: anytype) Flat(@TypeOf(.{local} ++ self.groups)) {
+            return .{ .groups = .{local} ++ self.groups };
         }
 
-        pub const Ref = if (Parent == void) *Self else View;
-        const View = struct {
-            parent: Parent,
-            local: *Self,
-
-            pub fn get(self: View, T: type) T {
-                if (comptime !Local.has(T)) return self.parent.get(T);
-                return self.local.get(T);
+        pub fn get(self: Self, T: type) T {
+            inline for (self.groups) |group| {
+                const fields = @typeInfo(@TypeOf(group.*)).@"struct".field_types;
+                if (comptime slot(fields, T)) |i|
+                    return if (fields[i] == T) group[i] else &group[i];
             }
-        };
-
-        pub fn ref(self: *Self, parent: Parent) Ref {
-            return if (Parent == void) self else .{ .local = self, .parent = parent };
-        }
-
-        pub fn child(scope: Ref, comptime i: usize, P: type) Scope(Self, P).Ref {
-            if (i >= stages.len or stages[i] != .provide or stages[i].provide != P)
-                @compileError("provide needs its own acquired scope");
-            const local = if (Parent == void) scope else scope.local;
-            return local.children[i].ref(scope);
-        }
-
-        pub fn get(self: *Self, T: type) T {
-            return Local.get(&self.values, T);
-        }
-
-        pub const AcquireError = blk: {
-            var errors: type = Local.AcquireError;
-            for (Children) |C| {
-                if (C != void) errors = errors || C.AcquireError;
-            }
-            break :blk errors;
-        };
-
-        // Acquire directly into the final storage. A later resource may
-        // retain a pointer to an earlier one, including for release.
-        pub fn acquire(self: *Self, parent: Parent) AcquireError!void {
-            const scope = self.ref(parent);
-            try Local.acquire(&self.values, scope);
-            errdefer Local.release(&self.values, scope);
-
-            // Downstream scopes open first. Only later children are live on failure.
-            inline for (0..stages.len) |offset| {
-                const i = stages.len - 1 - offset;
-                if (Children[i] != void) {
-                    errdefer self.releaseChildren(scope, i + 1);
-                    try self.children[i].acquire(scope);
-                }
-            }
-        }
-
-        pub fn release(self: *Self, parent: Parent) void {
-            const scope = self.ref(parent);
-            self.releaseChildren(scope, 0);
-            Local.release(&self.values, scope);
-        }
-
-        fn releaseChildren(self: *Self, scope: Ref, comptime first: usize) void {
-            inline for (first..stages.len) |i| {
-                if (Children[i] != void) self.children[i].release(scope);
-            }
+            @compileError("missing dependency of type " ++ @typeName(T));
         }
     };
 }
@@ -131,7 +41,7 @@ pub fn declarations(Args: type) []const type {
     return bindings;
 }
 
-/// The same local binding plan serves the existing scope and the stream experiment.
+/// Acquire directly into the final storage and release in reverse order.
 pub fn Bindings(comptime bindings: []const type) type {
     const provided = providedTypes(bindings);
     const order = acquisitionOrder(bindings, &provided);
@@ -142,15 +52,6 @@ pub fn Bindings(comptime bindings: []const type) type {
             for (bindings) |B| errors = errors || B.AcquireError;
             break :blk errors;
         };
-
-        pub fn has(T: type) bool {
-            return slot(&provided, T) != null;
-        }
-
-        pub fn get(values: *Storage, T: type) T {
-            const i = comptime slot(&provided, T) orelse @compileError("missing dependency of type " ++ @typeName(T));
-            return if (provided[i] == T) values[i] else &values[i];
-        }
 
         pub fn acquire(values: *Storage, scope: anytype) AcquireError!void {
             inline for (order, 0..) |i, n| {
@@ -173,12 +74,8 @@ pub fn Bindings(comptime bindings: []const type) type {
     };
 }
 
-/// Only Bound fields are injected. State keeps its declared defaults.
-pub fn bind(scope: anytype, H: type) H {
-    return bindFields(scope, H, false);
-}
-
-pub fn bindFields(scope: anytype, H: type, comptime inject: bool) H {
+/// Bind callbacks and required fields once. Other fields use their defaults.
+pub fn bindFields(scope: anytype, H: type) H {
     const fields = @typeInfo(H).@"struct";
     var handler: H = undefined;
     inline for (fields.field_names, fields.field_types, fields.field_attrs) |name, T, attrs| {
@@ -186,7 +83,7 @@ pub fn bindFields(scope: anytype, H: type, comptime inject: bool) H {
         if (comptime marked(T, .bound)) {
             acquireInto(T, scope, &@field(handler, name)) catch unreachable;
         } else {
-            @field(handler, name) = attrs.defaultValue(T) orelse if (inject) scope.get(T) else assert.missingDefault(H, name);
+            @field(handler, name) = attrs.defaultValue(T) orelse scope.get(T);
         }
     }
     return handler;
@@ -324,7 +221,7 @@ fn providedTypes(bindings: []const type) [bindings.len]type {
 
 // Prefer an exact binding (including pointer-valued resources). Otherwise
 // *T and *const T borrow the same T slot used by acquisition and release.
-pub fn slot(provided: []const type, T: type) ?usize {
+fn slot(provided: []const type, T: type) ?usize {
     if (std.mem.findScalar(type, provided, T)) |i| return i;
     if (@typeInfo(T) == .pointer and @typeInfo(T).pointer.size == .one)
         return std.mem.findScalar(type, provided, @typeInfo(T).pointer.child);

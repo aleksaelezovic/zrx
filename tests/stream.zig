@@ -1,5 +1,5 @@
 const std = @import("std");
-const z = @import("stream.zig");
+const z = @import("zrx_test").zrx;
 const map = z.map;
 const tap = z.tap;
 const forEach = z.forEach;
@@ -92,8 +92,8 @@ test "nested pipe propagates done and only borrows its destination" {
     var stream = try stream_owner.open();
     var a: H = .{};
     var b: H = .{};
-    try expectEqual(z.Flow.done, stream.input.push(&a, @as(u32, 5)));
-    try expectEqual(z.Flow.done, stream.input.push(&b, @as(u32, 7)));
+    try expectEqual(z.Flow.done, stream.input.push(.{ .owner = &stream_owner.app, .deps = stream_owner.deps, .dest = &a }, @as(u32, 5)));
+    try expectEqual(z.Flow.done, stream.input.push(.{ .owner = &stream_owner.app, .deps = stream_owner.deps, .dest = &b }, @as(u32, 7)));
     stream.close();
     try expectEqual(7, a.result);
     try expectEqual(9, b.result);
@@ -140,14 +140,14 @@ test "a custom Pipe composes with Stream and closes after flush" {
         pub const Handle = struct {
             count: *u32,
 
-            pub fn push(self: *@This(), dest: anytype, item: u32) z.Flow {
+            pub fn push(self: *@This(), ctx: anytype, item: u32) z.Flow {
                 self.count.* += item;
-                return dest.push(self.count.*);
+                return ctx.dest.push(self.count.*);
             }
 
-            pub fn flush(self: *@This(), dest: anytype) void {
+            pub fn flush(self: *@This(), ctx: anytype) void {
                 self.count.* += 1;
-                _ = dest.push(self.count.*);
+                _ = ctx.dest.push(self.count.*);
             }
         };
     });

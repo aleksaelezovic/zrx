@@ -1,9 +1,7 @@
 //! Infer item types and read source, handler and binding signatures at comptime.
 const std = @import("std");
-const Emit = @import("pipe.zig").Emit;
 
-// Pipe declarations, DI trees and lazy sequence resolution can each start
-// a separate comptime evaluation.
+// Deeply nested pipes can start separate comptime evaluations.
 pub const branch_quota = 100_000;
 
 // Only inside @TypeOf. A call expression preserves the argument type without
@@ -12,29 +10,15 @@ pub fn sample(T: type) T {
     unreachable;
 }
 
-pub fn Input(Item: ?type) type {
-    return Item orelse @compileError("nothing can follow a sink");
-}
-
-pub fn Output(Apply: type, Flush: type) ?type {
-    if (Apply != void and Flush != void and Flush != Apply)
-        @compileError("flush must emit the same item type as apply");
-    const Result = if (Apply == void) Flush else Apply;
-    if (Result == void) return null;
-    if (@typeInfo(Result) != .@"union" or !@hasDecl(Result, "Item") or Result != Emit(Result.Item))
-        @compileError("a transform must return Emit(T) or void");
-    return Result.Item;
-}
-
 // Elem also accepts types that cannot be iterated, such as optional slices.
-pub fn Element(In: type) type {
+pub fn Element(In: type) ?type {
     switch (@typeInfo(In)) {
         .array => |a| return a.child,
         .pointer => |p| if (p.size == .slice or (p.size == .one and @typeInfo(p.child) == .array))
             return std.meta.Elem(In),
         else => {},
     }
-    @compileError("flatten expects slices or arrays, found " ++ @typeName(In));
+    return null;
 }
 
 pub fn RangeCounter(T: type) type {

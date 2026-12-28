@@ -9,6 +9,6 @@ fn read(_: *u16) u8 {
 fn close(_: anytype) void {}
 fn save(_: u8) void {}
 test {
-    const app = z.provide(z.forEach(save), .{ z.resource(open, close), z.resource(read, close) });
-    try z.main(app, z.fromSlice(&[_]u8{}))();
+    const app = z.provide(.{ z.resource(open, close), z.resource(read, close) }, z.forEach(save));
+    try z.run(app, z.fromSlice(&[_]u8{}));
 }

@@ -1,7 +1,7 @@
 //! The same workload runs as a loop, a flat pipe and a nested pipe.
 //! The tap and sink both affect the returned value.
 const std = @import("std");
-const z = @import("stream.zig");
+const z = @import("zrx_test").zrx;
 const map = z.map;
 const tap = z.tap;
 const forEach = z.forEach;
@@ -107,7 +107,7 @@ fn stop(comptime mode: Mode, items: []const u8, limit: u16) u64 {
         var stream_owner = App.init(.empty);
         var stream = stream_owner.open() catch unreachable;
         defer stream.close();
-        for (items) |item| if (stream.input.push(&dest, item) == .done) break;
+        for (items) |item| if (stream.input.push(.{ .owner = &stream_owner.app, .deps = stream_owner.deps, .dest = &dest }, item) == .done) break;
     }
     return dest.total;
 }

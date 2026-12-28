@@ -10,6 +10,6 @@ const Source = struct {
 fn save(_: u64) void {}
 
 test {
-    const sink = z.provide(z.forEach(save), .{z.value(@as(u64, 1))});
+    const sink = z.provide(.{z.value(@as(u64, 1))}, z.forEach(save));
     try z.run(z.pipe(.{sink}), z.concat(.{Source{}}));
 }

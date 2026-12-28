@@ -9,7 +9,7 @@ comptime {
 }
 
 /// Behavior suites also exercise manual execution through the test-only module.
-const suites = .{ "pipes", "operators", "di", "scopes", "sources" };
+const suites = .{ "pipes", "operators", "di", "scopes", "sources", "stream", "binding", "deps", "deps_code", "using", "scope_view", "per_item" };
 
 /// Targets whose optimized code the zero-overhead check compares. Fixed, so
 /// the result does not depend on the machine running the build.
@@ -45,23 +45,12 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tests/" ++ name ++ ".zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "zrx_test", .module = testing }},
+            .imports = &.{ .{ .name = "zrx_test", .module = testing }, .{ .name = "zrx", .module = zrx } },
         }) });
         const run = b.addRunArtifact(suite);
         unit.dependOn(&run.step);
         b.step("test-" ++ name, "Run the " ++ name ++ " suite").dependOn(&run.step);
     }
-
-    const entry = b.addExecutable(.{ .name = "test-main", .root_module = b.createModule(.{
-        .root_source_file = b.path("tests/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "zrx", .module = zrx }},
-    }) });
-    const run_entry = b.addRunArtifact(entry);
-    run_entry.addFileArg(b.addWriteFiles().add("lines.txt", "abc\nabcd"));
-    run_entry.setStdIn(.{ .bytes = "first\nsecond\nthird\n" });
-    unit.dependOn(&run_entry.step);
 
     inline for (compile_fail.cases) |case| {
         const invalid = b.addTest(.{ .name = case[0], .root_module = b.createModule(.{

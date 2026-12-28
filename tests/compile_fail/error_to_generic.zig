@@ -7,5 +7,5 @@ fn ignore(_: anytype) void {}
 
 test {
     const src = comptime z.fromSlice(&[_]u32{ 1, 2, 3 });
-    try z.main(z.pipe(.{ z.map(parse), z.forEach(ignore) }), src)();
+    try z.run(z.pipe(.{ z.map(parse), z.forEach(ignore) }), src);
 }

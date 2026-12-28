@@ -1,6 +1,6 @@
 const std = @import("std");
-const di = @import("src/core/di.zig");
-const z = @import("stream.zig");
+const di = @import("zrx_test").di;
+const z = @import("zrx_test").zrx;
 
 test "one ordered plan acquires a value, then a callback, then a resource using that callback" {
     const H = struct {
@@ -22,14 +22,8 @@ test "one ordered plan acquires a value, then a callback, then a resource using 
         H.Callback,
         @TypeOf(di.value(@as(u16, 3))),
     });
-    const View = struct {
-        values: *Local.Storage,
-        pub fn get(self: @This(), T: type) T {
-            return Local.get(self.values, T);
-        }
-    };
     var values: Local.Storage = undefined;
-    const view = View{ .values = &values };
+    const view = z.Deps.empty.extend(&values);
     try Local.acquire(&values, view);
     try std.testing.expectEqual(21, view.get(u32));
     try std.testing.expectEqual(0, H.releases);
@@ -107,14 +101,8 @@ test "failure after a callback releases the earlier resource without flushing" {
         }
     };
     const Local = di.Bindings(&.{ @TypeOf(di.resource(H.fail, H.never)), H.C, @TypeOf(di.resource(H.start, H.stop)) });
-    const View = struct {
-        values: *Local.Storage,
-        pub fn get(self: @This(), T: type) T {
-            return Local.get(self.values, T);
-        }
-    };
     var values: Local.Storage = undefined;
-    try std.testing.expectError(error.Refused, Local.acquire(&values, View{ .values = &values }));
+    try std.testing.expectError(error.Refused, Local.acquire(&values, z.Deps.empty.extend(&values)));
     try std.testing.expectEqual(5, H.closed);
 }
 

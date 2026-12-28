@@ -79,6 +79,43 @@ test "flatten on slices and arrays, including arrays produced by map" {
     for (inputs) |items| try expectEqual(cases.arrays(false, items), cases.arrays(true, items));
 }
 
+test "flatMap borrows each payload and skips empty ones" {
+    try expectEqual(cases.payloads(false, &inputs), cases.payloads(true, &inputs));
+}
+
+test "flatten reads only initialized batch elements" {
+    const groups = [_]cases.Group{
+        .{ .items = undefined, .len = 0 },
+        .{ .items = .{ 2, 7, undefined, undefined }, .len = 2 },
+        .{ .items = .{ 3, 5, 8, 13 }, .len = 4 },
+        .{ .items = .{ 1, undefined, undefined, undefined }, .len = 1 },
+    };
+    for (0..groups.len + 1) |len| {
+        try expectEqual(cases.batchItems(false, groups[0..len]), cases.batchItems(true, groups[0..len]));
+    }
+}
+
+test "mixed emissions match a loop through row boundaries and both stop signals" {
+    const choices = [_][]const u32{ &.{}, &.{2}, &.{ 3, 5 }, &.{ 7, 11, 13, 17 }, &.{0xffff_fffe}, &.{0xffff_ffff} };
+    // Enumerate short streams including repeated skips and stops inside a row.
+    var rows: [4][]const u32 = undefined;
+    var combinations: usize = 1;
+    for (0..rows.len + 1) |len| {
+        for (0..combinations) |index| {
+            var i = index;
+            for (rows[0..len]) |*row| {
+                row.* = choices[i % choices.len];
+                i /= choices.len;
+            }
+            inline for (.{ null, 0, 1, 2, 5, 10 }) |limit| {
+                const expected = cases.expanded(false, rows[0..len], limit);
+                try expectEqual(expected, cases.expanded(true, rows[0..len], limit));
+            }
+        }
+        combinations *= choices.len;
+    }
+}
+
 test "handler and source dependencies match runtime parameters used by hand" {
     const di = cases.di;
     for (inputs) |items| {
@@ -116,4 +153,36 @@ test "provided and per-item resources match handwritten cleanup" {
 
 test "manual streams borrow a resource through its release" {
     for (inputs) |items| try expectEqual(cases.di.borrowed(false, items), cases.di.borrowed(true, items));
+}
+
+test "full and partial batch weights match a handwritten buffer" {
+    for (inputs) |items| {
+        for (0..items.len + 1) |len| {
+            const prefix = items[0..len];
+            try expectEqual(cases.batchPrefix(false, prefix), cases.batchPrefix(true, prefix));
+            inline for (.{ 2, 3, 4, 5, 8, 9, 64 }) |n| {
+                try expectEqual(cases.batched(false, prefix, n), cases.batched(true, prefix, n));
+            }
+        }
+    }
+}
+
+test "large generated rows match in-place production through early stop" {
+    for (inputs) |items| {
+        inline for (.{ false, true }) |stop| {
+            try expectEqual(cases.largeRows(false, items, stop), cases.largeRows(true, items, stop));
+        }
+    }
+}
+
+test "fold consumes mapped rows by value" {
+    for (inputs) |items| try expectEqual(cases.wideRows(false, items), cases.wideRows(true, items));
+}
+
+test "incremental generation stops after the first five values" {
+    for (inputs) |items| {
+        const actual = cases.generated(true, items);
+        try expectEqual(cases.generated(false, items), actual);
+        try expectEqual(cases.largeRows(false, items, true), actual);
+    }
 }
