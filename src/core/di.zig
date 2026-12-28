@@ -17,9 +17,8 @@ pub fn Scope(ParentScope: type, P: type) type {
 fn Tree(Parent: type, Args: type, comptime op: Operator) type {
     @setEvalBranchQuota(types.branch_quota);
     const stages = if (op == .sequence) op.sequence else &[_]Operator{op};
-    const bindings = types.bindings(Args);
-    const provided = providedTypes(bindings);
-    const order = acquisitionOrder(bindings, &provided);
+    const bindings = declarations(Args);
+    const Local = Bindings(bindings);
 
     return struct {
         const Self = @This();
@@ -31,7 +30,7 @@ fn Tree(Parent: type, Args: type, comptime op: Operator) type {
             break :blk list;
         };
 
-        values: @Tuple(&provided) = undefined,
+        values: Local.Storage = undefined,
         children: @Tuple(&Children) = undefined,
 
         // A zero-sized resource can still have a release callback.
@@ -58,7 +57,7 @@ fn Tree(Parent: type, Args: type, comptime op: Operator) type {
             local: *Self,
 
             pub fn get(self: View, T: type) T {
-                if (comptime slot(&provided, T) == null) return self.parent.get(T);
+                if (comptime !Local.has(T)) return self.parent.get(T);
                 return self.local.get(T);
             }
         };
@@ -75,13 +74,11 @@ fn Tree(Parent: type, Args: type, comptime op: Operator) type {
         }
 
         pub fn get(self: *Self, T: type) T {
-            const i = comptime slot(&provided, T) orelse @compileError("missing dependency of type " ++ @typeName(T));
-            return if (provided[i] == T) self.values[i] else &self.values[i];
+            return Local.get(&self.values, T);
         }
 
         pub const AcquireError = blk: {
-            var errors: type = error{};
-            for (bindings) |B| errors = errors || B.AcquireError;
+            var errors: type = Local.AcquireError;
             for (Children) |C| {
                 if (C != void) errors = errors || C.AcquireError;
             }
@@ -92,11 +89,8 @@ fn Tree(Parent: type, Args: type, comptime op: Operator) type {
         // retain a pointer to an earlier one, including for release.
         pub fn acquire(self: *Self, parent: Parent) AcquireError!void {
             const scope = self.ref(parent);
-            inline for (order, 0..) |i, acquired| {
-                errdefer self.releaseResources(scope, acquired);
-                self.values[i] = try bindings[i].acquire(scope);
-            }
-            errdefer self.releaseResources(scope, order.len);
+            try Local.acquire(&self.values, scope);
+            errdefer Local.release(&self.values, scope);
 
             // Downstream scopes open first. Only later children are live on failure.
             inline for (0..stages.len) |offset| {
@@ -111,7 +105,7 @@ fn Tree(Parent: type, Args: type, comptime op: Operator) type {
         pub fn release(self: *Self, parent: Parent) void {
             const scope = self.ref(parent);
             self.releaseChildren(scope, 0);
-            self.releaseResources(scope, order.len);
+            Local.release(&self.values, scope);
         }
 
         fn releaseChildren(self: *Self, scope: Ref, comptime first: usize) void {
@@ -119,11 +113,61 @@ fn Tree(Parent: type, Args: type, comptime op: Operator) type {
                 if (Children[i] != void) self.children[i].release(scope);
             }
         }
+    };
+}
 
-        fn releaseResources(self: *Self, scope: Ref, comptime acquired: usize) void {
-            inline for (0..acquired) |offset| {
-                const i = order[acquired - 1 - offset];
-                bindings[i].release(scope, &self.values[i]);
+// All bindings write to their final address. Callbacks bind into private
+// stream fields. Shared values and resources use a dependency-ordered tuple.
+fn acquireInto(B: type, scope: anytype, dest: *B.Provides) B.AcquireError!void {
+    dest.* = try B.acquire(scope);
+}
+
+// Public provide and using take declarations. A Bound instance already holds values.
+pub fn declarations(Args: type) []const type {
+    const bindings = types.bindings(Args);
+    for (bindings) |B| {
+        if (!marked(B, .resource)) @compileError("provide and using expect z.value or z.resource declarations");
+    }
+    return bindings;
+}
+
+/// The same local binding plan serves the existing scope and the stream experiment.
+pub fn Bindings(comptime bindings: []const type) type {
+    const provided = providedTypes(bindings);
+    const order = acquisitionOrder(bindings, &provided);
+    return struct {
+        pub const Storage = @Tuple(&provided);
+        pub const AcquireError = blk: {
+            var errors: type = error{};
+            for (bindings) |B| errors = errors || B.AcquireError;
+            break :blk errors;
+        };
+
+        pub fn has(T: type) bool {
+            return slot(&provided, T) != null;
+        }
+
+        pub fn get(values: *Storage, T: type) T {
+            const i = comptime slot(&provided, T) orelse @compileError("missing dependency of type " ++ @typeName(T));
+            return if (provided[i] == T) values[i] else &values[i];
+        }
+
+        pub fn acquire(values: *Storage, scope: anytype) AcquireError!void {
+            inline for (order, 0..) |i, n| {
+                errdefer releaseBefore(values, scope, n);
+                try acquireInto(bindings[i], scope, &values[i]);
+            }
+        }
+
+        pub fn release(values: *Storage, scope: anytype) void {
+            releaseBefore(values, scope, order.len);
+        }
+
+        fn releaseBefore(values: *Storage, scope: anytype, comptime n: usize) void {
+            inline for (0..n) |offset| {
+                const i = order[n - 1 - offset];
+                const B = bindings[i];
+                if (@hasDecl(B, "release")) B.release(scope, &values[i]);
             }
         }
     };
@@ -131,14 +175,19 @@ fn Tree(Parent: type, Args: type, comptime op: Operator) type {
 
 /// Only Bound fields are injected. State keeps its declared defaults.
 pub fn bind(scope: anytype, H: type) H {
+    return bindFields(scope, H, false);
+}
+
+pub fn bindFields(scope: anytype, H: type, comptime inject: bool) H {
     const fields = @typeInfo(H).@"struct";
     var handler: H = undefined;
     inline for (fields.field_names, fields.field_types, fields.field_attrs) |name, T, attrs| {
         if (attrs.@"comptime") continue;
-        @field(handler, name) = if (comptime marked(T, .bound))
-            T.init(scope)
-        else
-            attrs.defaultValue(T) orelse assert.missingDefault(H, name);
+        if (comptime marked(T, .bound)) {
+            acquireInto(T, scope, &@field(handler, name)) catch unreachable;
+        } else {
+            @field(handler, name) = attrs.defaultValue(T) orelse if (inject) scope.get(T) else assert.missingDefault(H, name);
+        }
     }
     return handler;
 }
@@ -160,12 +209,18 @@ pub fn Bound(comptime f: anytype, comptime arity: usize) type {
     return struct {
         const Self = @This();
         pub const zrx_di: Marker = .bound;
+        pub const Provides = Self;
+        pub const AcquireError = error{};
         pub const inputs = params[n..].*;
         pub const needs = unique;
 
         deps: @Tuple(needs),
 
         pub fn init(scope: anytype) Self {
+            return acquire(scope) catch unreachable;
+        }
+
+        pub fn acquire(scope: anytype) AcquireError!Self {
             var self: Self = undefined;
             inline for (needs, 0..) |T, i| self.deps[i] = scope.get(T);
             return self;
@@ -193,19 +248,24 @@ pub fn Bound(comptime f: anytype, comptime arity: usize) type {
 }
 
 /// A constant has the same lifetime as any other binding, with no cleanup.
-pub fn value(comptime v: anytype) Resource(Constant(v).get, noop) {
+pub fn value(comptime v: anytype) Constant(v) {
     return .{};
 }
 
 fn Constant(comptime v: anytype) type {
+    const Result = @TypeOf(v);
+    const fallible = @typeInfo(Result) == .error_union;
     return struct {
-        fn get() @TypeOf(v) {
+        pub const zrx_di: Marker = .resource;
+        pub const Provides = if (fallible) @typeInfo(Result).error_union.payload else Result;
+        pub const AcquireError = if (fallible) @typeInfo(Result).error_union.error_set else error{};
+        pub const needs: []const type = &.{};
+
+        pub fn acquire(_: anytype) AcquireError!Provides {
             return v;
         }
     };
 }
-
-fn noop(_: anytype) void {}
 
 /// Acquire once per scope. The acquired value is the last argument to release.
 /// Both functions can request dependencies before their ordinary arguments.
@@ -227,12 +287,12 @@ fn Resource(comptime open: anytype, comptime close: anytype) type {
         pub const AcquireError = if (@typeInfo(Result) == .error_union) @typeInfo(Result).error_union.error_set else error{};
         pub const needs = Open.needs ++ Close.needs;
 
-        fn acquire(scope: anytype) AcquireError!T {
+        pub fn acquire(scope: anytype) AcquireError!T {
             const f: Open = .init(scope);
             return f.call(.{});
         }
 
-        fn release(scope: anytype, item: *T) void {
+        pub fn release(scope: anytype, item: *T) void {
             const f: Close = .init(scope);
             f.call(.{if (by_ref) item else item.*});
         }
@@ -254,7 +314,7 @@ fn providerIndex(provided: []const type, T: type) usize {
 fn providedTypes(bindings: []const type) [bindings.len]type {
     var provided: [bindings.len]type = undefined;
     for (bindings, 0..) |B, i| {
-        if (!marked(B, .resource)) @compileError("provide and using expect z.value or z.resource declarations");
+        if (!marked(B, .resource) and !marked(B, .bound)) @compileError("expected a binding type");
         const T = B.Provides;
         assert.binding(provided[0..i], T);
         provided[i] = T;
@@ -264,7 +324,7 @@ fn providedTypes(bindings: []const type) [bindings.len]type {
 
 // Prefer an exact binding (including pointer-valued resources). Otherwise
 // *T and *const T borrow the same T slot used by acquisition and release.
-fn slot(provided: []const type, T: type) ?usize {
+pub fn slot(provided: []const type, T: type) ?usize {
     if (std.mem.findScalar(type, provided, T)) |i| return i;
     if (@typeInfo(T) == .pointer and @typeInfo(T).pointer.size == .one)
         return std.mem.findScalar(type, provided, @typeInfo(T).pointer.child);
