@@ -62,3 +62,29 @@ test "a local constant hides a mutable parent through two more scopes" {
     try t.expectEqual(9, result);
     try t.expectEqual(44, original.value);
 }
+
+test "specialize a long generic pipe once the input is known" {
+    const Steps = struct {
+        fn inc(x: anytype) @TypeOf(x) {
+            return x + 1;
+        }
+    };
+    const finish = z.stream(struct {
+        pub const Output = z.End;
+        result: *u32,
+        pub fn push(self: *@This(), value: u32, _: void) z.Flow {
+            self.result.* = value;
+            return .done;
+        }
+    });
+    const chain = comptime blk: {
+        var steps: [65]type = @splat(z.map(Steps.inc));
+        steps[64] = finish;
+        break :blk z.pipe(steps);
+    };
+    try t.expect(chain.Input == null and chain.Output == null);
+    try t.expectEqual(65, chain.children.len);
+    var result: u32 = 0;
+    chain.runOne(.{&result}, @as(u32, 1));
+    try t.expectEqual(65, result);
+}

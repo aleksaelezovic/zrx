@@ -12,9 +12,10 @@ fn isLive(D: type) bool {
 }
 
 /// Both app(...) and direct .run(deps) require a complete stream.
-pub fn Runnable(comptime S: anytype) type {
-    if (@TypeOf(S) != type or @typeInfo(S) != .@"struct" or !@hasDecl(S, "Input") or !@hasDecl(S, "Output") or !@hasDecl(S, "runOne"))
+pub fn Runnable(comptime Decl: anytype) type {
+    if (@TypeOf(Decl) != type or @typeInfo(Decl) != .@"struct" or !@hasDecl(Decl, "Input") or !@hasDecl(Decl, "of"))
         @compileError("expected a stream or pipe");
+    const S = Decl.of(@as(?type, Decl.Input) orelse void);
     if (S.Input != void)
         @compileError("run needs void input, found " ++ @typeName(S.Input) ++ ". Prepend a source or push the input manually");
     if (S.Output != End)
@@ -22,12 +23,78 @@ pub fn Runnable(comptime S: anytype) type {
     return S;
 }
 
-/// One fresh chain per call. One input can produce zero, one, or many outputs.
-pub fn pushAndFinish(S: type, deps: anytype, value: S.Input) void {
-    if (S.Output != End) @compileError("runOne needs a terminated pipe. Add a sink");
-    var chain = S.init(deps, {});
-    _ = chain.push(value);
-    chain.finish();
+/// Call make(In, args...) immediately for a typed entry. Otherwise the
+/// preceding stage, .of, run or runOne will supply the missing input.
+pub fn operator(comptime known: ?type, comptime make: anytype, comptime args: anytype) type {
+    return Pending(known, make, args, &.{}, null);
+}
+
+pub fn Pending(comptime known: ?type, comptime make: anytype, comptime args: anytype, comptime list: []const type, comptime meta: anytype) type {
+    const Decl = struct {
+        pub const Input: ?type = null;
+        pub const Output: ?type = null;
+        pub const children = list;
+        pub const zrx_meta = if (@TypeOf(meta) == @TypeOf(null)) .{} else meta;
+
+        pub fn of(In: type) type {
+            @setEvalBranchQuota(di.quota);
+            const S = @call(.auto, make, .{In} ++ args);
+            if (S.Input != In)
+                @compileError("of requested " ++ @typeName(In) ++ " but push declares " ++ @typeName(S.Input) ++ ". Use the declared input or adapt it first");
+            return if (@TypeOf(meta) == @TypeOf(null)) S else S.withMeta(meta);
+        }
+
+        pub fn withMeta(comptime data: anytype) type {
+            return Pending(null, make, args, list, data);
+        }
+
+        pub fn init(_: anytype, _: anytype) noreturn {
+            @compileError("unknown input. Call .of(T) or put this operator after a source");
+        }
+
+        pub fn runOne(deps: anytype, item: anytype) void {
+            of(@TypeOf(item)).runOne(deps, item);
+        }
+
+        pub fn run(deps: anytype) void {
+            of(void).run(deps);
+        }
+    };
+    return if (known) |In| Decl.of(In) else Decl;
+}
+
+/// Both individual streams and pipes use the same concrete interface.
+/// Metadata stays outside Layout, so tagging a stream preserves its live type.
+pub fn Concrete(Layout: type, comptime list: []const type, comptime meta: anytype) type {
+    return struct {
+        pub const Input = Layout.Input;
+        pub const Output = Layout.Output;
+        pub const Live = Layout.Live;
+        pub const init = Layout.init;
+        pub const children = list;
+        pub const zrx_meta = meta;
+
+        pub fn of(In: type) type {
+            if (In != Input)
+                @compileError("expected input " ++ @typeName(Input) ++ ", received " ++ @typeName(In) ++ ". Supply the declared input or adapt it first");
+            return @This();
+        }
+
+        pub fn withMeta(comptime data: anytype) type {
+            return Concrete(Layout, list, data);
+        }
+
+        pub fn run(deps: anytype) void {
+            Runnable(@This()).runOne(deps, {});
+        }
+
+        pub fn runOne(deps: anytype, item: Input) void {
+            if (Output != End) @compileError("runOne needs a terminated pipe. Add a sink");
+            var chain = init(deps, {});
+            _ = chain.push(item);
+            chain.finish();
+        }
+    };
 }
 
 /// Spec is the complete state of one occurrence.
@@ -48,18 +115,11 @@ pub fn stream(Spec: type) type {
     const In = args[1] orelse
         @compileError("declare the input type in push(self, item: Input, dest)");
     if (In == End) @compileError("End marks a sink. Use void for an event without data");
-    return struct {
+    if (@hasDecl(Spec, "Input") and Spec.Input != In)
+        @compileError("stream Input must match the item parameter of push");
+    const Layout = struct {
         pub const Input = In;
         pub const Output = Spec.Output;
-        pub const zrx_meta = if (@hasDecl(Spec, "zrx_meta")) Spec.zrx_meta else .{};
-
-        pub fn run(deps: anytype) void {
-            return Runnable(@This()).runOne(deps, {});
-        }
-
-        pub fn runOne(deps: anytype, value: Input) void {
-            return pushAndFinish(@This(), deps, value);
-        }
 
         pub fn init(deps: anytype, dest: anytype) Live(@TypeOf(dest)) {
             return .{ .state = di.state(Spec, deps), .dest = dest };
@@ -91,6 +151,7 @@ pub fn stream(Spec: type) type {
             };
         }
     };
+    return Concrete(Layout, &.{}, if (@hasDecl(Spec, "zrx_meta")) Spec.zrx_meta else .{});
 }
 
 // Borrowed only for the current call. A spec can push its declared output,

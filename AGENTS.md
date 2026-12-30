@@ -31,7 +31,8 @@ dependencies and custom schedulers.
 
 - [stream.zig](src/core/stream.zig) implements `stream(Spec)`. The spec's
   fields hold state. Its public `push(self, item: Input, dest) Flow` supplies
-  the input type. Declare `pub const Output` and optionally
+  the input type. An explicit `pub const Input` must match it. Declare
+  `pub const Output` and optionally
   `flush(self, dest) void`. A source starts with a `void` event. A sink
   declares `End` and receives `{}` as its destination. A `void` output is
   still a stream of events.
@@ -42,6 +43,10 @@ dependencies and custom schedulers.
   keeps answering `.done` if offered a final item. The caller invokes
   `finish()` once, including after `.done`. Each stage flushes before the
   next stage finishes. The caller owns completion of a borrowed destination.
+- `operator(known, make, args)` calls the factory immediately for a known
+  input. For a generic entry both `Input` and `Output` are null until
+  specialization. A concrete declaration exposes both as types. Use the
+  final handler parameter for input inference. Keep binding out of this step.
 - [pipe.zig](src/core/pipe.zig) composes operators, fixed streams and nested
   pipes. Normalize nested operator tuples through `pipe`. Preserve known
   input types and reject mismatches or stages after a sink. `.of(T)`

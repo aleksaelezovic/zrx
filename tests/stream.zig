@@ -90,9 +90,9 @@ test "metadata belongs to occurrences on the declaration tree" {
     const op = z.map(multiply);
     const labelled = op.withMeta(.{ .app = .{ .name = "multiply" } });
     const p = z.pipe(.{ labelled, op }).withMeta(.{ .app = .{ .name = "double" } });
-    try string("double", p.declaration.zrx_meta.app.name);
-    try string("multiply", p.children[0].declaration.zrx_meta.app.name);
-    try std.testing.expect(!@hasField(@TypeOf(p.children[1].declaration.zrx_meta), "app"));
+    try string("double", p.zrx_meta.app.name);
+    try string("multiply", p.children[0].zrx_meta.app.name);
+    try std.testing.expect(!@hasField(@TypeOf(p.children[1].zrx_meta), "app"));
     try expect(op.of(u32).Live(*Sink), labelled.of(u32).Live(*Sink));
 }
 

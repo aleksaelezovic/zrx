@@ -12,9 +12,8 @@ pub const stream = streams.stream;
 pub const Flow = streams.Flow;
 pub const End = streams.End;
 
-const composition = @import("core/pipe.zig");
-pub const pipe = composition.pipe;
-pub const Op = composition.Op;
+pub const operator = streams.operator;
+pub const pipe = @import("core/pipe.zig").pipe;
 
 const ops = @import("core/ops.zig");
 pub const map = ops.map;

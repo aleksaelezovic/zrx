@@ -66,7 +66,7 @@ const Writer = struct {
 };
 fn SourceSpec(In: type) type {
     if (In != void) @compileError("expected a trigger");
-    return struct {
+    return z.stream(struct {
         pub const Output = u32;
         t: *Trace,
         pub fn push(self: *@This(), _: void, dest: anytype) z.Flow {
@@ -77,7 +77,7 @@ fn SourceSpec(In: type) type {
             }
             return .more;
         }
-    };
+    });
 }
 const Errors = error{ WriteFailed, FlushFailed };
 const Status = Errors!void;
@@ -112,7 +112,7 @@ fn report(t: *Trace, result: Status) void {
     });
 }
 
-const src = z.Op.spec(SourceSpec, .{});
+const src = z.operator(null, SourceSpec, .{});
 const sink = z.pipe(.{ write, z.tap(report), z.terminate() });
 const Writers = z.resource(Writer.start, Writer.stop);
 const Sessions = z.resource(Session.start, Session.stop);
@@ -159,16 +159,16 @@ test "the final fold emission can report a write failure inside the pipeline" {
 test "void can be emitted more than once inside the pipe" {
     const Pulse = struct {
         fn make(In: type) type {
-            return struct {
+            return z.stream(struct {
                 pub const Output = void;
                 pub fn push(_: *@This(), _: In, dest: anytype) z.Flow {
                     if (dest.push({}) == .done) return .done;
                     return dest.push({});
                 }
-            };
+            });
         }
     };
-    const S = z.pipe(.{ z.Op.spec(Pulse.make, .{}), demo.fromRows(), z.fold(0, demo.plus), demo.save() });
+    const S = z.pipe(.{ z.operator(null, Pulse.make, .{}), demo.fromRows(), z.fold(0, demo.plus), demo.save() });
     var out: demo.Report = .{};
     const Repeat = app(.{ z.resources(.{ z.input(demo.Rows), z.input(std.Io), z.input(*demo.Report) }), S });
     try Repeat.run(.{ std.testing.io, demo.Rows{ .items = &.{ 4, 5 } }, &out });
@@ -201,7 +201,7 @@ test "the inferred error set contains acquisition errors only" {
 test "a fixed first input propagates through a nested pipe with no explicit of" {
     const entry = z.pipe(.{ demo.fromRows(), z.fold(0, demo.plus) });
     const chain = z.pipe(.{ entry, demo.save() });
-    try expect(void, chain.input.?);
+    try expect(void, chain.Input);
     var out: demo.Report = .{};
     const bindings: struct { std.Io, demo.Rows, *demo.Report } = .{ std.testing.io, demo.Rows{ .items = &.{ 4, 8 } }, &out };
     var live = chain.init(&bindings, {});
@@ -221,9 +221,75 @@ test "app supplies void for a generic entry and a normal map gets its type upstr
         }
     };
     const p = z.pipe(.{ z.map(pulse.start), z.map(pulse.inc), demo.save() });
-    try std.testing.expect(p.input == null);
+    try std.testing.expect(p.Input == null);
     const job = app(.{ z.input(*demo.Report), p });
     var out: demo.Report = .{};
     try job.run(.{&out});
     try expect(14, out.total);
+}
+
+test "typed handlers specialize eagerly and generic operators follow the preceding output" {
+    const Math = struct {
+        fn widen(scale: u16, item: u8) u32 {
+            return @as(u32, scale) * item;
+        }
+        fn twice(item: anytype) @TypeOf(item) {
+            return item * 2;
+        }
+        fn add(acc: u32, item: anytype) u32 {
+            return acc + item;
+        }
+    };
+    const a = z.map(Math.widen);
+    const b = z.map(Math.twice).withMeta(.{ .name = "twice" });
+    try expect(u8, a.Input);
+    try expect(u32, a.Output);
+    try expect(a, a.of(u8));
+    try expect(null, b.Input);
+    try expect(null, b.Output);
+    try expect(u16, b.of(u16).Output);
+    try string("twice", b.of(u16).zrx_meta.name);
+
+    const tail = z.pipe(.{ b, z.fold(1, Math.add), demo.save() });
+    try expect(null, tail.Input);
+    try expect(null, tail.Output);
+    try expect(u16, tail.of(u16).Input);
+    try expect(z.End, tail.of(u16).Output);
+    const joined = z.pipe(.{ a, tail });
+    try expect(u8, joined.Input);
+    try expect(z.End, joined.Output);
+    try string("twice", joined.children[1].children[0].zrx_meta.name);
+    var answer: demo.Report = .{};
+    joined.runOne(.{ @as(u16, 3), &answer }, 7);
+    try expect(43, answer.total);
+}
+
+test "a custom operator can size its state from its concrete input" {
+    const Last = struct {
+        fn make(In: type) type {
+            return z.stream(struct {
+                pub const Input = In;
+                pub const Output = In;
+                last: ?In = null,
+                pub fn push(self: *@This(), item: Input, _: anytype) z.Flow {
+                    self.last = item;
+                    return .more;
+                }
+                pub fn flush(self: *@This(), dest: anytype) void {
+                    if (self.last) |item| _ = dest.push(item);
+                }
+            });
+        }
+    };
+    const op = z.operator(null, Last.make, .{});
+    inline for (.{ u16, u32 }) |T| {
+        const Live = op.of(T).Live(*u8);
+        try expect(?T, @FieldType(@FieldType(Live, "state"), "last"));
+    }
+    var answer: demo.Report = .{};
+    var live = z.pipe(.{ op, demo.save() }).of(u32).init(.{&answer}, {});
+    _ = live.push(10);
+    _ = live.push(20);
+    live.finish();
+    try expect(20, answer.total);
 }

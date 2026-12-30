@@ -1,7 +1,7 @@
 //! An app compiles to a composite resource and a flat list of jobs.
 //! Its run method does not walk child apps.
 const std = @import("std");
-const z = @import("pipe.zig");
+const streams = @import("stream.zig");
 const r = @import("resource.zig");
 const di = @import("di.zig");
 
@@ -23,7 +23,7 @@ pub fn app(comptime parts: anytype) type {
         else if (r.isResource(part))
             .{ .resource = part }
         else
-            .{ .stream = z.Runnable(part) };
+            .{ .stream = streams.Runnable(part) };
     }
     const tree = entries;
     _ = localResources(&tree); // Check only this declaration, before it has a parent.
