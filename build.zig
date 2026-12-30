@@ -9,32 +9,13 @@ comptime {
 }
 
 /// Behavior suites in `tests/`, each importing only the public `zrx` module.
-const suites = .{ "perf", "inspection", "proof", "properties", "di", "failure", "operators", "handlers", "nested", "flow", "timing", "programs", "io", "json", "pattern", "extending", "http", "compress", "process", "math", "text", "time", "collections", "bytes", "fs" };
+const suites = .{ "resources", "stream", "one", "run", "scopes", "grouping", "lifecycle", "siblings", "concurrent", "depth" };
 
 /// Runnable examples and the exact output they must produce.
 const examples = .{
-    .{ .name = "quickstart", .stdout = "total: 14\n", .stderr = "" },
-    .{ .name = "concurrent", .stdout = "sum of even squares: 220\n", .stderr = "" },
-    .{
-        .name = "dependencies",
-        .stdout =
-        \\[log] database connected
-        \\[log] transforming 5
-        \\[log] saved 50 to measurements
-        \\[log] transforming 12
-        \\[log] saved 120 to measurements
-        \\[log] transforming 19
-        \\[log] saved 190 to measurements
-        \\[log] database closed after 3 rows
-        \\
-        ,
-        .stderr = "",
-    },
-    .{ .name = "proof", .stdout = "10 cents\n99 cents\n80 cents\n100 cents\n", .stderr = "" },
-    .{ .name = "routing", .stdout = "order 1: 4000\norder 2: 25000\norder 3: 4000\nrevenue: 24750\n", .stderr = "" },
-    .{ .name = "errors", .stdout = "42\n8\n", .stderr = "rejected \"\": Empty\nrejected \"four\": NotANumber\n" },
-    .{ .name = "backpressure", .stdout = "archived sum: 465\n", .stderr = "batch sum: 55\nbatch sum: 155\nbatch sum: 255\n" },
-    .{ .name = "system", .stdout = "sensor 2 is at 95 C\nsensor 1 is at 81 C\n", .stderr = "" },
+    .{ .name = "quickstart", .stdout = "", .stderr = "total: 14\n" },
+    .{ .name = "scopes", .stdout = "", .stderr = "api: shared, worker: private\n" },
+    .{ .name = "errors", .stdout = "", .stderr = "saved: 2, stopped: Full\n" },
 };
 
 /// Targets whose optimized code the zero-overhead check compares. Fixed, so
@@ -56,7 +37,7 @@ const cross_targets = .{
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const zrx = b.addModule("zrx", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize });
+    const zrx = b.addModule("zrx", .{ .root_source_file = b.path("src/core.zig"), .target = target, .optimize = optimize });
 
     const test_step = b.step("test", "Run every check that does not need another target's toolchain");
     const unit = b.step("unit", "Run the behavior suites");
@@ -109,24 +90,6 @@ pub fn build(b: *std.Build) void {
         example.dependOn(&run.step);
         b.step("example-" ++ entry.name, "Run the " ++ entry.name ++ " example").dependOn(&run.step);
     }
-    {
-        // The CLI creates files exclusively. Give each invocation a fresh
-        // destination even if an old output survived in the build cache.
-        const exe = exampleExecutable(b, zrx, "copy_lines", target, optimize);
-        const options = b.addOptions();
-        options.addOptionPath("executable", exe.getEmittedBin());
-        const fixture = b.addTest(.{ .name = "copy-lines-cli", .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/check_copy_lines.zig"),
-            .target = target,
-            .optimize = optimize,
-        }) });
-        fixture.root_module.addOptions("options", options);
-        const copy_lines = b.step("example-copy_lines", "Run the copy_lines example");
-        copy_lines.dependOn(&b.addRunArtifact(fixture).step);
-        example.dependOn(copy_lines);
-        b.step("install-copy-lines", "Install the copy_lines example as zig-out/bin/copy_lines")
-            .dependOn(&b.addInstallArtifact(exe, .{}).step);
-    }
 
     // --- zero overhead -------------------------------------------------------
     const same_code = b.addExecutable(.{ .name = "same_code", .root_module = b.createModule(.{
@@ -155,11 +118,15 @@ pub fn build(b: *std.Build) void {
         }
         zero_overhead.dependOn(&compare.step);
     }
+    // Match the native test harness's debug settings. Mixing a stripped
+    // fixture with an unstripped harness crashes Zig 0.17 on macOS.
+    const native_cases = casesModule(b, target, optimize, true);
+    native_cases.strip = null;
     const behavior = b.addTest(.{ .name = "zero-overhead-behavior", .root_module = b.createModule(.{
         .root_source_file = b.path("tests/zero_overhead/behavior.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "cases", .module = casesModule(b, target, optimize, true) }},
+        .imports = &.{.{ .name = "cases", .module = native_cases }},
     }) });
     zero_overhead.dependOn(&b.addRunArtifact(behavior).step);
 
@@ -186,7 +153,7 @@ pub fn build(b: *std.Build) void {
                 .optimize = .ReleaseFast,
                 .strip = true,
                 .imports = &.{.{ .name = "zrx", .module = b.createModule(.{
-                    .root_source_file = b.path("src/root.zig"),
+                    .root_source_file = b.path("src/core.zig"),
                     .target = resolved,
                     .optimize = .ReleaseFast,
                 }) }},
@@ -202,7 +169,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .ReleaseFast,
         .imports = &.{.{ .name = "zrx", .module = b.createModule(.{
-            .root_source_file = b.path("src/root.zig"),
+            .root_source_file = b.path("src/core.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseFast,
         }) }},
@@ -243,7 +210,7 @@ fn casesModule(
         .strip = true,
         .imports = &.{
             .{ .name = "zrx", .module = b.createModule(.{
-                .root_source_file = b.path("src/root.zig"),
+                .root_source_file = b.path("src/core.zig"),
                 .target = target,
                 .optimize = optimize,
             }) },

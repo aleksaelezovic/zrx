@@ -1,23 +1,11 @@
-const std = @import("std");
-const zrx = @import("zrx");
-const pipe = zrx.pipe;
-const program = zrx.program;
-const range = zrx.range;
-const map = zrx.map;
-const forEach = zrx.forEach;
+const z = @import("zrx");
+const ex = @import("support.zig");
 
-fn double(value: u32) u32 {
-    return value * 2;
-}
-fn isEven(value: u32) bool {
-    return value % 2 == 0;
-}
-fn ignore(_: u32) void {}
-
-const Scale = struct { by: u32 };
-fn scale(factor: Scale, value: u32) u32 {
-    return value * factor.by;
-}
 test {
-    program(range(u32, 0, 3), pipe(.{ map(scale), forEach(ignore) })).run(.{});
+    const F = struct {
+        fn add(offset: u16, x: u32) u32 {
+            return offset + x;
+        }
+    };
+    z.pipe(.{ z.map(F.add), ex.sink }).runOne(.{}, 1);
 }
