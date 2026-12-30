@@ -12,8 +12,8 @@ pub const stream = streams.stream;
 pub const Flow = streams.Flow;
 pub const End = streams.End;
 
-pub const operator = streams.operator;
-pub const pipe = @import("core/pipe.zig").pipe;
+pub const genericStream = streams.genericStream;
+pub const pipe = @import("core/pipe.zig").sequence;
 
 const ops = @import("core/ops.zig");
 pub const map = ops.map;

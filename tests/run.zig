@@ -14,7 +14,7 @@ test "of is reusable, independently specializes a generic pipe and retains metad
     try expect(u8, Small.Output);
     try expect(u64, Large.Output);
     try expect(Small, p.of([]const u8));
-    try string("items", Large.zrx_meta.app.name);
+    try string("items", Large.meta.app.name);
 }
 
 test "each call gets new stream state and there is no runtime app instance" {
@@ -112,7 +112,7 @@ fn report(t: *Trace, result: Status) void {
     });
 }
 
-const src = z.operator(null, SourceSpec, .{});
+const src = z.genericStream(null, SourceSpec, .{});
 const sink = z.pipe(.{ write, z.tap(report), z.terminate() });
 const Writers = z.resource(Writer.start, Writer.stop);
 const Sessions = z.resource(Session.start, Session.stop);
@@ -168,7 +168,7 @@ test "void can be emitted more than once inside the pipe" {
             });
         }
     };
-    const S = z.pipe(.{ z.operator(null, Pulse.make, .{}), demo.fromRows(), z.fold(0, demo.plus), demo.save() });
+    const S = z.pipe(.{ z.genericStream(null, Pulse.make, .{}), demo.fromRows(), z.fold(0, demo.plus), demo.save() });
     var out: demo.Report = .{};
     const Repeat = app(.{ z.resources(.{ z.input(demo.Rows), z.input(std.Io), z.input(*demo.Report) }), S });
     try Repeat.run(.{ std.testing.io, demo.Rows{ .items = &.{ 4, 5 } }, &out });
@@ -248,7 +248,7 @@ test "typed handlers specialize eagerly and generic operators follow the precedi
     try expect(null, b.Input);
     try expect(null, b.Output);
     try expect(u16, b.of(u16).Output);
-    try string("twice", b.of(u16).zrx_meta.name);
+    try string("twice", b.of(u16).meta.name);
 
     const tail = z.pipe(.{ b, z.fold(1, Math.add), demo.save() });
     try expect(null, tail.Input);
@@ -258,7 +258,7 @@ test "typed handlers specialize eagerly and generic operators follow the precedi
     const joined = z.pipe(.{ a, tail });
     try expect(u8, joined.Input);
     try expect(z.End, joined.Output);
-    try string("twice", joined.children[1].children[0].zrx_meta.name);
+    try string("twice", joined.children[1].children[0].meta.name);
     var answer: demo.Report = .{};
     joined.runOne(.{ @as(u16, 3), &answer }, 7);
     try expect(43, answer.total);
@@ -281,12 +281,13 @@ test "a custom operator can size its state from its concrete input" {
             });
         }
     };
-    const op = z.operator(null, Last.make, .{});
-    inline for (.{ u16, u32 }) |T| {
-        const Live = op.of(T).Live(*u8);
-        try expect(?T, @FieldType(@FieldType(Live, "state"), "last"));
-    }
+    const op = z.genericStream(null, Last.make, .{});
     var answer: demo.Report = .{};
+    var destination = demo.save().init(.{&answer}, {});
+    inline for (.{ u16, u32 }) |T| {
+        const Instance = @TypeOf(op.of(T).init(.{}, &destination));
+        try expect(?T, @FieldType(@FieldType(Instance, "state"), "last"));
+    }
     var live = z.pipe(.{ op, demo.save() }).of(u32).init(.{&answer}, {});
     _ = live.push(10);
     _ = live.push(20);

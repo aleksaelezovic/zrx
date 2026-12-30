@@ -19,7 +19,9 @@ dependencies and custom schedulers.
 - Prefer one spelling for a concept. Check whether existing primitives already
   express the behavior before adding an operator, option or public entry point.
   Keep public constructors lowercase and type names capitalized. Follow Zig
-  conventions internally.
+  conventions internally. Group type assertions in a `comptime { ... }` block
+  at the top of the relevant function or loop, after any required declarations.
+  Separate the block from the surrounding code with blank lines.
 - Keep [docs/BACKLOG.md](docs/BACKLOG.md) as the single list of deferred work
   and open decisions. The previous implementation lives in Git history. Its
   feature catalog creates no obligation to port anything. Get agreement before
@@ -29,37 +31,47 @@ dependencies and custom schedulers.
 
 ## Streams and pipes
 
-- [stream.zig](src/core/stream.zig) implements `stream(Spec)`. The spec's
-  fields hold state. Its public `push(self, item: Input, dest) Flow` supplies
+- [stream.zig](src/core/stream.zig) defines `GenericStream`, `Stream` and
+  `Instance`. The first two are compile-time declarations. Only an
+  `Instance` stores a spec's state and its destination. Keep metadata out
+  of the instance type. Inspect it with `@TypeOf(s.init(deps, dest))`.
+- `stream(Spec)` declares a concrete stream. The item parameter of
+  `pub fn push(self: *@This(), item: Input, dest: anytype) Flow` supplies
   the input type. An explicit `pub const Input` must match it. Declare
-  `pub const Output` and optionally
-  `flush(self, dest) void`. A source starts with a `void` event. A sink
-  declares `End` and receives `{}` as its destination. A `void` output is
-  still a stream of events.
-- `init(deps, dest)` injects fresh state. A live chain owns its downstream
-  stages and borrows a caller's destination by pointer. A spec can push
-  through its receiver during the call. Do not keep that receiver.
+  `pub const Output` and optionally `flush(self, dest) void`. A source
+  starts with a `void` event. A sink declares `End` and receives `{}`.
+  A `void` output still carries events.
+- `genericStream(known, make, args)` calls `make(In, args...)` immediately
+  for a known input. Otherwise `Input` and `Output` stay null until
+  `.of(T)` specializes the declaration. On a concrete stream `.of(T)`
+  checks the input and returns the same type. Specialization does no DI.
+- [ops.zig](src/core/ops.zig) uses the final handler parameter to infer
+  input. Keep error-item checks and operator-specific rules here.
+  `di.Bound(f, arity)` binds typed leading dependencies once. Trailing
+  parameters receive data and can be generic. A fold receives state and
+  item, then emits on flush.
+- [pipe.zig](src/core/pipe.zig) implements `sequence`, exported only as
+  `pipe`. Normalize nested tuples here. Only `SequenceDeclaration` exposes
+  `children`, preserving the original grouping even before specialization.
+  All declarations support `.withMeta(data)` and `.meta`. A custom spec
+  may declare `pub const meta`.
+- `Sequence(In, ops)` resolves types forward from the first input, passing
+  each output to the next stage. Reject mismatches and stages after a sink.
+  Expand a nested prefix for execution. Initialize backward from the outer
+  destination using `First.init(deps, Rest.init(deps, dest))`. Each stage
+  receives the same dependencies and constructs fresh state.
+- An instance stores its destination by value. Pass a pointer to borrow a
+  caller's destination. A spec receives a push-only `Receiver` for the
+  duration of a call. Never retain it. An `Instance` finishes only its own
+  spec. `Joined` finishes the first stage, then its downstream sequence.
+  The caller finishes any external destination.
 - Stop producing when a push answers `.done`. A stage that decides to stop
   keeps answering `.done` if offered a final item. The caller invokes
-  `finish()` once, including after `.done`. Each stage flushes before the
-  next stage finishes. The caller owns completion of a borrowed destination.
-- `operator(known, make, args)` calls the factory immediately for a known
-  input. For a generic entry both `Input` and `Output` are null until
-  specialization. A concrete declaration exposes both as types. Use the
-  final handler parameter for input inference. Keep binding out of this step.
-- [pipe.zig](src/core/pipe.zig) composes operators, fixed streams and nested
-  pipes. Normalize nested operator tuples through `pipe`. Preserve known
-  input types and reject mismatches or stages after a sink. `.of(T)`
-  specializes a declaration without binding dependencies. Keep `.withMeta`,
-  spec `zrx_meta` and the declaration tree at compile time.
-- `runOne(deps, item)` creates a fresh terminated chain, pushes one input
-  and finishes. Use the known input type when available so literals have
-  context. `run(deps)` requires `void` input and `End` output. Validate
-  direct execution and app membership consistently.
-- [ops.zig](src/core/ops.zig) implements operators through the same spec
-  contract as user code. Keep operator-specific logic here. Leading handler
-  parameters are typed dependencies bound once. Trailing parameters receive
-  data and can be generic. A fold receives state and item, and emits on flush.
+  `finish()` once, including after `.done`.
+- `Driver` shares `runOne(deps, item)` and `run(deps)`. The former creates
+  a terminated chain, pushes once and finishes. Preserve the known input
+  type for literals. `Runnable` checks for `void` input and `End` output
+  both for direct execution and app membership.
 - Application errors travel as items. Require explicit handling of error
   items. `terminate()` accepts an error set or `E!void` and stops its own
   pipeline on failure. Keep acquisition and task errors in the app runner.

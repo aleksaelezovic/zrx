@@ -3,7 +3,7 @@
 const di = @import("di.zig");
 const streams = @import("stream.zig");
 
-pub fn pipe(comptime ops: anytype) type {
+pub fn sequence(comptime ops: anytype) type {
     @setEvalBranchQuota(di.quota);
 
     comptime {
@@ -21,36 +21,77 @@ pub fn pipe(comptime ops: anytype) type {
                 @compileError("pipe expects a stream, operator or tuple of operators");
         }
 
-        child.* = if (is_stream) op else pipe(op);
+        child.* = if (is_stream) op else sequence(op);
     }
     const list = children;
-    return streams.Pending(list[0].Input, Pipe, .{&list}, &list, null);
+    return SequenceDeclaration(list[0].Input, &list, .{});
 }
 
-fn Pipe(In: type, comptime children: []const type) type {
-    var Chain = children[0].of(In);
-    for (children[1..]) |Next| {
-        comptime {
-            if (Chain.Output == streams.End)
-                @compileError("pipe ends at its sink. Move the next operator before the sink");
-        }
+fn SequenceDeclaration(comptime known: ?type, comptime list: []const type, comptime metadata: anytype) type {
+    const S = streams.genericStream(known, Sequence, .{list});
 
-        Chain = Pair(Chain, Next.of(Chain.Output));
-    }
-    return streams.Concrete(Chain, children, .{});
-}
-
-fn Pair(A: type, B: type) type {
     return struct {
-        pub const Input = A.Input;
-        pub const Output = B.Output;
+        pub const children = list;
+        pub const meta = metadata;
+        pub const Input = S.Input;
+        pub const Output = S.Output;
 
-        pub fn Live(D: type) type {
-            return A.Live(B.Live(D));
+        pub fn of(In: type) type {
+            comptime {
+                if (known != null and known.? != In)
+                    @compileError("expected input " ++ @typeName(known.?) ++ ", received " ++ @typeName(In) ++ ". Supply the declared input or adapt it first");
+            }
+
+            return if (known == null) SequenceDeclaration(In, list, metadata) else @This();
         }
 
-        pub fn init(deps: anytype, dest: anytype) Live(@TypeOf(dest)) {
-            return A.init(deps, B.init(deps, dest));
+        pub fn withMeta(comptime data: anytype) type {
+            return SequenceDeclaration(known, list, data);
+        }
+
+        pub const init = S.init;
+        pub const run = streams.Driver(@This()).run;
+        pub const runOne = streams.Driver(@This()).runOne;
+    };
+}
+
+// Resolve the first stage before its suffix. The last stage is already
+// a complete implementation of init, push and finish for a one-item list.
+fn Sequence(In: type, comptime ops: []const type) type {
+    const First = ops[0].of(In);
+    if (ops.len == 1) return First;
+
+    comptime {
+        if (First.Output == streams.End)
+            @compileError("pipe ends at its sink. Move the next operator before the sink");
+    }
+
+    // Only open a nested prefix. A whole pipe can stay intact at the end.
+    if (@hasDecl(First, "children"))
+        return Sequence(In, First.children ++ ops[1..]);
+
+    const Rest = Sequence(First.Output, ops[1..]);
+    return struct {
+        pub const Input = In;
+        pub const Output = Rest.Output;
+
+        pub fn init(deps: anytype, dest: anytype) Joined(In, @TypeOf(First.init(deps, Rest.init(deps, dest)))) {
+            return .{ .first = First.init(deps, Rest.init(deps, dest)) };
+        }
+    };
+}
+
+fn Joined(In: type, First: type) type {
+    return struct {
+        first: First,
+
+        pub fn push(self: *@This(), item: In) streams.Flow {
+            return self.first.push(item);
+        }
+
+        pub fn finish(self: *@This()) void {
+            self.first.finish();
+            self.first.dest.finish();
         }
     };
 }

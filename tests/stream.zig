@@ -90,22 +90,25 @@ test "metadata belongs to occurrences on the declaration tree" {
     const op = z.map(multiply);
     const labelled = op.withMeta(.{ .app = .{ .name = "multiply" } });
     const p = z.pipe(.{ labelled, op }).withMeta(.{ .app = .{ .name = "double" } });
-    try string("double", p.zrx_meta.app.name);
-    try string("multiply", p.children[0].zrx_meta.app.name);
-    try std.testing.expect(!@hasField(@TypeOf(p.children[1].zrx_meta), "app"));
-    try expect(op.of(u32).Live(*Sink), labelled.of(u32).Live(*Sink));
+    try string("double", p.meta.app.name);
+    try string("multiply", p.children[0].meta.app.name);
+    try std.testing.expect(!@hasField(@TypeOf(p.children[1].meta), "app"));
+    var sink: Sink = .{};
+    var trace: Trace = .{};
+    const deps = .{Database{ .trace = &trace, .amount = 5 }};
+    try expect(@TypeOf(op.init(deps, &sink)), @TypeOf(labelled.init(deps, &sink)));
 }
 
 test "custom stream metadata is read without running the stream" {
     const Scale = z.stream(struct {
-        pub const zrx_meta = .{ .app = .{ .name = "scale" } };
+        pub const meta = .{ .app = .{ .name = "scale" } };
         pub const Output = u32;
         service: Service,
         pub fn push(self: *@This(), x: u32, dest: anytype) z.Flow {
             return dest.push(x * self.service.read.db.amount);
         }
     });
-    try string("scale", Scale.zrx_meta.app.name);
+    try string("scale", Scale.meta.app.name);
     var t: Trace = .{};
     var out: Sink = .{};
     var s = Scale.init(.{Database{ .trace = &t, .amount = 5 }}, &out);
@@ -151,4 +154,81 @@ test "a supplied spec cannot replace the stream's local state" {
     _ = live.push(2);
     live.finish();
     try expect(5, out.amount);
+}
+
+test "only a sequence has children and each occurrence has fresh state" {
+    const Counter = struct {
+        pub const Output = u32;
+        n: u32 = 0,
+        pub fn push(self: *@This(), item: u32, dest: anytype) z.Flow {
+            self.n += item;
+            return dest.push(self.n);
+        }
+    };
+    const ordinary = z.stream(Counter);
+    const p = z.pipe(.{ ordinary, z.pipe(.{ordinary}) });
+    try std.testing.expect(!@hasDecl(ordinary, "children"));
+    try std.testing.expect(!@hasDecl(ordinary, "specs"));
+    try std.testing.expect(!@hasDecl(z.flatten(), "children"));
+    try expect(2, p.children.len);
+    try expect(1, p.children[1].children.len);
+    var sink: Sink = .{};
+    var live = p.init(.{Counter{ .n = 100 }}, &sink);
+    _ = live.push(1); // 1 -> 1
+    _ = live.push(2); // 3 -> 4
+    live.finish();
+    try expect(5, sink.amount);
+}
+
+test "finishing nested folds stops at a caller-supplied live fold" {
+    var sink: Sink = .{};
+    var tail = z.fold(100, sum).init(.{}, &sink);
+    const first = z.pipe(.{z.fold(1, sum)});
+    const p = z.pipe(.{ first, z.fold(2, sum) });
+    var left = p.init(.{}, &tail);
+    var right = p.init(.{}, &tail);
+    _ = left.push(7);
+    left.finish();
+    right.finish(); // empty, still emits its two seeds
+    try expect(0, sink.amount);
+    tail.finish();
+    try expect(113, sink.amount);
+    try expect(0, sink.finishes);
+}
+
+test "known inputs resolve at construction, generic sequences retain their original children" {
+    const Math = struct {
+        fn widen(n: u8) u32 {
+            return n;
+        }
+        fn identity(n: anytype) @TypeOf(n) {
+            return n;
+        }
+    };
+    const generic = z.map(Math.identity);
+    const tail = z.pipe(.{generic}).withMeta(.{ .label = "tail" });
+    try expect(null, tail.Input);
+    try expect(generic, tail.children[0]);
+    const head = z.map(Math.widen);
+    const p = z.pipe(.{ head, tail });
+    try expect(u8, p.Input);
+    try expect(u32, p.Output);
+    try expect(p, p.of(u8));
+    try string("tail", p.children[1].meta.label);
+    inline for (.{ head, generic, tail, p }) |S| try std.testing.expect(!@hasDecl(S, "Live"));
+    var sink: Sink = .{};
+    var instance = p.init(.{}, &sink);
+    _ = instance.push(5);
+    instance.finish();
+    try expect(5, sink.amount);
+}
+
+test "a destination passed by value is a copy and is never finished by the stage" {
+    const original: Sink = .{};
+    var instance = z.fold(1, sum).init(.{}, original);
+    _ = instance.push(2);
+    instance.finish();
+    try expect(0, original.amount);
+    try expect(3, instance.dest.amount);
+    try expect(0, instance.dest.finishes);
 }

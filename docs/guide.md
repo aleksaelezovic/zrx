@@ -48,11 +48,14 @@ test "manual driver" {
 }
 ```
 
-A borrowed destination stays under the caller's control. The live chain calls
-`finish` on the stages it owns. Each stage invokes its spec's optional `flush`
-before finishing the next stage. That order lets a final fold result pass
-through the rest of the pipe. Finish once, even if a push answered `.done`.
-Do not push again after finishing.
+Pass `&total` to update the caller's destination. Passing `total` by value
+stores a copy in the instance. Use `@TypeOf(live)` to name the instance type.
+
+Call `finish()` once, even if a push answered `.done`. Each stage invokes
+its spec's optional `flush` before the next stage finishes. This lets a
+final fold result pass through the rest of the pipe. The caller remains
+responsible for finishing an external destination. Do not push again
+after finishing.
 
 ## Compose streams
 
@@ -69,10 +72,12 @@ A sink must come last.
 | `flatten()` | Emit elements of a slice, array or pointer to an array. Stop iterating on `.done`. |
 | `terminate()` | Consume `E!void` or an error set. Stop this pipeline on the first error. |
 
-A concrete first parameter type is known immediately. For example,
-`map(scale).Input` and `map(scale).Output` are both `u32`. The final handler
-parameter declares the input. The preceding `Factor` is injected at `init`.
-A pipe passes each stage's output type to the next stage.
+The final handler parameter determines the item type. For example,
+`map(scale).Input` and `map(scale).Output` are both `u32`. A pipe uses the
+first stage's input as soon as it is known and passes each output type to
+the next stage. At `init`, the pipe builds from the destination backward,
+giving each stage the same dependencies. This is when `scale` gets its
+`Factor`.
 
 For a generic entry such as `flatten()` or a map with an `anytype` item,
 both declarations are `null` until the input is known. Before manual
@@ -88,12 +93,12 @@ For an `anytype` state, give the seed a concrete type such as `@as(u64, 0)`.
 
 The spec is the state for one occurrence. The type of the second parameter
 of `push` is the input. Use a factory for an operator whose output depends on
-that input. Pass the known input type or `null` to `operator`. The factory
+that input. Pass the known input type or `null` to `genericStream`. The factory
 receives the input type followed by its parameters and returns a stream.
 
 ```zig
 fn repeat(comptime times: usize) type {
-    return zrx.operator(null, Repeat, .{times});
+    return zrx.genericStream(null, Repeat, .{times});
 }
 
 fn Repeat(In: type, comptime times: usize) type {
@@ -126,9 +131,10 @@ through `tap(report)` and `terminate()`. The error stays local to that pipeline.
 A spec can emit errors during `flush` the same way.
 
 `op.withMeta(.{ .name = "read" })` labels an occurrence, including a whole
-pipe. Read `op.zrx_meta` and `op.children` at compile time.
-A custom spec can declare `pub const zrx_meta` directly. Specializing a
-declaration preserves its metadata without changing the live state type.
+pipe. Read the label through `op.meta.name` at compile time. A custom spec
+can declare `pub const meta` directly. Only a pipe exposes `children`.
+For example, `p.children[0].meta` reads the first declaration's metadata.
+The original grouping and labels survive specialization.
 
 ## Dependency injection
 

@@ -1,13 +1,13 @@
 //! Operators use the same push and flush contract as custom streams.
 const std = @import("std");
 const di = @import("di.zig");
-const operator = @import("stream.zig").operator;
+const genericStream = @import("stream.zig").genericStream;
 const stream = @import("stream.zig").stream;
 const Flow = @import("stream.zig").Flow;
 const End = @import("stream.zig").End;
 
 pub fn map(comptime f: anytype) type {
-    return operator(inputOf(f), Map, .{f});
+    return genericStream(inputOf(f), Map, .{f});
 }
 
 fn Map(In: type, comptime f: anytype) type {
@@ -32,7 +32,7 @@ fn Map(In: type, comptime f: anytype) type {
 }
 
 pub fn filter(comptime f: anytype) type {
-    return operator(inputOf(f), Filter, .{f});
+    return genericStream(inputOf(f), Filter, .{f});
 }
 
 fn Filter(In: type, comptime f: anytype) type {
@@ -57,7 +57,7 @@ fn Filter(In: type, comptime f: anytype) type {
 }
 
 pub fn tap(comptime f: anytype) type {
-    return operator(inputOf(f), Tap, .{f});
+    return genericStream(inputOf(f), Tap, .{f});
 }
 
 fn Tap(In: type, comptime f: anytype) type {
@@ -83,7 +83,7 @@ fn Tap(In: type, comptime f: anytype) type {
 }
 
 pub fn fold(comptime seed: anytype, comptime f: anytype) type {
-    return operator(inputOf(f), Fold, .{ seed, f });
+    return genericStream(inputOf(f), Fold, .{ seed, f });
 }
 
 fn Fold(In: type, comptime seed: anytype, comptime f: anytype) type {
@@ -119,7 +119,7 @@ fn Fold(In: type, comptime seed: anytype, comptime f: anytype) type {
 /// Explicitly consume write results. A failure ends this pipeline locally.
 /// Errors that should be reported can be observed by tap before this sink.
 pub fn terminate() type {
-    return operator(null, Terminate, .{});
+    return genericStream(null, Terminate, .{});
 }
 
 fn Terminate(In: type) type {
@@ -148,7 +148,7 @@ fn Terminate(In: type) type {
 }
 
 pub fn flatten() type {
-    return operator(null, Flatten, .{});
+    return genericStream(null, Flatten, .{});
 }
 
 fn Flatten(In: type) type {

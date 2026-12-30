@@ -6,5 +6,5 @@ test {
             return ex.sink;
         }
     };
-    _ = z.operator(null, Factory.make, .{}).of(u8);
+    _ = z.genericStream(null, Factory.make, .{}).of(u8);
 }
