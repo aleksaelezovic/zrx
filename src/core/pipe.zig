@@ -45,13 +45,13 @@ fn Sequence(In: type, comptime params: anytype) type {
 
         pub fn push(self: *@This(), item: Input, dest: anytype) streams.Flow {
             var next = Next(@TypeOf(dest)){ .rest = &self.rest.value, .dest = dest };
-            return self.first.value.push(item, next.receiver());
+            return self.first.value.push(item, streams.receiver(First.Output, &next));
         }
 
         pub fn flush(self: *@This(), dest: anytype) void {
             if (@hasDecl(First.Spec, "flush")) {
                 var next = Next(@TypeOf(dest)){ .rest = &self.rest.value, .dest = dest };
-                self.first.value.flush(next.receiver());
+                self.first.value.flush(streams.receiver(First.Output, &next));
             }
             if (@hasDecl(Rest, "flush")) self.rest.value.flush(dest);
         }
@@ -64,10 +64,6 @@ fn Sequence(In: type, comptime params: anytype) type {
 
                 pub fn push(self: *@This(), item: First.Output) streams.Flow {
                     return self.rest.push(item, self.dest);
-                }
-
-                fn receiver(self: *@This()) streams.Receiver(First.Output, @This()) {
-                    return @ptrCast(self);
                 }
             };
         }

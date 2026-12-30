@@ -124,23 +124,23 @@ fn Instance(Spec: type, Input: type, D: type) type {
         dest: D,
 
         pub fn push(self: *@This(), item: Input) Flow {
-            return self.spec.push(item, self.receiver());
+            return self.spec.push(item, receiver(Output, &self.dest));
         }
 
         pub fn finish(self: *@This()) void {
-            if (@hasDecl(Spec, "flush")) self.spec.flush(self.receiver());
-        }
-
-        fn receiver(self: *@This()) Receiver(Output, D) {
-            if (Output == End) return {};
-            return @ptrCast(&self.dest);
+            if (@hasDecl(Spec, "flush")) self.spec.flush(receiver(Output, &self.dest));
         }
     };
 }
 
 // Borrowed only for the current call. A spec can push its declared output,
 // but cannot inspect the next stage's dependencies or finish it prematurely.
-pub fn Receiver(Item: type, D: type) type {
+pub fn receiver(Item: type, dest: anytype) Receiver(Item, @TypeOf(dest.*)) {
+    if (Item == End) return {};
+    return @ptrCast(dest);
+}
+
+fn Receiver(Item: type, D: type) type {
     if (Item == End) return void;
     return *align(@alignOf(D)) opaque {
         pub fn push(self: *align(@alignOf(D)) @This(), item: Item) Flow {
