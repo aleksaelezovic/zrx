@@ -286,7 +286,7 @@ test "a custom operator can size its state from its concrete input" {
     var destination = demo.save().init(.{&answer}, {});
     inline for (.{ u16, u32 }) |T| {
         const Instance = @TypeOf(op.of(T).init(.{}, &destination));
-        try expect(?T, @FieldType(@FieldType(Instance, "state"), "last"));
+        try expect(?T, @FieldType(@FieldType(Instance, "spec"), "last"));
     }
     var live = z.pipe(.{ op, demo.save() }).of(u32).init(.{&answer}, {});
     _ = live.push(10);

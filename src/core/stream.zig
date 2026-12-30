@@ -100,7 +100,7 @@ fn Stream(S: type, comptime metadata: anytype) type {
         pub const meta = metadata;
 
         pub fn init(deps: anytype, dest: anytype) Instance(S, @TypeOf(dest)) {
-            return .{ .state = di.state(S, deps), .dest = dest };
+            return .{ .spec = di.state(S, deps), .dest = dest };
         }
 
         pub fn of(In: type) type {
@@ -162,15 +162,15 @@ fn Instance(Spec: type, D: type) type {
     }
 
     return struct {
-        state: Spec,
+        spec: Spec,
         dest: D,
 
         pub fn push(self: *@This(), item: Input) Flow {
-            return self.state.push(item, self.receiver());
+            return self.spec.push(item, self.receiver());
         }
 
         pub fn finish(self: *@This()) void {
-            if (@hasDecl(Spec, "flush")) self.state.flush(self.receiver());
+            if (@hasDecl(Spec, "flush")) self.spec.flush(self.receiver());
         }
 
         fn receiver(self: *@This()) if (Output == End) void else Receiver(Output, D) {
