@@ -70,10 +70,16 @@ A sink must come last.
 | `terminate()` | Consume `E!void` or an error set. Stop this pipeline on the first error. |
 
 A concrete first parameter type is known immediately. For example,
-`map(scale).input` is `u32`. For a generic entry such as `flatten()`, use
-`p.of([]const u32)` to specialize the declaration before manual initialization.
-An existing input type must match. `runOne` uses the known input or infers
-one from the value. `run` supplies `void` to a generic entry.
+`map(scale).Input` and `map(scale).Output` are both `u32`. The final handler
+parameter declares the input. The preceding `Factor` is injected at `init`.
+A pipe passes each stage's output type to the next stage.
+
+For a generic entry such as `flatten()` or a map with an `anytype` item,
+both declarations are `null` until the input is known. Before manual
+initialization use `p.of([]const u32)`. Calling `.of(T)` on a concrete
+stream returns the same type if the input matches and fails to compile
+otherwise. `runOne` uses the known input or infers one from the value.
+`run` supplies `void` to a generic entry.
 
 A fold takes its state type from the reducer's state parameter when declared.
 For an `anytype` state, give the seed a concrete type such as `@as(u64, 0)`.
@@ -82,15 +88,17 @@ For an `anytype` state, give the seed a concrete type such as `@as(u64, 0)`.
 
 The spec is the state for one occurrence. The type of the second parameter
 of `push` is the input. Use a factory for an operator whose output depends on
-that input. The factory receives the input type followed by its parameters.
+that input. Pass the known input type or `null` to `operator`. The factory
+receives the input type followed by its parameters and returns a stream.
 
 ```zig
-fn repeat(comptime times: usize) zrx.Op {
-    return zrx.Op.spec(Repeat, .{times});
+fn repeat(comptime times: usize) type {
+    return zrx.operator(null, Repeat, .{times});
 }
 
-fn Repeat(Input: type, comptime times: usize) type {
-    return struct {
+fn Repeat(In: type, comptime times: usize) type {
+    return zrx.stream(struct {
+        pub const Input = In;
         pub const Output = Input;
 
         pub fn push(_: *@This(), item: Input, dest: anytype) zrx.Flow {
@@ -99,7 +107,7 @@ fn Repeat(Input: type, comptime times: usize) type {
             }
             return .more;
         }
-    };
+    });
 }
 ```
 
@@ -118,7 +126,7 @@ through `tap(report)` and `terminate()`. The error stays local to that pipeline.
 A spec can emit errors during `flush` the same way.
 
 `op.withMeta(.{ .name = "read" })` labels an occurrence, including a whole
-pipe. Read `op.declaration.zrx_meta` and `op.children` at compile time.
+pipe. Read `op.zrx_meta` and `op.children` at compile time.
 A custom spec can declare `pub const zrx_meta` directly. Specializing a
 declaration preserves its metadata without changing the live state type.
 
@@ -238,7 +246,14 @@ An app can return resource acquisition errors and, for concurrent apps,
   Linux on x86-64, AArch64 and RISC-V, macOS on AArch64 and Windows on x86-64.
   The synchronous fixtures also compile for freestanding Wasm32 and Thumb.
 - `zig build zero-overhead` compares normalized LLVM instruction shapes against
-  handwritten loops on baseline AArch64 and x86-64 Linux. It covers scaled
-  sums, nested resources, early termination and a filtered tap. Separate tests
-  compare the results. These measurements apply to those fixtures.
+  handwritten loops on baseline AArch64 and x86-64 Linux. On each target,
+  32 fixtures match exactly after normalization. Nine use the `lean_*`
+  limit of 25% extra instructions, no non-intrinsic calls and no increase
+  in the number of loads, stores or stack allocations. They cover buffering,
+  early stops and flattening slices. Separate tests compare results.
+- Some workloads use test-only custom streams for operations such as batching.
+  The 256-byte row comparison uses explicit vectors in both implementations.
+  Building the same row with a scalar loop passes the behavior test but
+  exceeds the instruction budget on both targets. See the [backlog](BACKLOG.md).
+  These checks do not measure concurrent scheduling.
 - `zig build benchmark` times a pipeline and its loop on the host.

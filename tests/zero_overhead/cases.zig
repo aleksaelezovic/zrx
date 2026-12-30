@@ -14,15 +14,12 @@ fn isOdd(value: u32) bool {
 fn add(sum: u64, value: u32) u64 {
     return sum +% value;
 }
-const store = z.stream(struct {
-    pub const Output = z.End;
-    out: *u64,
+const store = @import("stages.zig").store;
+pub const loops = @import("loops.zig");
+comptime {
+    _ = loops;
+}
 
-    pub fn push(self: *@This(), n: u64, _: void) z.Flow {
-        self.out.* = n;
-        return .done;
-    }
-});
 const total = z.pipe(.{
     z.flatten(),
     z.map(scale),
