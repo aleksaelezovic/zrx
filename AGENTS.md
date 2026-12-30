@@ -97,10 +97,9 @@ dependencies and custom schedulers.
   and completes acquisition before launching work. One pipeline runs directly.
   Several run concurrently using `std.Io` visible at their common ancestor.
   Shared mutable data requires synchronization or separate write locations.
-- The current runner uses [tasks.zig](src/tasks.zig) for supervision and
-  can launch a member on its own scoped `std.Io`. Its internal hooks are
-  implementation details. Keep them out of stream specs. On partial launch
-  failure or caller cancellation, request cancellation and join started
+- The common ancestor's `std.Io` schedules all jobs in one `std.Io.Group`.
+  A child can inject a different `std.Io` for its own operations.
+  On partial launch failure or caller cancellation, request cancellation and join started
   work before releasing resources. Blocking operations must cooperate.
   Keep `error.ConcurrencyUnavailable` observable. Never silently serialize
   concurrent jobs.

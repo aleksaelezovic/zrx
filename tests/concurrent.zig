@@ -203,3 +203,37 @@ test "caller cancellation joins both live pipelines before release" {
     try eq(1, state.log.released);
     try eq([2]bool{ true, true }, state.log.seen_at_release);
 }
+
+test "one common Io launches the group and a child uses its scoped Io" {
+    const Child = struct {
+        io: std.Io,
+        seen: bool = false,
+
+        fn backend(self: *@This()) std.Io {
+            return self.io;
+        }
+    };
+    const idle = z.stream(struct {
+        pub const Output = z.End;
+        pub fn push(_: *@This(), _: void, _: void) z.Flow {
+            return .done;
+        }
+    });
+    const check = z.stream(struct {
+        pub const Output = z.End;
+        io: std.Io,
+        child: *Child,
+        pub fn push(self: *@This(), _: void, _: void) z.Flow {
+            self.child.seen = self.io.userdata == self.child.io.userdata and
+                self.io.vtable == self.child.io.vtable;
+            return .done;
+        }
+    });
+    // This backend cannot launch tasks. The parent still runs the child.
+    var backend: std.Io.Threaded = .init(std.testing.allocator, .{ .concurrent_limit = .nothing });
+    defer backend.deinit();
+    var child: Child = .{ .io = backend.io() };
+    const worker = z.app(.{ z.input(*Child), z.resource(Child.backend, null), check });
+    try z.app(.{ z.input(std.Io), worker, idle }).run(.{ std.testing.io, &child });
+    try expect(child.seen);
+}

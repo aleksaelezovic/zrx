@@ -218,8 +218,10 @@ ancestors for each requested type. A live view holds one pointer to the owner.
 
 Call `try service.run(.{ init.io, &report })` with the inputs required across the
 tree. The runner acquires parents before children, then starts the pipelines.
-One pipeline runs on the caller. Several run concurrently through `std.Io`,
-which must be visible at their common ancestor. Synchronize shared mutable
+One pipeline runs on the caller. Several run concurrently in one
+`std.Io.Group` on the `std.Io` visible at their common ancestor. A child's
+own `std.Io` is available to its handlers and resources. It does not select
+the scheduler. Synchronize shared mutable
 state or have each job write separate fields. The runner joins tasks before
 releasing resources in reverse order. A launch failure can occur after some
 jobs started. In that case the supervisor requests cancellation and joins

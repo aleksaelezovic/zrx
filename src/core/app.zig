@@ -4,7 +4,6 @@ const std = @import("std");
 const z = @import("pipe.zig");
 const r = @import("resource.zig");
 const di = @import("di.zig");
-const tasks = @import("../tasks.zig");
 
 /// This list is the input to planning. It preserves the declaration the user wrote.
 pub const App = []const union(enum) {
@@ -114,25 +113,21 @@ fn execute(comptime plan: Plan, owner: *plan.Resources) !void {
     const supervisor = owner.view(plan.supervisor);
     if (comptime !di.has(@TypeOf(supervisor), std.Io))
         @compileError("app needs std.Io for concurrent streams. Provide it in their common app or an ancestor");
-    const Members = comptime blk: {
-        var types: [jobs.len]type = undefined;
-        for (jobs, &types) |job, *T| T.* = Member(job.Stream, @TypeOf(owner.view(job.scope)));
-        break :blk @Tuple(&types);
-    };
-    var members: Members = undefined;
-    inline for (jobs, 0..) |job, i| members[i] = .{ .deps = owner.view(job.scope) };
-    var scope: tasks.Scope = .{};
-    return scope.run(di.inject(std.Io, supervisor), members);
-}
-
-fn Member(S: type, D: type) type {
-    return struct {
-        deps: D,
-        pub fn io(self: @This()) std.Io {
-            return di.inject(std.Io, self.deps);
-        }
-        pub fn run(self: @This()) !void {
-            return S.run(self.deps);
-        }
-    };
+    const io = di.inject(std.Io, supervisor);
+    var group: std.Io.Group = .init;
+    inline for (jobs) |job| {
+        const deps = owner.view(job.scope);
+        const start = struct {
+            fn run(view: @TypeOf(deps)) void {
+                job.Stream.run(view);
+            }
+        }.run;
+        group.concurrent(io, start, .{deps}) catch |err| {
+            group.cancel(io);
+            try io.checkCancel();
+            return err;
+        };
+    }
+    try group.await(io);
+    try io.checkCancel();
 }
