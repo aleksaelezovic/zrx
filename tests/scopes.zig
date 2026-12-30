@@ -89,7 +89,7 @@ test "an item error is data for the next operator and is absent from run's error
     p.run(.{&seen});
     try t.expect(seen);
     seen = false;
-    p.of(void).run(.{&seen});
+    p.run(.{&seen});
     try t.expect(seen);
 }
 
@@ -238,8 +238,8 @@ test "the worker borrows the same database and shadows just the configuration" {
 }
 
 const App = z.App;
-const ApiStream = ex.api_pipeline.of(void);
-const WorkerStream = ex.worker_pipeline.of(void);
+const ApiStream = ex.api_pipeline;
+const WorkerStream = ex.worker_pipeline;
 
 // This is the declaration in service_fixture.zig expanded by hand.
 const expected: App = &.{

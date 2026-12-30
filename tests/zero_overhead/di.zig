@@ -341,7 +341,7 @@ pub fn borrowed(comptime library: bool, items: []const u32) u64 {
         var owner: z.resources(.{ z.value(bias), z.resource(Total.open, Total.close), z.input(*u64) }) = .{};
         const deps = owner.acquire(.{&result}) catch unreachable;
         defer owner.release();
-        var live = terminal.init(deps, {});
+        var live = terminal.init(u32, deps, {});
         for (items) |x| if (live.push(x) == .done) break;
         live.finish();
     } else {

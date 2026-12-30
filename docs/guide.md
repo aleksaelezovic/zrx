@@ -9,7 +9,7 @@ the `zrx` module and Zig 0.17.0.
 | --- | --- | --- | --- |
 | `p.runOne(deps, item)` | One item | `End` | A fresh chain per call |
 | `p.run(deps)` | One `void` event | `End` | A fresh chain per call |
-| `p.init(deps, dest)` | As many pushes as the caller makes | The type accepted by `dest` | Caller invokes `finish()` once |
+| `p.init(In, deps, dest)` | As many pushes as the caller makes | The type accepted by `dest` | Caller invokes `finish()` once |
 | `try service.run(inputs)` | Each pipeline starts with `void` | Each ends in `End` | The app owns resource acquisition, execution and release |
 
 A single push can produce many items. A source is a stream whose input is
@@ -39,7 +39,7 @@ const Total = struct {
 
 test "manual driver" {
     var total: Total = .{};
-    var live = zrx.map(scale).init(.{Factor{ .by = 3 }}, &total);
+    var live = zrx.map(scale).init(u32, .{Factor{ .by = 3 }}, &total);
     for ([_]u32{ 2, 4 }) |n| {
         if (live.push(n) == .done) break;
     }
@@ -72,19 +72,18 @@ A sink must come last.
 | `flatten()` | Emit elements of a slice, array or pointer to an array. Stop iterating on `.done`. |
 | `terminate()` | Consume `E!void` or an error set. Stop this pipeline on the first error. |
 
-The final handler parameter determines the item type. For example,
-`map(scale).Input` and `map(scale).Output` are both `u32`. A pipe uses the
-first stage's input as soon as it is known and passes each output type to
-the next stage. At `init`, the pipe builds from the destination backward,
-giving each stage the same dependencies. This is when `scale` gets its
-`Factor`.
+A declaration waits for its input type. For example, `zrx.map(scale).of(u32)`
+has `Input` and `Output` equal to `u32`. The compiler checks the handler's
+item parameter and passes each output type to the next stage. Use
+`p.of(T).Output` to inspect the result without injecting dependencies.
+Pass the original declaration to `pipe` or `app`.
 
-For a generic entry such as `flatten()` or a map with an `anytype` item,
-both declarations are `null` until the input is known. Before manual
-initialization use `p.of([]const u32)`. Calling `.of(T)` on a concrete
-stream returns the same type if the input matches and fails to compile
-otherwise. `runOne` uses the known input or infers one from the value.
-`run` supplies `void` to a generic entry.
+For manual execution, `p.init(T, deps, dest)` supplies the first input type
+and constructs fresh state for each stage. Every stage draws from the same
+dependencies. In the example above, this is when `scale` gets its `Factor`.
+`runOne` uses the exact type of its argument. For a pipe expecting `u32`,
+write `p.runOne(deps, @as(u32, 42))` because a bare `42` has type
+`comptime_int`. A call to `run` supplies `void` and requires a sink.
 
 A fold takes its state type from the reducer's state parameter when declared.
 For an `anytype` state, give the seed a concrete type such as `@as(u64, 0)`.
@@ -93,16 +92,17 @@ For an `anytype` state, give the seed a concrete type such as `@as(u64, 0)`.
 
 The spec is the state for one occurrence. The type of the second parameter
 of `push` is the input. Use a factory for an operator whose output depends on
-that input. Pass the known input type or `null` to `genericStream`. The factory
-receives the input type followed by its parameters and returns a stream.
+that input. Pass one comptime argument to `genericStream`. Use a struct for
+several settings or `.{}` for none. The factory receives the input type and
+that argument and returns the spec itself.
 
 ```zig
 fn repeat(comptime times: usize) type {
-    return zrx.genericStream(null, Repeat, .{times});
+    return zrx.genericStream(Repeat, times);
 }
 
 fn Repeat(In: type, comptime times: usize) type {
-    return zrx.stream(struct {
+    return struct {
         pub const Input = In;
         pub const Output = Input;
 
@@ -112,7 +112,7 @@ fn Repeat(In: type, comptime times: usize) type {
             }
             return .more;
         }
-    });
+    };
 }
 ```
 
@@ -131,10 +131,15 @@ through `tap(report)` and `terminate()`. The error stays local to that pipeline.
 A spec can emit errors during `flush` the same way.
 
 `op.withMeta(.{ .name = "read" })` labels an occurrence, including a whole
-pipe. Read the label through `op.meta.name` at compile time. A custom spec
-can declare `pub const meta` directly. Only a pipe exposes `children`.
-For example, `p.children[0].meta` reads the first declaration's metadata.
-The original grouping and labels survive specialization.
+pipe. Read the label through `op.meta.name` at compile time. A second
+`withMeta` replaces the labels. The factory argument remains in `op.params`.
+A pipe stores the original grouping in `p.params.children`, so
+`p.params.children[0].meta` reads the first child's labels before execution.
+
+`stream(Spec)` takes its initial labels from `Spec.meta` when declared.
+For a generic stream, set labels on the declaration with `withMeta`. A
+factory's own `Spec.meta` remains available through `p.of(T).Spec.meta`.
+Specialization keeps the declaration's labels, even for a one-child pipe.
 
 ## Dependency injection
 

@@ -157,7 +157,21 @@ fn failure(comptime path: []const u8, comptime message: []const u8) noreturn {
     @compileError("inject " ++ path ++ " — " ++ message);
 }
 
+/// Build a new T from its fields. Only the fields can come from deps.
+pub fn Fresh(T: type) type {
+    return struct { value: T };
+}
+
 pub fn resolve(T: type, D: type, path: []const u8, stack: []const type) Plan {
+    // Match the exact wrapper type before considering any supplied values.
+    if (@typeInfo(T) == .@"struct") {
+        const members = @typeInfo(T).@"struct".field_types;
+        if (members.len == 1 and T == Fresh(members[0])) {
+            const U = members[0];
+            return .{ .fields = &.{fields(U, D, @typeName(U), stack)} };
+        }
+    }
+
     if (locate(D, T)) |i| return .{ .slot = i };
     if (pointer(T)) {
         const U = @typeInfo(T).pointer.child;
@@ -217,19 +231,6 @@ pub fn inject(T: type, deps: anytype) T {
 
     const plan = comptime resolve(T, D, @typeName(T), &.{});
     return plan.build(T, deps);
-}
-
-/// A stream always gets fresh state, even if an instance of Spec is supplied.
-pub fn state(Spec: type, deps: anytype) Spec {
-    @setEvalBranchQuota(quota);
-    const D = @TypeOf(deps);
-
-    comptime {
-        if (!view(D)) _ = keys(Env(D));
-    }
-
-    const plan = comptime fields(Spec, D, @typeName(Spec), &.{});
-    return plan.build(Spec, deps);
 }
 
 /// Bind the leading parameters once. Trailing arguments come from the operator.

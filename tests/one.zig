@@ -6,17 +6,17 @@ fn twice(n: u32) u32 {
     return 2 * n;
 }
 
-test "declared input supplies literal context and each call gets fresh state" {
+test "typed items supply the input and each call gets fresh state" {
     const p = z.pipe(.{ z.map(twice), z.fold(1, demo.plus), demo.save() });
     var report: demo.Report = .{};
-    p.runOne(.{&report}, 42);
+    p.runOne(.{&report}, @as(u32, 42));
     try t.expectEqual(85, report.total);
-    p.runOne(.{&report}, 1);
+    p.runOne(.{&report}, @as(u32, 1));
     try t.expectEqual(3, report.total);
     try t.expectEqual(2, report.flushes);
-    demo.save().runOne(.{&report}, 7);
+    demo.save().runOne(.{&report}, @as(u32, 7));
     try t.expectEqual(7, report.total);
-    p.of(u32).runOne(.{&report}, 3);
+    p.runOne(.{&report}, @as(u32, 3));
     try t.expectEqual(7, report.total);
     try t.expectEqual(4, report.writes);
 }
@@ -46,5 +46,15 @@ test "one input ending early still finishes the chain once" {
     var report: demo.Report = .{};
     z.pipe(.{ z.flatten(), early }).runOne(.{&report}, [_]u32{ 7, 9 });
     try t.expectEqual(7, report.total);
+    try t.expectEqual(1, report.flushes);
+}
+
+test "explicit init gives push its literal type" {
+    const p = z.pipe(.{ z.map(twice), demo.save() });
+    var report: demo.Report = .{};
+    var instance = p.init(u32, .{&report}, {});
+    _ = instance.push(42);
+    instance.finish();
+    try t.expectEqual(84, report.total);
     try t.expectEqual(1, report.flushes);
 }

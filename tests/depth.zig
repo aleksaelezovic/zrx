@@ -82,8 +82,8 @@ test "specialize a long generic pipe once the input is known" {
         steps[64] = finish;
         break :blk z.pipe(steps);
     };
-    try t.expect(chain.Input == null and chain.Output == null);
-    try t.expectEqual(65, chain.children.len);
+    try t.expect(chain.of(u32).Output == z.End);
+    try t.expectEqual(65, chain.params.children.len);
     var result: u32 = 0;
     chain.runOne(.{&result}, @as(u32, 1));
     try t.expectEqual(65, result);

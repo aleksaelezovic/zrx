@@ -102,13 +102,13 @@ test "a child borrows its parent's exact instance and releases it only once" {
 }
 
 test "terminate is sticky after an error, including a late successful result" {
-    const sink = z.terminate().of(error{Failed}!void);
-    var live = sink.init(.{}, {});
+    const sink = z.terminate();
+    var live = sink.init(error{Failed}!void, .{}, {});
     try t.expectEqual(z.Flow.more, live.push({}));
     try t.expectEqual(z.Flow.done, live.push(error.Failed));
     try t.expectEqual(z.Flow.done, live.push({}));
     live.finish();
-    var bare = z.terminate().of(error{Failed}).init(.{}, {});
+    var bare = z.terminate().init(error{Failed}, .{}, {});
     try t.expectEqual(z.Flow.done, bare.push(error.Failed));
     bare.finish();
 }

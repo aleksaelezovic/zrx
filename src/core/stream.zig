@@ -1,70 +1,23 @@
+const metadata = @import("metadata.zig");
 const di = @import("di.zig");
 
 pub const Flow = enum { more, done };
 /// Terminal marker. A void item can still carry an event.
 pub const End = opaque {};
 
-/// Both app(...) and direct .run(deps) require a complete stream.
-pub fn Runnable(comptime Decl: anytype) type {
-    comptime {
-        if (@TypeOf(Decl) != type or @typeInfo(Decl) != .@"struct" or !@hasDecl(Decl, "Input") or !@hasDecl(Decl, "of"))
-            @compileError("expected a stream or pipe");
-    }
-
-    const S = Decl.of(@as(?type, Decl.Input) orelse void);
-
-    comptime {
-        if (S.Input != void)
-            @compileError("run needs void input, found " ++ @typeName(S.Input) ++ ". Prepend a source or push the input manually");
-        if (S.Output != End)
-            @compileError("run still emits " ++ @typeName(S.Output) ++ ". End the pipe with a sink");
-    }
-
-    return S;
+pub fn genericStream(comptime make: anytype, comptime args: anytype) type {
+    return Stream(make, args, metadata.Metadata(.{}));
 }
 
-/// Call make(In, args...) immediately for a typed entry. Otherwise the
-/// preceding stage, .of, run or runOne will supply the missing input.
-pub fn genericStream(comptime known: ?type, comptime make: anytype, comptime args: anytype) type {
-    const Generic = GenericStream(make, args, null);
-    return if (known) |In| Generic.of(In) else Generic;
+fn fixed(_: type, Spec: type) type {
+    return Spec;
 }
 
-fn GenericStream(comptime make: anytype, comptime args: anytype, comptime metadata: anytype) type {
-    return struct {
-        pub const Input: ?type = null;
-        pub const Output: ?type = null;
-        pub const meta = if (@TypeOf(metadata) == @TypeOf(null)) .{} else metadata;
-
-        pub fn of(In: type) type {
-            @setEvalBranchQuota(di.quota);
-            const S = @call(.auto, make, .{In} ++ args);
-
-            comptime {
-                if (S.Input != In)
-                    @compileError("of requested " ++ @typeName(In) ++ " but push declares " ++ @typeName(S.Input) ++ ". Use the declared input or adapt it first");
-            }
-
-            return if (@TypeOf(metadata) == @TypeOf(null)) S else S.withMeta(metadata);
-        }
-
-        pub fn withMeta(comptime data: anytype) type {
-            return GenericStream(make, args, data);
-        }
-
-        pub fn init(_: anytype, _: anytype) noreturn {
-            comptime {
-                @compileError("unknown input. Call .of(T) or put this operator after a source");
-            }
-        }
-
-        pub const run = Driver(@This()).run;
-        pub const runOne = Driver(@This()).runOne;
-    };
-}
-
-/// Spec is the complete state of one occurrence.
 pub fn stream(Spec: type) type {
+    return Stream(fixed, Spec, metadata.fromSpec(Spec));
+}
+
+fn validate(Spec: type, In: type) void {
     comptime {
         if (@typeInfo(Spec) != .@"struct" or !@hasDecl(Spec, "push") or @typeInfo(@TypeOf(Spec.push)) != .@"fn")
             @compileError("stream expects a struct with pub fn push(self, item: Input, dest) Flow");
@@ -88,69 +41,74 @@ pub fn stream(Spec: type) type {
             @compileError("End marks a sink. Use void for an event without data");
         if (@hasDecl(Spec, "Input") and Spec.Input != item)
             @compileError("stream Input must match the item parameter of push");
+        if (item != In)
+            @compileError("expected input " ++ @typeName(item) ++ ", received " ++ @typeName(In) ++ ". Supply the declared input or adapt it first");
     }
-
-    return Stream(Spec, if (@hasDecl(Spec, "meta")) Spec.meta else .{});
 }
 
-fn Stream(S: type, comptime metadata: anytype) type {
+fn Stream(comptime make: anytype, comptime args: anytype, Meta: type) type {
     return struct {
-        pub const Input = @typeInfo(@TypeOf(S.push)).@"fn".param_types[1].?;
-        pub const Output = S.Output;
-        pub const meta = metadata;
-
-        pub fn init(deps: anytype, dest: anytype) Instance(S, @TypeOf(dest)) {
-            return .{ .spec = di.state(S, deps), .dest = dest };
-        }
+        pub const params = args;
+        pub const meta = Meta.value;
 
         pub fn of(In: type) type {
+            @setEvalBranchQuota(di.quota);
+            const Result = make(In, params);
+
             comptime {
-                if (In != Input)
-                    @compileError("expected input " ++ @typeName(Input) ++ ", received " ++ @typeName(In) ++ ". Supply the declared input or adapt it first");
+                validate(Result, In);
             }
 
-            return @This();
+            return struct {
+                pub const Spec = Result;
+                pub const Input = In;
+                pub const Output = Spec.Output;
+                pub const meta = Meta.value;
+
+                pub fn init(deps: anytype, dest: anytype) Instance(Spec, In, @TypeOf(dest)) {
+                    return .{ .spec = di.inject(di.Fresh(Spec), deps).value, .dest = dest };
+                }
+            };
         }
 
         pub fn withMeta(comptime data: anytype) type {
-            return Stream(S, data);
+            return Stream(make, args, metadata.Metadata(data));
         }
 
+        pub const init = Driver(@This()).init;
         pub const run = Driver(@This()).run;
         pub const runOne = Driver(@This()).runOne;
     };
 }
 
-// Streams and resolved pipes share the two entry points.
 pub fn Driver(S: type) type {
     return struct {
+        pub fn init(In: type, deps: anytype, dest: anytype) @TypeOf(S.of(In).init(deps, dest)) {
+            return S.of(In).init(deps, dest);
+        }
+
         pub fn run(deps: anytype) void {
-            Runnable(S).runOne(deps, {});
+            runOne(deps, {});
         }
 
-        pub const runOne = if (@as(?type, S.Input) == null) inferred else typed;
+        pub fn runOne(deps: anytype, item: anytype) void {
+            const Resolved = S.of(@TypeOf(item));
 
-        fn inferred(deps: anytype, item: anytype) void {
-            S.of(@TypeOf(item)).runOne(deps, item);
-        }
-
-        fn typed(deps: anytype, item: S.Input) void {
             comptime {
-                if (S.Output != End)
-                    @compileError("runOne needs a terminated pipe. Add a sink");
+                if (Resolved.Output != End)
+                    @compileError("run still emits " ++ @typeName(Resolved.Output) ++ ". End the pipe with a sink");
             }
 
-            var chain = S.init(deps, {});
-            _ = chain.push(item);
-            chain.finish();
+            var live = Resolved.init(deps, {});
+            _ = live.push(item);
+            live.finish();
         }
     };
 }
 
 // Keep metadata out of the live type. Two labels on the same stream
 // produce the same state and destination type.
-fn Instance(Spec: type, D: type) type {
-    const Input = @typeInfo(@TypeOf(Spec.push)).@"fn".param_types[1].?;
+fn Instance(Spec: type, Input: type, D: type) type {
     const Output = Spec.Output;
 
     comptime {
@@ -173,7 +131,7 @@ fn Instance(Spec: type, D: type) type {
             if (@hasDecl(Spec, "flush")) self.spec.flush(self.receiver());
         }
 
-        fn receiver(self: *@This()) if (Output == End) void else Receiver(Output, D) {
+        fn receiver(self: *@This()) Receiver(Output, D) {
             if (Output == End) return {};
             return @ptrCast(&self.dest);
         }
@@ -182,7 +140,8 @@ fn Instance(Spec: type, D: type) type {
 
 // Borrowed only for the current call. A spec can push its declared output,
 // but cannot inspect the next stage's dependencies or finish it prematurely.
-fn Receiver(Item: type, D: type) type {
+pub fn Receiver(Item: type, D: type) type {
+    if (Item == End) return void;
     return *align(@alignOf(D)) opaque {
         pub fn push(self: *align(@alignOf(D)) @This(), item: Item) Flow {
             const dest: *D = @ptrCast(self);

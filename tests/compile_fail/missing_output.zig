@@ -5,5 +5,5 @@ test {
         pub fn push(_: *@This(), _: void, _: void) z.Flow {
             return .done;
         }
-    });
+    }).init(void, .{}, {});
 }

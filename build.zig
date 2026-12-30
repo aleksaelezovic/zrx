@@ -9,7 +9,7 @@ comptime {
 }
 
 /// Behavior suites in `tests/`, each importing only the public `zrx` module.
-const suites = .{ "resources", "stream", "one", "run", "scopes", "grouping", "lifecycle", "siblings", "concurrent", "depth" };
+const suites = .{ "resources", "stream", "ownership", "one", "run", "scopes", "grouping", "lifecycle", "siblings", "concurrent", "depth" };
 
 /// Runnable examples and the exact output they must produce.
 const examples = .{

@@ -2,12 +2,11 @@
 const std = @import("std");
 const di = @import("di.zig");
 const genericStream = @import("stream.zig").genericStream;
-const stream = @import("stream.zig").stream;
 const Flow = @import("stream.zig").Flow;
 const End = @import("stream.zig").End;
 
 pub fn map(comptime f: anytype) type {
-    return genericStream(inputOf(f), Map, .{f});
+    return genericStream(Map, f);
 }
 
 fn Map(In: type, comptime f: anytype) type {
@@ -28,11 +27,11 @@ fn Map(In: type, comptime f: anytype) type {
             return dest.push(self.transform.call(.{item}));
         }
     };
-    return stream(Spec);
+    return Spec;
 }
 
 pub fn filter(comptime f: anytype) type {
-    return genericStream(inputOf(f), Filter, .{f});
+    return genericStream(Filter, f);
 }
 
 fn Filter(In: type, comptime f: anytype) type {
@@ -53,11 +52,11 @@ fn Filter(In: type, comptime f: anytype) type {
             return if (self.keep.call(.{item})) dest.push(item) else .more;
         }
     };
-    return stream(Spec);
+    return Spec;
 }
 
 pub fn tap(comptime f: anytype) type {
-    return genericStream(inputOf(f), Tap, .{f});
+    return genericStream(Tap, f);
 }
 
 fn Tap(In: type, comptime f: anytype) type {
@@ -79,14 +78,16 @@ fn Tap(In: type, comptime f: anytype) type {
             return dest.push(item);
         }
     };
-    return stream(Spec);
+    return Spec;
 }
 
 pub fn fold(comptime seed: anytype, comptime f: anytype) type {
-    return genericStream(inputOf(f), Fold, .{ seed, f });
+    return genericStream(Fold, .{ .seed = seed, .reduce = f });
 }
 
-fn Fold(In: type, comptime seed: anytype, comptime f: anytype) type {
+fn Fold(In: type, comptime params: anytype) type {
+    const seed = params.seed;
+    const f = params.reduce;
     const F = di.Bound(f, 2);
     const State = F.inputs[0] orelse @TypeOf(seed);
 
@@ -113,16 +114,16 @@ fn Fold(In: type, comptime seed: anytype, comptime f: anytype) type {
             _ = dest.push(self.value);
         }
     };
-    return stream(Spec);
+    return Spec;
 }
 
 /// Explicitly consume write results. A failure ends this pipeline locally.
 /// Errors that should be reported can be observed by tap before this sink.
 pub fn terminate() type {
-    return genericStream(null, Terminate, .{});
+    return genericStream(Terminate, .{});
 }
 
-fn Terminate(In: type) type {
+fn Terminate(In: type, comptime _: anytype) type {
     const bare = @typeInfo(In) == .error_set;
 
     comptime {
@@ -144,14 +145,14 @@ fn Terminate(In: type) type {
             return .done;
         }
     };
-    return stream(Spec);
+    return Spec;
 }
 
 pub fn flatten() type {
-    return genericStream(null, Flatten, .{});
+    return genericStream(Flatten, .{});
 }
 
-fn Flatten(In: type) type {
+fn Flatten(In: type, comptime _: anytype) type {
     comptime {
         if (ElementOf(In) == null)
             @compileError("flatten expects an array, array pointer or slice");
@@ -168,7 +169,7 @@ fn Flatten(In: type) type {
             return .more;
         }
     };
-    return stream(Spec);
+    return Spec;
 }
 
 // All handler-based operators take the item last, after dependencies and
@@ -189,7 +190,10 @@ fn inputOf(comptime f: anytype) ?type {
 // would otherwise compile for that input.
 fn checkInput(comptime f: anytype, In: type) void {
     comptime {
-        if (inputOf(f) == null and (@typeInfo(In) == .error_union or @typeInfo(In) == .error_set))
+        if (inputOf(f)) |Expected| {
+            if (Expected != In)
+                @compileError("expected input " ++ @typeName(Expected) ++ ", received " ++ @typeName(In) ++ ". Supply the declared input or adapt it first");
+        } else if ((@typeInfo(In) == .error_union or @typeInfo(In) == .error_set))
             @compileError("unhandled error item: consume it with an explicitly typed handler");
     }
 }

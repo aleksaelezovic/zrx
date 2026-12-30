@@ -115,6 +115,6 @@ test "a complete stream can emit void before its actual terminal" {
     var n: usize = 0;
     const p = z.pipe(.{ noop, consume });
     p.run(.{&n});
-    p.of(void).run(.{&n});
+    p.run(.{&n});
     try t.expectEqual(2, n);
 }

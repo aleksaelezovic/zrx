@@ -145,7 +145,7 @@ export fn same_filter_map_error(ptr: [*]const u32, len: usize) u64 {
 pub fn concatenated(comptime library: bool, items: []const u32, end: u32) u64 {
     if (library) {
         var result: u64 = 0;
-        var live = total.init(.{&result}, {});
+        var live = total.init(u32, .{&result}, {});
         _ = live.push(7);
         for (items) |x| _ = live.push(x);
         var i: u32 = 0;
@@ -177,7 +177,7 @@ pub fn iterated(comptime library: bool, items: []const u32) u64 {
     var it = Cursor{ .slice = items };
     if (library) {
         var result: u64 = 0;
-        var live = total.init(.{&result}, {});
+        var live = total.init(u32, .{&result}, {});
         _ = live.push(7);
         while (it.next()) |x| _ = live.push(x);
         live.finish();
@@ -255,7 +255,7 @@ pub fn manual(comptime library: bool, items: []const u32) u64 {
 
     const p = z.pipe(.{ transformed, stages.take(u32, 3), total });
     var result: u64 = 0;
-    var root = p.init(.{&result}, {});
+    var root = p.init(u32, .{&result}, {});
     for (items) |item| {
         if (root.push(item) == .done) break;
     }

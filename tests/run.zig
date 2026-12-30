@@ -64,9 +64,12 @@ const Writer = struct {
         self.session.trace.put('w');
     }
 };
-fn SourceSpec(In: type) type {
-    if (In != void) @compileError("expected a trigger");
-    return z.stream(struct {
+fn SourceSpec(In: type, comptime _: anytype) type {
+    comptime {
+        if (In != void) @compileError("expected a trigger");
+    }
+
+    return struct {
         pub const Output = u32;
         t: *Trace,
         pub fn push(self: *@This(), _: void, dest: anytype) z.Flow {
@@ -77,7 +80,7 @@ fn SourceSpec(In: type) type {
             }
             return .more;
         }
-    });
+    };
 }
 const Errors = error{ WriteFailed, FlushFailed };
 const Status = Errors!void;
@@ -112,7 +115,7 @@ fn report(t: *Trace, result: Status) void {
     });
 }
 
-const src = z.genericStream(null, SourceSpec, .{});
+const src = z.genericStream(SourceSpec, .{});
 const sink = z.pipe(.{ write, z.tap(report), z.terminate() });
 const Writers = z.resource(Writer.start, Writer.stop);
 const Sessions = z.resource(Session.start, Session.stop);
@@ -158,17 +161,17 @@ test "the final fold emission can report a write failure inside the pipeline" {
 
 test "void can be emitted more than once inside the pipe" {
     const Pulse = struct {
-        fn make(In: type) type {
-            return z.stream(struct {
+        fn make(In: type, comptime _: anytype) type {
+            return struct {
                 pub const Output = void;
                 pub fn push(_: *@This(), _: In, dest: anytype) z.Flow {
                     if (dest.push({}) == .done) return .done;
                     return dest.push({});
                 }
-            });
+            };
         }
     };
-    const S = z.pipe(.{ z.genericStream(null, Pulse.make, .{}), demo.fromRows(), z.fold(0, demo.plus), demo.save() });
+    const S = z.pipe(.{ z.genericStream(Pulse.make, .{}), demo.fromRows(), z.fold(0, demo.plus), demo.save() });
     var out: demo.Report = .{};
     const Repeat = app(.{ z.resources(.{ z.input(demo.Rows), z.input(std.Io), z.input(*demo.Report) }), S });
     try Repeat.run(.{ std.testing.io, demo.Rows{ .items = &.{ 4, 5 } }, &out });
@@ -198,13 +201,13 @@ test "the inferred error set contains acquisition errors only" {
     try expect(Expected, Actual);
 }
 
-test "a fixed first input propagates through a nested pipe with no explicit of" {
+test "the input supplied to init propagates through a nested pipe" {
     const entry = z.pipe(.{ demo.fromRows(), z.fold(0, demo.plus) });
     const chain = z.pipe(.{ entry, demo.save() });
-    try expect(void, chain.Input);
+    try expect(void, chain.of(void).Input);
     var out: demo.Report = .{};
     const bindings: struct { std.Io, demo.Rows, *demo.Report } = .{ std.testing.io, demo.Rows{ .items = &.{ 4, 8 } }, &out };
-    var live = chain.init(&bindings, {});
+    var live = chain.init(void, &bindings, {});
     _ = live.push({});
     live.finish();
     try expect(12, out.total);
@@ -221,14 +224,14 @@ test "app supplies void for a generic entry and a normal map gets its type upstr
         }
     };
     const p = z.pipe(.{ z.map(pulse.start), z.map(pulse.inc), demo.save() });
-    try std.testing.expect(p.Input == null);
+    try std.testing.expect(!@hasDecl(p, "Input"));
     const job = app(.{ z.input(*demo.Report), p });
     var out: demo.Report = .{};
     try job.run(.{&out});
     try expect(14, out.total);
 }
 
-test "typed handlers specialize eagerly and generic operators follow the preceding output" {
+test "typed handlers specialize on demand and generic operators follow the preceding output" {
     const Math = struct {
         fn widen(scale: u16, item: u8) u32 {
             return @as(u32, scale) * item;
@@ -242,32 +245,32 @@ test "typed handlers specialize eagerly and generic operators follow the precedi
     };
     const a = z.map(Math.widen);
     const b = z.map(Math.twice).withMeta(.{ .name = "twice" });
-    try expect(u8, a.Input);
-    try expect(u32, a.Output);
-    try expect(a, a.of(u8));
-    try expect(null, b.Input);
-    try expect(null, b.Output);
+    try expect(u8, a.of(u8).Input);
+    try expect(u32, a.of(u8).Output);
+    try std.testing.expect(!@hasDecl(a, "Input"));
+    try std.testing.expect(!@hasDecl(b, "Input"));
+    try std.testing.expect(!@hasDecl(b, "Output"));
     try expect(u16, b.of(u16).Output);
     try string("twice", b.of(u16).meta.name);
 
     const tail = z.pipe(.{ b, z.fold(1, Math.add), demo.save() });
-    try expect(null, tail.Input);
-    try expect(null, tail.Output);
+    try std.testing.expect(!@hasDecl(tail, "Input"));
+    try std.testing.expect(!@hasDecl(tail, "Output"));
     try expect(u16, tail.of(u16).Input);
     try expect(z.End, tail.of(u16).Output);
     const joined = z.pipe(.{ a, tail });
-    try expect(u8, joined.Input);
-    try expect(z.End, joined.Output);
-    try string("twice", joined.children[1].children[0].meta.name);
+    try expect(u8, joined.of(u8).Input);
+    try expect(z.End, joined.of(u8).Output);
+    try string("twice", joined.params.children[1].params.children[0].meta.name);
     var answer: demo.Report = .{};
-    joined.runOne(.{ @as(u16, 3), &answer }, 7);
+    joined.runOne(.{ @as(u16, 3), &answer }, @as(u8, 7));
     try expect(43, answer.total);
 }
 
 test "a custom operator can size its state from its concrete input" {
     const Last = struct {
-        fn make(In: type) type {
-            return z.stream(struct {
+        fn make(In: type, comptime _: anytype) type {
+            return struct {
                 pub const Input = In;
                 pub const Output = In;
                 last: ?In = null,
@@ -278,17 +281,17 @@ test "a custom operator can size its state from its concrete input" {
                 pub fn flush(self: *@This(), dest: anytype) void {
                     if (self.last) |item| _ = dest.push(item);
                 }
-            });
+            };
         }
     };
-    const op = z.genericStream(null, Last.make, .{});
+    const op = z.genericStream(Last.make, .{});
     var answer: demo.Report = .{};
-    var destination = demo.save().init(.{&answer}, {});
+    var destination = demo.save().init(u32, .{&answer}, {});
     inline for (.{ u16, u32 }) |T| {
-        const Instance = @TypeOf(op.of(T).init(.{}, &destination));
+        const Instance = @TypeOf(op.init(T, .{}, &destination));
         try expect(?T, @FieldType(@FieldType(Instance, "spec"), "last"));
     }
-    var live = z.pipe(.{ op, demo.save() }).of(u32).init(.{&answer}, {});
+    var live = z.pipe(.{ op, demo.save() }).init(u32, .{&answer}, {});
     _ = live.push(10);
     _ = live.push(20);
     live.finish();

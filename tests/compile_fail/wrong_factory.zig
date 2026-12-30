@@ -1,10 +1,15 @@
 const z = @import("zrx");
-const ex = @import("support.zig");
+
 test {
     const Factory = struct {
-        fn make(_: type) type {
-            return ex.sink;
+        fn make(_: type, comptime _: anytype) type {
+            return struct {
+                pub const Output = z.End;
+                pub fn push(_: *@This(), _: u32, _: void) z.Flow {
+                    return .done;
+                }
+            };
         }
     };
-    _ = z.genericStream(null, Factory.make, .{}).of(u8);
+    _ = z.genericStream(Factory.make, .{}).of(u8);
 }

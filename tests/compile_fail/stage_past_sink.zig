@@ -2,5 +2,5 @@ const z = @import("zrx");
 const ex = @import("support.zig");
 
 test {
-    _ = z.app(.{z.pipe(.{ ex.pipeline, z.map(ex.inc) })});
+    try z.app(.{z.pipe(.{ ex.pipeline, z.map(ex.inc) })}).run(.{});
 }

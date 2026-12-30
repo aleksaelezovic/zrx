@@ -1,7 +1,6 @@
 //! An app compiles to a composite resource and a flat list of jobs.
 //! Its run method does not walk child apps.
 const std = @import("std");
-const streams = @import("stream.zig");
 const r = @import("resource.zig");
 const di = @import("di.zig");
 
@@ -22,8 +21,10 @@ pub fn app(comptime parts: anytype) type {
             .{ .app = part.declaration }
         else if (r.isResource(part))
             .{ .resource = part }
+        else if (@TypeOf(part) == type and @typeInfo(part) == .@"struct" and @hasDecl(part, "of") and @hasDecl(part, "run"))
+            .{ .stream = part }
         else
-            .{ .stream = streams.Runnable(part) };
+            @compileError("expected a stream or pipe");
     }
     const tree = entries;
 

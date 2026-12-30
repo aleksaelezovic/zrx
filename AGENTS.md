@@ -31,47 +31,43 @@ dependencies and custom schedulers.
 
 ## Streams and pipes
 
-- [stream.zig](src/core/stream.zig) defines `GenericStream`, `Stream` and
-  `Instance`. The first two are compile-time declarations. Only an
-  `Instance` stores a spec's state and its destination. Keep metadata out
-  of the instance type. Inspect it with `@TypeOf(s.init(deps, dest))`.
-- `stream(Spec)` declares a concrete stream. The item parameter of
-  `pub fn push(self: *@This(), item: Input, dest: anytype) Flow` supplies
-  the input type. An explicit `pub const Input` must match it. Declare
-  `pub const Output` and optionally `flush(self, dest) void`. A source
-  starts with a `void` event. A sink declares `End` and receives `{}`.
-  A `void` output still carries events.
-- `genericStream(known, make, args)` calls `make(In, args...)` immediately
-  for a known input. Otherwise `Input` and `Output` stay null until
-  `.of(T)` specializes the declaration. On a concrete stream `.of(T)`
-  checks the input and returns the same type. Specialization does no DI.
-- [ops.zig](src/core/ops.zig) uses the final handler parameter to infer
-  input. Keep error-item checks and operator-specific rules here.
+- [stream.zig](src/core/stream.zig) uses one compile-time `Stream` declaration.
+  `genericStream(make, params)` defers `make(In, params)` until specialization.
+  The factory receives one comptime parameter and returns a raw spec.
+  `stream(Spec)` uses the same path via the trivial `fixed` factory.
+- `p.of(T)` validates the spec and exposes `Spec`, `Input`, `Output`, `meta`
+  and `init(deps, dest)`. It does no injection. Compose declarations in
+  `pipe` and `app`. Specialize only when an input is supplied.
+- A spec defines `pub fn push(self: *@This(), item: Input, dest: anytype) Flow`
+  and optionally `flush(self, dest) void`. Its item parameter and any explicit
+  `pub const Input` must match the supplied type. Declare `pub const Output`.
+  A source starts with a `void` event. A sink declares `End` and receives
+  `{}`. A `void` output still carries events.
+- [ops.zig](src/core/ops.zig) checks the final handler parameter against the
+  input at specialization. Keep error-item and operator-specific checks here.
   `di.Bound(f, arity)` binds typed leading dependencies once. Trailing
   parameters receive data and can be generic. A fold receives state and
   item, then emits on flush.
-- [pipe.zig](src/core/pipe.zig) implements `sequence`, exported only as
-  `pipe`. Normalize nested tuples here. Only `SequenceDeclaration` exposes
-  `children`, preserving the original grouping even before specialization.
-  All declarations support `.withMeta(data)` and `.meta`. A custom spec
-  may declare `pub const meta`.
-- `Sequence(In, ops)` resolves types forward from the first input, passing
-  each output to the next stage. Reject mismatches and stages after a sink.
-  Expand a nested prefix for execution. Initialize backward from the outer
-  destination using `First.init(deps, Rest.init(deps, dest))`. Each stage
-  receives the same dependencies and constructs fresh state.
-- An instance stores its destination by value. Pass a pointer to borrow a
+- [pipe.zig](src/core/pipe.zig) implements `sequence`, exported as `pipe`.
+  Normalize nested tuples here. The original grouping lives in
+  `p.params.children`. `Sequence(In, params)` is a normal spec factory.
+  Resolve each input from the preceding output. Reject stages after a sink.
+  Each child gets fresh state. A temporary `Next` forwards output into the
+  rest of the sequence during a push or flush. Flush children in order.
+- [metadata.zig](src/core/metadata.zig) keeps labels on declarations.
+  `withMeta(data)` replaces labels and preserves parameters.
+  `stream(Spec)` reads defaults from the supplied spec. A generic factory's
+  result cannot change declaration metadata. Keep labels out of instance types.
+- `Driver` shares `init(In, deps, dest)`, `runOne(deps, item)` and `run(deps)`.
+  `runOne` specializes on `@TypeOf(item)`, requires `End`, pushes once and
+  finishes. `run` supplies `{}` as a `void` item. Apps use this same check.
+- An `Instance` stores `spec` and `dest` by value. Pass a pointer to borrow a
   caller's destination. A spec receives a push-only `Receiver` for the
-  duration of a call. Never retain it. An `Instance` finishes only its own
-  spec. `Joined` finishes the first stage, then its downstream sequence.
-  The caller finishes any external destination.
+  duration of a call. Never retain it. The caller finishes any external
+  destination.
 - Stop producing when a push answers `.done`. A stage that decides to stop
   keeps answering `.done` if offered a final item. The caller invokes
   `finish()` once, including after `.done`.
-- `Driver` shares `runOne(deps, item)` and `run(deps)`. The former creates
-  a terminated chain, pushes once and finishes. Preserve the known input
-  type for literals. `Runnable` checks for `void` input and `End` output
-  both for direct execution and app membership.
 - Application errors travel as items. Require explicit handling of error
   items. `terminate()` accepts an error set or `E!void` and stops its own
   pipeline on failure. Keep acquisition and task errors in the app runner.
@@ -79,9 +75,9 @@ dependencies and custom schedulers.
 ## Injection and resource ownership
 
 - [di.zig](src/core/di.zig) resolves types at compile time. Prefer an exact
-  dependency and otherwise construct structs recursively. Construct the
-  outer spec fresh even when a matching instance is supplied. Preserve field
-  defaults. A required optional needs a typed optional value, possibly null.
+  dependency and otherwise construct structs recursively. Use `di.Fresh(T)` for the outer spec and
+  each child spec. It builds a new `T` from fields even when a matching
+  value is supplied. Preserve field defaults. A required optional needs a typed optional value, possibly null.
   Injection does no acquisition and calls no user constructors.
 - A value request copies. A pointer request needs stable storage. An acquired
   resource can supply mutable and const borrows. Constant and external value

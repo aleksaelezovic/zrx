@@ -2,5 +2,5 @@ const z = @import("zrx");
 const ex = @import("support.zig");
 
 test {
-    _ = z.app(.{ex.sink});
+    try z.app(.{ex.sink}).run(.{});
 }
