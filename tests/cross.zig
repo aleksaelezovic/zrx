@@ -13,9 +13,10 @@ const Counter = struct {
 };
 
 const count = z.stream(struct {
+    const Self = @This();
     pub const Output = z.End;
     counter: *Counter,
-    pub fn push(self: *@This(), _: void, _: void) z.Flow {
+    pub fn push(self: *Self, _: void, _: void) z.Flow {
         self.counter.count += 1;
         return .done;
     }

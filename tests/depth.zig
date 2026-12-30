@@ -17,10 +17,11 @@ fn All(comptime n: usize) type {
 
 fn deep(comptime n: usize) type {
     const S = z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         sum: *usize,
         keys: All(n),
-        pub fn push(self: *@This(), _: void, _: void) z.Flow {
+        pub fn push(self: *Self, _: void, _: void) z.Flow {
             inline for (self.keys, 0..) |key, i| {
                 if (key.value != i + 1) @panic("wrong dependency");
                 self.sum.* += key.value;
@@ -44,10 +45,11 @@ test "64 distinct types, all read from a single pipeline" {
 
 test "a local constant hides a mutable parent through two more scopes" {
     const Reader = z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         number: *const Key(0),
         sum: *usize,
-        pub fn push(self: *@This(), _: void, _: void) z.Flow {
+        pub fn push(self: *Self, _: void, _: void) z.Flow {
             self.sum.* = self.number.value;
             return .done;
         }
@@ -70,9 +72,10 @@ test "specialize a long generic pipe once the input is known" {
         }
     };
     const finish = z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         result: *u32,
-        pub fn push(self: *@This(), value: u32, _: void) z.Flow {
+        pub fn push(self: *Self, value: u32, _: void) z.Flow {
             self.result.* = value;
             return .done;
         }
@@ -85,6 +88,6 @@ test "specialize a long generic pipe once the input is known" {
     try t.expect(chain.of(u32).Output == z.End);
     try t.expectEqual(65, chain.params.children.len);
     var result: u32 = 0;
-    chain.runOne(.{&result}, @as(u32, 1));
+    chain.once(.{&result}, @as(u32, 1));
     try t.expectEqual(65, result);
 }

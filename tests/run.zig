@@ -27,7 +27,7 @@ test "each call gets new stream state and there is no runtime app instance" {
     try TestApp.run(.{ demo.Rows{ .items = &.{} }, std.testing.io, &out });
     try expect(0, out.total);
     try expect(2, out.writes);
-    try expect(2, out.flushes);
+    try expect(2, out.finishes);
 }
 
 const Trace = struct {
@@ -70,9 +70,10 @@ fn SourceSpec(In: type, comptime _: anytype) type {
     }
 
     return struct {
+        const Self = @This();
         pub const Output = u32;
         t: *Trace,
-        pub fn push(self: *@This(), _: void, dest: anytype) z.Flow {
+        pub fn push(self: *Self, _: void, dest: anytype) z.Flow {
             self.t.put('>');
             for ([_]u32{ 1, 2, 3 }) |item| {
                 self.t.put('i');
@@ -85,11 +86,12 @@ fn SourceSpec(In: type, comptime _: anytype) type {
 const Errors = error{ WriteFailed, FlushFailed };
 const Status = Errors!void;
 const write = z.stream(struct {
+    const Self = @This();
     pub const Output = Status;
     writer: *Writer,
     stopped: bool = false,
 
-    pub fn push(self: *@This(), _: u32, dest: anytype) z.Flow {
+    pub fn push(self: *Self, _: u32, dest: anytype) z.Flow {
         if (self.stopped) return .done;
         const t = self.writer.session.trace;
         t.put('o');
@@ -99,7 +101,7 @@ const write = z.stream(struct {
         return flow;
     }
 
-    pub fn flush(self: *@This(), dest: anytype) void {
+    pub fn finish(self: *Self, dest: anytype) void {
         if (self.stopped) return;
         const t = self.writer.session.trace;
         t.put('f');
@@ -163,8 +165,9 @@ test "void can be emitted more than once inside the pipe" {
     const Pulse = struct {
         fn make(In: type, comptime _: anytype) type {
             return struct {
+                const Self = @This();
                 pub const Output = void;
-                pub fn push(_: *@This(), _: In, dest: anytype) z.Flow {
+                pub fn push(_: *Self, _: In, dest: anytype) z.Flow {
                     if (dest.push({}) == .done) return .done;
                     return dest.push({});
                 }
@@ -176,14 +179,15 @@ test "void can be emitted more than once inside the pipe" {
     const Repeat = app(.{ z.resources(.{ z.input(demo.Rows), z.input(std.Io), z.input(*demo.Report) }), S });
     try Repeat.run(.{ std.testing.io, demo.Rows{ .items = &.{ 4, 5 } }, &out });
     try expect(18, out.total);
-    try expect(1, out.flushes);
+    try expect(1, out.finishes);
 }
 
 test "a concrete stream works without a pipe or an of factory" {
     const S = z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         t: *Trace,
-        pub fn push(self: *@This(), _: void, _: void) z.Flow {
+        pub fn push(self: *Self, _: void, _: void) z.Flow {
             self.t.put('>');
             return .done;
         }
@@ -207,11 +211,11 @@ test "the input supplied to init propagates through a nested pipe" {
     try expect(void, chain.of(void).Input);
     var out: demo.Report = .{};
     const bindings: struct { std.Io, demo.Rows, *demo.Report } = .{ std.testing.io, demo.Rows{ .items = &.{ 4, 8 } }, &out };
-    var live = chain.init(void, &bindings, {});
+    var live = chain.of(void).init(&bindings, {});
     _ = live.push({});
     live.finish();
     try expect(12, out.total);
-    try expect(1, out.flushes);
+    try expect(1, out.finishes);
 }
 
 test "app supplies void for a generic entry and a normal map gets its type upstream" {
@@ -263,7 +267,7 @@ test "typed handlers specialize on demand and generic operators follow the prece
     try expect(z.End, joined.of(u8).Output);
     try string("twice", joined.params.children[1].params.children[0].meta.name);
     var answer: demo.Report = .{};
-    joined.runOne(.{ @as(u16, 3), &answer }, @as(u8, 7));
+    joined.once(.{ @as(u16, 3), &answer }, @as(u8, 7));
     try expect(43, answer.total);
 }
 
@@ -271,14 +275,15 @@ test "a custom operator can size its state from its concrete input" {
     const Last = struct {
         fn make(In: type, comptime _: anytype) type {
             return struct {
+                const Self = @This();
                 pub const Input = In;
                 pub const Output = In;
                 last: ?In = null,
-                pub fn push(self: *@This(), item: Input, _: anytype) z.Flow {
+                pub fn push(self: *Self, item: Input, _: anytype) z.Flow {
                     self.last = item;
                     return .more;
                 }
-                pub fn flush(self: *@This(), dest: anytype) void {
+                pub fn finish(self: *Self, dest: anytype) void {
                     if (self.last) |item| _ = dest.push(item);
                 }
             };
@@ -286,12 +291,12 @@ test "a custom operator can size its state from its concrete input" {
     };
     const op = z.genericStream(Last.make, .{});
     var answer: demo.Report = .{};
-    var destination = demo.save().init(u32, .{&answer}, {});
+    var destination = demo.save().of(u32).init(.{&answer}, {});
     inline for (.{ u16, u32 }) |T| {
-        const Instance = @TypeOf(op.init(T, .{}, &destination));
+        const Instance = @TypeOf(op.of(T).init(.{}, &destination));
         try expect(?T, @FieldType(@FieldType(Instance, "spec"), "last"));
     }
-    var live = z.pipe(.{ op, demo.save() }).init(u32, .{&answer}, {});
+    var live = z.pipe(.{ op, demo.save() }).of(u32).init(.{&answer}, {});
     _ = live.push(10);
     _ = live.push(20);
     live.finish();

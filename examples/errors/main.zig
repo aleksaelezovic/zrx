@@ -16,7 +16,7 @@ const save = pipe(.{
 
 pub fn main() void {
     var buffer: Buffer = .{};
-    save.runOne(.{&buffer}, [_]u8{ 10, 20, 30, 40 });
+    save.once(.{&buffer}, [_]u8{ 10, 20, 30, 40 });
 }
 
 const Buffer = struct {

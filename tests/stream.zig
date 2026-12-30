@@ -10,13 +10,14 @@ const Service = fixtures.Service;
 const App = fixtures.App;
 
 const Sink = struct {
+    const Self = @This();
     amount: u32 = 0,
     finishes: usize = 0,
-    pub fn push(self: *@This(), x: u32) z.Flow {
+    pub fn push(self: *Self, x: u32) z.Flow {
         self.amount += x;
         return .more;
     }
-    pub fn finish(self: *@This()) void {
+    pub fn finish(self: *Self) void {
         self.finishes += 1;
     }
 };
@@ -44,8 +45,8 @@ test "a composite resource supplies independent streams, including empty input" 
         const deps = try app.acquire(.{&t});
         defer app.release();
         try string("DWF", t.entries());
-        var one = Total.init(u32, deps, &sink);
-        var two = Total.init(u32, deps, &sink);
+        var one = Total.of(u32).init(deps, &sink);
+        var two = Total.of(u32).init(deps, &sink);
         try string("DWF", t.entries());
         _ = one.push(2);
         _ = one.push(3);
@@ -70,13 +71,13 @@ test "an exact input overrides construction, defaults win inside a constructed v
     const y = z.inject(Service, .{ db, n, special });
     try expect(14, y.count);
     var out: Sink = .{};
-    var p = z.map(multiply).init(u32, .{ db, n, special }, &out);
+    var p = z.map(multiply).of(u32).init(.{ db, n, special }, &out);
     _ = p.push(3);
     p.finish();
     try expect(33, out.amount);
 }
 
-test "stream flush precedes downstream flush and leaves borrowed destinations alone" {
+test "upstream finish precedes downstream finish and leaves borrowed destinations alone" {
     const P = z.pipe(.{ z.fold(1, sum), z.fold(2, sum) }).of(u32);
     var sink: Sink = .{};
     var s = P.init(.{@as(u32, 100)}, &sink);
@@ -96,22 +97,23 @@ test "metadata belongs to occurrences on the declaration tree" {
     var sink: Sink = .{};
     var trace: Trace = .{};
     const deps = .{Database{ .trace = &trace, .amount = 5 }};
-    try expect(@TypeOf(op.init(u32, deps, &sink)), @TypeOf(labelled.init(u32, deps, &sink)));
+    try expect(@TypeOf(op.of(u32).init(deps, &sink)), @TypeOf(labelled.of(u32).init(deps, &sink)));
 }
 
 test "custom stream metadata is read without running the stream" {
     const Scale = z.stream(struct {
+        const Self = @This();
         pub const meta = .{ .app = .{ .name = "scale" } };
         pub const Output = u32;
         service: Service,
-        pub fn push(self: *@This(), x: u32, dest: anytype) z.Flow {
+        pub fn push(self: *Self, x: u32, dest: anytype) z.Flow {
             return dest.push(x * self.service.read.db.amount);
         }
     });
     try string("scale", Scale.meta.app.name);
     var t: Trace = .{};
     var out: Sink = .{};
-    var s = Scale.init(u32, .{Database{ .trace = &t, .amount = 5 }}, &out);
+    var s = Scale.of(u32).init(.{Database{ .trace = &t, .amount = 5 }}, &out);
     _ = s.push(4);
     s.finish();
     try expect(20, out.amount);
@@ -139,28 +141,30 @@ test "filter receives the same dependency twice and a generic handler gets the i
     try string("ptppt", trace.entries());
 }
 
-test "a supplied spec cannot replace the stream's local state" {
+test "an exact spec supplies the initial state including its dependencies" {
     const Spec = struct {
+        const Self = @This();
         pub const Output = u32;
         delta: u32,
         count: u32 = 0,
-        pub fn push(self: *@This(), item: u32, dest: anytype) z.Flow {
+        pub fn push(self: *Self, item: u32, dest: anytype) z.Flow {
             self.count += self.delta;
             return dest.push(self.count + item);
         }
     };
     var out: Sink = .{};
-    var live = z.stream(Spec).init(u32, .{ Spec{ .count = 99, .delta = 25 }, @as(u32, 3) }, &out);
+    var live = z.stream(Spec).of(u32).init(.{ Spec{ .count = 99, .delta = 25 }, @as(u32, 3) }, &out);
     _ = live.push(2);
     live.finish();
-    try expect(5, out.amount);
+    try expect(126, out.amount);
 }
 
-test "only a sequence has children and each occurrence has fresh state" {
+test "only a sequence has children and each occurrence copies its initial state" {
     const Counter = struct {
+        const Self = @This();
         pub const Output = u32;
         n: u32 = 0,
-        pub fn push(self: *@This(), item: u32, dest: anytype) z.Flow {
+        pub fn push(self: *Self, item: u32, dest: anytype) z.Flow {
             self.n += item;
             return dest.push(self.n);
         }
@@ -173,20 +177,20 @@ test "only a sequence has children and each occurrence has fresh state" {
     try expect(2, p.params.children.len);
     try expect(1, p.params.children[1].params.children.len);
     var sink: Sink = .{};
-    var live = p.init(u32, .{Counter{ .n = 100 }}, &sink);
-    _ = live.push(1); // 1 -> 1
-    _ = live.push(2); // 3 -> 4
+    var live = p.of(u32).init(.{Counter{ .n = 100 }}, &sink);
+    _ = live.push(1); // 101 -> 201
+    _ = live.push(2); // 103 -> 304
     live.finish();
-    try expect(5, sink.amount);
+    try expect(505, sink.amount);
 }
 
 test "finishing nested folds stops at a caller-supplied live fold" {
     var sink: Sink = .{};
-    var tail = z.fold(100, sum).init(u32, .{}, &sink);
+    var tail = z.fold(100, sum).of(u32).init(.{}, &sink);
     const first = z.pipe(.{z.fold(1, sum)});
     const p = z.pipe(.{ first, z.fold(2, sum) });
-    var left = p.init(u32, .{}, &tail);
-    var right = p.init(u32, .{}, &tail);
+    var left = p.of(u32).init(.{}, &tail);
+    var right = p.of(u32).init(.{}, &tail);
     _ = left.push(7);
     left.finish();
     right.finish(); // empty, still emits its two seeds
@@ -217,7 +221,7 @@ test "inputs resolve on demand, generic sequences retain their original children
     try string("tail", p.params.children[1].meta.label);
     inline for (.{ head, generic, tail, p }) |S| try std.testing.expect(!@hasDecl(S, "Live"));
     var sink: Sink = .{};
-    var instance = p.init(u8, .{}, &sink);
+    var instance = p.of(u8).init(.{}, &sink);
     _ = instance.push(5);
     instance.finish();
     try expect(5, sink.amount);
@@ -225,7 +229,7 @@ test "inputs resolve on demand, generic sequences retain their original children
 
 test "a destination passed by value is a copy and is never finished by the stage" {
     const original: Sink = .{};
-    var instance = z.fold(1, sum).init(u32, .{}, original);
+    var instance = z.fold(1, sum).of(u32).init(.{}, original);
     _ = instance.push(2);
     instance.finish();
     try expect(0, original.amount);
@@ -237,10 +241,11 @@ test "a generic declaration defers its factory and keeps labels out of the insta
     const Offset = struct {
         fn make(In: type, comptime amount: u8) type {
             return struct {
+                const Self = @This();
                 pub const Input = In;
                 pub const Output = In;
                 pub const meta = .{ .label = "factory" };
-                pub fn push(_: *@This(), item: In, dest: anytype) z.Flow {
+                pub fn push(_: *Self, item: In, dest: anytype) z.Flow {
                     return dest.push(item + amount);
                 }
             };
@@ -292,16 +297,17 @@ test "even a plan need not validate input or End until run" {
 
 test "init resolves a signature without analyzing an unused push body" {
     const S = z.stream(struct {
+        const Self = @This();
         pub const Input = u32;
         pub const Output = z.End;
-        pub fn push(_: *@This(), _: Input, _: void) z.Flow {
+        pub fn push(_: *Self, _: Input, _: void) z.Flow {
             @compileError("push body was evaluated");
         }
     });
-    _ = S.init(u32, .{}, {});
+    _ = S.of(u32).init(.{}, {});
 }
 
-test "nested folds flush once left to right and stop before the external destination" {
+test "nested folds finish once left to right and stop before the external destination" {
     const a = z.fold(1, sum);
     const b = z.fold(2, sum);
     const c = z.fold(4, sum);
@@ -317,13 +323,13 @@ test "nested folds flush once left to right and stop before the external destina
     };
     inline for (shapes) |P| {
         var sink: Sink = .{};
-        var live = P.init(u32, .{}, &sink);
+        var live = P.of(u32).init(.{}, &sink);
         _ = live.push(16);
         try expect(0, sink.amount);
         live.finish();
         try expect(31, sink.amount);
         try expect(0, sink.finishes);
-        try expect(@sizeOf(@TypeOf(shapes[0].init(u32, .{}, &sink))), @sizeOf(@TypeOf(live)));
+        try expect(@sizeOf(@TypeOf(shapes[0].of(u32).init(.{}, &sink))), @sizeOf(@TypeOf(live)));
     }
 }
 
@@ -335,14 +341,15 @@ test "a single child keeps its label when the parent specializes" {
     const named = parent.withMeta(.{ .name = "parent" });
     try string("parent", named.of(u32).meta.name);
     try string("child", named.params.children[0].of(u32).meta.name);
-    try expect(@TypeOf(parent.init(u32, .{}, Sink{})), @TypeOf(named.init(u32, .{}, Sink{})));
+    try expect(@TypeOf(parent.of(u32).init(.{}, Sink{})), @TypeOf(named.of(u32).init(.{}, Sink{})));
 }
 
 test "child metadata and structure stay independent even through a one-child specialization" {
     const Child = struct {
+        const Self = @This();
         pub const meta = .{ .label = "spec" };
         pub const Output = z.End;
-        pub fn push(_: *@This(), _: u32, _: void) z.Flow {
+        pub fn push(_: *Self, _: u32, _: void) z.Flow {
             return .done;
         }
     };
@@ -355,5 +362,5 @@ test "child metadata and structure stay independent even through a one-child spe
     try string("label", q.meta.children);
     try string("label", q.of(u32).meta.children);
     try expect(child, q.params.children[0]);
-    try expect(@TypeOf(p.init(u32, .{}, {})), @TypeOf(q.init(u32, .{}, {})));
+    try expect(@TypeOf(p.of(u32).init(.{}, {})), @TypeOf(q.of(u32).init(.{}, {})));
 }

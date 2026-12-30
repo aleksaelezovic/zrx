@@ -74,18 +74,20 @@ fn readWorker(config: Config, q: *const Queue, _: void) []const u8 {
 }
 
 const saveApi = z.stream(struct {
+    const Self = @This();
     pub const Output = z.End;
     report: *Report,
-    pub fn push(self: *@This(), item: []const u8, _: void) z.Flow {
+    pub fn push(self: *Self, item: []const u8, _: void) z.Flow {
         self.report.api_name = item;
         return .done;
     }
 });
 
 const saveWorker = z.stream(struct {
+    const Self = @This();
     pub const Output = z.End;
     report: *Report,
-    pub fn push(self: *@This(), item: []const u8, _: void) z.Flow {
+    pub fn push(self: *Self, item: []const u8, _: void) z.Flow {
         self.report.worker_name = item;
         return .done;
     }

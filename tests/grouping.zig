@@ -6,10 +6,11 @@ const Log = struct { seen: [3]u8 = @splat(0) };
 
 fn reader(comptime i: usize) type {
     return z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         db: *const Database,
         log: *Log,
-        pub fn push(self: *@This(), _: void, _: void) z.Flow {
+        pub fn push(self: *Self, _: void, _: void) z.Flow {
             self.log.seen[i] = self.db.name;
             return .done;
         }

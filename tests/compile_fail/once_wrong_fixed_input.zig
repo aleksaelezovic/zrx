@@ -1,5 +1,5 @@
 const ex = @import("support.zig");
 
 test {
-    ex.sink.runOne(.{}, "bad");
+    ex.sink.once(.{}, "bad");
 }

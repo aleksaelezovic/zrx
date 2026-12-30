@@ -1,4 +1,4 @@
-//! Operators use the same push and flush contract as custom streams.
+//! Operators use the same push and finish contract as custom streams.
 const std = @import("std");
 const di = @import("di.zig");
 const genericStream = @import("stream.zig").genericStream;
@@ -19,11 +19,11 @@ fn Map(In: type, comptime f: anytype) type {
     }
 
     const Spec = struct {
-        pub const Input = In;
-        pub const Output = F.Result(&.{Input});
+        const Self = @This();
+        pub const Output = F.Result(&.{In});
         transform: F,
 
-        pub fn push(self: *@This(), item: Input, dest: anytype) Flow {
+        pub fn push(self: *Self, item: In, dest: anytype) Flow {
             return dest.push(self.transform.call(.{item}));
         }
     };
@@ -44,11 +44,11 @@ fn Filter(In: type, comptime f: anytype) type {
     }
 
     const Spec = struct {
-        pub const Input = In;
-        pub const Output = Input;
+        const Self = @This();
+        pub const Output = In;
         keep: F,
 
-        pub fn push(self: *@This(), item: Input, dest: anytype) Flow {
+        pub fn push(self: *Self, item: In, dest: anytype) Flow {
             return if (self.keep.call(.{item})) dest.push(item) else .more;
         }
     };
@@ -69,11 +69,11 @@ fn Tap(In: type, comptime f: anytype) type {
     }
 
     const Spec = struct {
-        pub const Input = In;
-        pub const Output = Input;
+        const Self = @This();
+        pub const Output = In;
         effect: F,
 
-        pub fn push(self: *@This(), item: Input, dest: anytype) Flow {
+        pub fn push(self: *Self, item: In, dest: anytype) Flow {
             self.effect.call(.{item});
             return dest.push(item);
         }
@@ -100,17 +100,17 @@ fn Fold(In: type, comptime params: anytype) type {
     }
 
     const Spec = struct {
-        pub const Input = In;
+        const Self = @This();
         pub const Output = State;
         reduce: F,
         value: State = seed,
 
-        pub fn push(self: *@This(), item: Input, _: anytype) Flow {
+        pub fn push(self: *Self, item: In, _: anytype) Flow {
             self.value = self.reduce.call(.{ self.value, item });
             return .more;
         }
 
-        pub fn flush(self: *@This(), dest: anytype) void {
+        pub fn finish(self: *Self, dest: anytype) void {
             _ = dest.push(self.value);
         }
     };
@@ -132,11 +132,11 @@ fn Terminate(In: type, comptime _: anytype) type {
     }
 
     const Spec = struct {
-        pub const Input = In;
+        const Self = @This();
         pub const Output = End;
         stopped: bool = false,
 
-        pub fn push(self: *@This(), result: Input, _: void) Flow {
+        pub fn push(self: *Self, result: In, _: void) Flow {
             if (self.stopped) return .done;
             if (!bare) {
                 if (result) |_| return .more else |_| {}
@@ -159,10 +159,10 @@ fn Flatten(In: type, comptime _: anytype) type {
     }
 
     const Spec = struct {
-        pub const Input = In;
+        const Self = @This();
         pub const Output = ElementOf(In).?;
 
-        pub fn push(_: *@This(), items: Input, dest: anytype) Flow {
+        pub fn push(_: *Self, items: In, dest: anytype) Flow {
             for (items) |item| {
                 if (dest.push(item) == .done) return .done;
             }

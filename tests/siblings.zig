@@ -49,11 +49,12 @@ const Channel = struct {
     }
 };
 const mark = z.stream(struct {
+    const Self = @This();
     pub const Output = z.End;
     channel: *Channel,
     inherited: *const Config,
     log: *Log,
-    pub fn push(self: *@This(), _: void, _: void) z.Flow {
+    pub fn push(self: *Self, _: void, _: void) z.Flow {
         const i = self.inherited.id;
         if (self.channel.session.id != i) @panic("incorrect sibling");
         self.log.results[i] = 100 + i;
@@ -99,15 +100,17 @@ test "a composite resource works without an app and its child can borrow from it
 }
 test "a complete stream can emit void before its actual terminal" {
     const noop = z.stream(struct {
+        const Self = @This();
         pub const Output = void;
-        pub fn push(_: *@This(), _: void, dest: anytype) z.Flow {
+        pub fn push(_: *Self, _: void, dest: anytype) z.Flow {
             return dest.push({});
         }
     });
     const consume = z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         count: *usize,
-        pub fn push(self: *@This(), _: void, _: void) z.Flow {
+        pub fn push(self: *Self, _: void, _: void) z.Flow {
             self.count.* += 1;
             return .done;
         }

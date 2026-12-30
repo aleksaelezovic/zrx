@@ -19,10 +19,11 @@ fn add(sum: u64, value: u32) u64 {
     return sum +% value;
 }
 const store = zrx.stream(struct {
+    const Self = @This();
     pub const Output = zrx.End;
     out: *u64,
 
-    pub fn push(self: *@This(), value: u64, _: void) zrx.Flow {
+    pub fn push(self: *Self, value: u64, _: void) zrx.Flow {
         self.out.* = value;
         return .done;
     }
@@ -47,7 +48,7 @@ fn byHand(items: []const u32, by: u32) u64 {
 
 fn byPipe(items: []const u32, by: u32) u64 {
     var total: u64 = 0;
-    direct.runOne(.{ Scale{ .by = by }, &total }, items);
+    direct.once(.{ Scale{ .by = by }, &total }, items);
     return total;
 }
 

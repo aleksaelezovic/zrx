@@ -5,17 +5,46 @@ the `zrx` module and Zig 0.17.0.
 
 ## Choose how to run
 
-| Call | Input | Output | Lifetime |
+| Call | Input | Result | Lifetime |
 | --- | --- | --- | --- |
-| `p.runOne(deps, item)` | One item | `End` | A fresh chain per call |
-| `p.run(deps)` | One `void` event | `End` | A fresh chain per call |
-| `p.init(In, deps, dest)` | As many pushes as the caller makes | The type accepted by `dest` | Caller invokes `finish()` once |
+| `p.once(deps, item)` | One item, type inferred | First output as `?Output`, or `void` for a sink | One instance per call |
+| `p.of(T).once(deps, item)` | One item coerced to `T` | Same as above | One instance per call |
+| `p.run(deps)` | One `void` event | `void`, requires `End` | One instance per call |
+| `p.of(T).init(deps, dest)` | Caller pushes items of type `T` | An instance | Caller invokes `finish()` once |
 | `try service.run(inputs)` | Each pipeline starts with `void` | Each ends in `End` | The app owns resource acquisition, execution and release |
 
-A single push can produce many items. A source is a stream whose input is
-`void`. A sink declares `pub const Output = zrx.End` and receives `{}` as its
-destination. A `void` output still carries an event, so another stream can
-consume it.
+A declaration such as `map(f)` or `pipe(...)` waits for its input type.
+`p.of(T)` produces a specialized stream at compile time. Its `Spec` is the
+concrete struct containing the fields and methods for one stage. Only
+`init` constructs an instance with its own state and a destination.
+Both `once` and `run` do that for you and finish the instance before returning.
+
+### Capture a result
+
+```zig
+const find = zrx.pipe(.{ zrx.flatten(), zrx.filter(isEven) });
+const first = find.once(.{}, [_]u32{ 3, 5, 8, 10 }); // ?u32 holding 8
+const empty = find.once(.{}, [_]u32{ 3, 5 });        // null
+
+fn isEven(n: u32) bool {
+    return n % 2 == 0;
+}
+```
+
+One input can produce many outputs. For an open stream, `once` asks the
+producer to stop at the first output. It still finishes the instance.
+A value emitted during finish can fill an empty result, as in the quickstart's
+fold. It cannot replace a captured value. If the result contains a pointer
+or slice, its backing storage must survive the call. A view into temporary
+stream state is only safe to consume during the push.
+
+A sink declares `pub const Output = zrx.End` and receives `{}` as its
+destination. In that case `once` returns `void` and the sink decides when
+to stop. A stream emitting a `void` event instead returns `?void`, which
+distinguishes the event from an empty result. An optional item likewise
+gives two levels of optionality. Error unions travel as items.
+
+### Drive an instance
 
 A handler's trailing parameters receive data. Leading parameters are
 dependencies bound when the stream is created.
@@ -39,7 +68,7 @@ const Total = struct {
 
 test "manual driver" {
     var total: Total = .{};
-    var live = zrx.map(scale).init(u32, .{Factor{ .by = 3 }}, &total);
+    var live = zrx.map(scale).of(u32).init(.{Factor{ .by = 3 }}, &total);
     for ([_]u32{ 2, 4 }) |n| {
         if (live.push(n) == .done) break;
     }
@@ -52,7 +81,7 @@ Pass `&total` to update the caller's destination. Passing `total` by value
 stores a copy in the instance. Use `@TypeOf(live)` to name the instance type.
 
 Call `finish()` once, even if a push answered `.done`. Each stage invokes
-its spec's optional `flush` before the next stage finishes. This lets a
+its spec's optional `finish(dest)` before the next stage finishes. This lets a
 final fold result pass through the rest of the pipe. The caller remains
 responsible for finishing an external destination. Do not push again
 after finishing.
@@ -68,7 +97,7 @@ A sink must come last.
 | `map(f)` | Emit the result of `f(deps..., item)`. |
 | `filter(f)` | Forward the item when the predicate returns `true`. |
 | `tap(f)` | Call a void effect, then forward the original item. |
-| `fold(seed, f)` | Accumulate with `f(deps..., state, item)`. Flush the final state, including the seed for empty input. |
+| `fold(seed, f)` | Accumulate with `f(deps..., state, item)`. Emit the final state at finish, including the seed for empty input. |
 | `flatten()` | Emit elements of a slice, array or pointer to an array. Stop iterating on `.done`. |
 | `terminate()` | Consume `E!void` or an error set. Stop this pipeline on the first error. |
 
@@ -78,12 +107,11 @@ item parameter and passes each output type to the next stage. Use
 `p.of(T).Output` to inspect the result without injecting dependencies.
 Pass the original declaration to `pipe` or `app`.
 
-For manual execution, `p.init(T, deps, dest)` supplies the first input type
-and constructs fresh state for each stage. Every stage draws from the same
-dependencies. In the example above, this is when `scale` gets its `Factor`.
-`runOne` uses the exact type of its argument. For a pipe expecting `u32`,
-write `p.runOne(deps, @as(u32, 42))` because a bare `42` has type
-`comptime_int`. A call to `run` supplies `void` and requires a sink.
+`p.once(deps, @as(u32, 42))` specializes on the exact type of its argument.
+For an untyped literal, write `p.of(u32).once(deps, 42)`. Both forms create
+the same stream. Similarly, `p.run(deps)` delegates to `p.of(void).run(deps)`.
+A specialized stream can run only when its input is `void` and its output
+is `End`.
 
 A fold takes its state type from the reducer's state parameter when declared.
 For an `anytype` state, give the seed a concrete type such as `@as(u64, 0)`.
@@ -103,10 +131,10 @@ fn repeat(comptime times: usize) type {
 
 fn Repeat(In: type, comptime times: usize) type {
     return struct {
-        pub const Input = In;
-        pub const Output = Input;
+        const Self = @This();
+        pub const Output = In;
 
-        pub fn push(_: *@This(), item: Input, dest: anytype) zrx.Flow {
+        pub fn push(_: *Self, item: In, dest: anytype) zrx.Flow {
             for (0..times) |_| {
                 if (dest.push(item) == .done) return .done;
             }
@@ -117,7 +145,7 @@ fn Repeat(In: type, comptime times: usize) type {
 ```
 
 For a fixed type, use `zrx.stream(Spec)` directly. An optional
-`pub fn flush(self: *@This(), dest: anytype) void` can emit buffered items.
+`pub fn finish(self: *Self, dest: anytype) void` can emit buffered items.
 The destination is borrowed for that call. A producer stops pushing when
 answered `.done`. A stage that ends a stream itself must keep answering
 `.done` if later offered a final value.
@@ -128,7 +156,7 @@ A fallible map emits its entire error union as an item. Use a handler that
 explicitly accepts that type. A successful payload needs a consumer too.
 The [errors example](../examples/errors/main.zig) sends `error{Full}!void`
 through `tap(report)` and `terminate()`. The error stays local to that pipeline.
-A spec can emit errors during `flush` the same way.
+A spec can emit errors during `finish` the same way.
 
 `op.withMeta(.{ .name = "read" })` labels an occurrence, including a whole
 pipe. Read the label through `op.meta.name` at compile time. A second
@@ -144,9 +172,11 @@ Specialization keeps the declaration's labels, even for a one-child pipe.
 ## Dependency injection
 
 `zrx.inject(T, deps)` resolves a type from a tuple or an acquired view. A
-stream constructs its own state every time. The injector fills required fields
-and preserves defaults, including fold seeds. Exact values win over building a
-nested struct from its fields. Injection never calls constructors.
+stream uses the same rules for its spec and every child. An exact value wins.
+Supplying a `Counter{ .n = 5 }` dependency starts every occurrence of that
+spec with a copy of the supplied counter. Its pointer fields still refer to
+the same targets. Otherwise the injector fills required fields recursively
+and preserves defaults, including fold seeds. Injection never calls constructors.
 
 | Field | Meaning |
 | --- | --- |
@@ -258,7 +288,7 @@ An app can return resource acquisition errors and, for concurrent apps,
   The synchronous fixtures also compile for freestanding Wasm32 and Thumb.
 - `zig build zero-overhead` compares normalized LLVM instruction shapes against
   handwritten loops on baseline AArch64 and x86-64 Linux. On each target,
-  32 fixtures match exactly after normalization. Nine use the `lean_*`
+  34 fixtures match exactly after normalization. Nine use the `lean_*`
   limit of 25% extra instructions, no non-intrinsic calls and no increase
   in the number of loads, stores or stack allocations. They cover buffering,
   early stops and flattening slices. Separate tests compare results.

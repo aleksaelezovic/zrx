@@ -32,10 +32,11 @@ const Shared = struct {
 
 fn source(comptime i: usize) type {
     return z.stream(struct {
+        const Self = @This();
         pub const Output = usize;
         shared: *Shared,
 
-        pub fn push(self: *@This(), _: void, dest: anytype) z.Flow {
+        pub fn push(self: *Self, _: void, dest: anytype) z.Flow {
             const s = self.shared;
             s.ready[i].set(s.io);
             s.ready[1 - i].wait(s.io) catch {
@@ -49,17 +50,18 @@ fn source(comptime i: usize) type {
 
 fn sink(comptime i: usize) type {
     return z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         shared: *Shared,
         count: usize = 0,
 
-        pub fn push(self: *@This(), item: usize, _: void) z.Flow {
+        pub fn push(self: *Self, item: usize, _: void) z.Flow {
             std.debug.assert(item == i);
             self.count += 1;
             return .done;
         }
 
-        pub fn flush(self: *@This(), _: void) void {
+        pub fn finish(self: *Self, _: void) void {
             const log = self.shared.log;
             log.received[i] = self.count;
             log.finished[i] = true;
@@ -84,9 +86,10 @@ test "both source tasks rendezvous while one shared resource is alive" {
 
 test "terminate on an application error stops only that pipeline" {
     const producer = z.stream(struct {
+        const Self = @This();
         pub const Output = error{Failed}!void;
         shared: *Shared,
-        pub fn push(self: *@This(), _: void, dest: anytype) z.Flow {
+        pub fn push(self: *Self, _: void, dest: anytype) z.Flow {
             const s = self.shared;
             const answer = dest.push(error.Failed);
             s.log.terminated = answer == .done;
@@ -95,9 +98,10 @@ test "terminate on an application error stops only that pipeline" {
         }
     });
     const sibling = z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         shared: *Shared,
-        pub fn push(self: *@This(), _: void, _: void) z.Flow {
+        pub fn push(self: *Self, _: void, _: void) z.Flow {
             const s = self.shared;
             s.blocked.wait(s.io) catch {
                 s.log.canceled = true;
@@ -143,9 +147,10 @@ test "independent single-stream apps can declare distinct inputs" {
     const count = struct {
         fn make(T: type) type {
             return z.app(.{ z.input(*T), z.stream(struct {
+                const Self = @This();
                 pub const Output = z.End;
                 tally: *T,
-                pub fn push(self: *@This(), _: void, _: void) z.Flow {
+                pub fn push(self: *Self, _: void, _: void) z.Flow {
                     self.tally.n += 1;
                     return .done;
                 }
@@ -164,39 +169,40 @@ test "independent single-stream apps can declare distinct inputs" {
     try eq(2, y.n);
 }
 
+const Cancellation = struct {
+    entered: [2]std.Io.Event = .{ .unset, .unset },
+    log: Log = .{},
+
+    fn wait(comptime index: usize) type {
+        return z.stream(struct {
+            const Self = @This();
+            pub const Output = z.End;
+            shared: *Shared,
+            state: *Cancellation,
+
+            pub fn push(self: *Self, _: void, _: void) z.Flow {
+                const io = self.shared.io;
+                self.state.entered[index].set(io);
+                self.shared.blocked.wait(io) catch return .done;
+                unreachable;
+            }
+
+            pub fn finish(self: *Self, _: void) void {
+                self.shared.log.finished[index] = true;
+            }
+        });
+    }
+
+    fn run(self: *Cancellation, io: std.Io) !void {
+        const job = z.app(.{ common, z.input(*Cancellation), wait(0), wait(1) });
+        try job.run(.{ io, self, &self.log });
+    }
+};
+
 test "caller cancellation joins both live pipelines before release" {
-    const State = struct {
-        const Self = @This();
-        entered: [2]std.Io.Event = .{ .unset, .unset },
-        log: Log = .{},
-
-        fn wait(comptime index: usize) type {
-            return z.stream(struct {
-                pub const Output = z.End;
-                shared: *Shared,
-                state: *Self,
-
-                pub fn push(self: *@This(), _: void, _: void) z.Flow {
-                    const io = self.shared.io;
-                    self.state.entered[index].set(io);
-                    self.shared.blocked.wait(io) catch return .done;
-                    unreachable;
-                }
-
-                pub fn flush(self: *@This(), _: void) void {
-                    self.shared.log.finished[index] = true;
-                }
-            });
-        }
-
-        fn run(self: *@This(), io: std.Io) !void {
-            const job = z.app(.{ common, z.input(*Self), wait(0), wait(1) });
-            try job.run(.{ io, self, &self.log });
-        }
-    };
     const io = std.testing.io;
-    var state: State = .{};
-    var caller = try io.concurrent(State.run, .{ &state, io });
+    var state: Cancellation = .{};
+    var caller = try io.concurrent(Cancellation.run, .{ &state, io });
     defer caller.cancel(io) catch {};
     for (&state.entered) |*event| try event.wait(io);
     try std.testing.expectError(error.Canceled, caller.cancel(io));
@@ -206,24 +212,27 @@ test "caller cancellation joins both live pipelines before release" {
 
 test "one common Io launches the group and a child uses its scoped Io" {
     const Child = struct {
+        const Self = @This();
         io: std.Io,
         seen: bool = false,
 
-        fn backend(self: *@This()) std.Io {
+        fn backend(self: *Self) std.Io {
             return self.io;
         }
     };
     const idle = z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
-        pub fn push(_: *@This(), _: void, _: void) z.Flow {
+        pub fn push(_: *Self, _: void, _: void) z.Flow {
             return .done;
         }
     });
     const check = z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         io: std.Io,
         child: *Child,
-        pub fn push(self: *@This(), _: void, _: void) z.Flow {
+        pub fn push(self: *Self, _: void, _: void) z.Flow {
             self.child.seen = self.io.userdata == self.child.io.userdata and
                 self.io.vtable == self.child.io.vtable;
             return .done;

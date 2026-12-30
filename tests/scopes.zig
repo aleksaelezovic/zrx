@@ -37,20 +37,21 @@ test "concurrent error set includes acquisition, cancellation, and task launch" 
 
 const Local = struct {
     n: usize = 0,
-    flushed: usize = 0,
+    finished: usize = 0,
     fn acquire() Local {
         return .{};
     }
 };
 const count = z.stream(struct {
+    const Self = @This();
     pub const Output = z.End;
     state: *Local,
-    pub fn push(self: *@This(), _: void, _: void) z.Flow {
+    pub fn push(self: *Self, _: void, _: void) z.Flow {
         self.state.n += 1;
         return .done;
     }
-    pub fn flush(self: *@This(), _: void) void {
-        self.state.flushed += 1;
+    pub fn finish(self: *Self, _: void) void {
+        self.state.finished += 1;
         if (self.state.n != 1) @panic("expected a new resource instance");
     }
 });
@@ -66,9 +67,10 @@ fn invalid(_: void) Incoming {
     return error.BadRow;
 }
 const receive = z.stream(struct {
+    const Self = @This();
     pub const Output = z.End;
     seen: *bool,
-    pub fn push(self: *@This(), item: Incoming, _: void) z.Flow {
+    pub fn push(self: *Self, item: Incoming, _: void) z.Flow {
         _ = item catch |err| {
             self.seen.* = err == error.BadRow;
             return .done;
@@ -98,18 +100,19 @@ test "direct stream run returns void and finishes after done" {
     try t.expectEqual(void, @TypeOf(count.run(.{&state})));
     count.run(.{&state});
     try t.expectEqual(1, state.n);
-    try t.expectEqual(1, state.flushed);
+    try t.expectEqual(1, state.finished);
 }
 
 test "a read-only child binding wins over a mutable pointer in its parent" {
     const check = z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         observed: *const Local,
-        pub fn push(self: *@This(), _: void, _: void) z.Flow {
+        pub fn push(self: *Self, _: void, _: void) z.Flow {
             std.debug.assert(self.observed.n == 99);
             return .done;
         }
-        pub fn flush(self: *@This(), _: void) void {
+        pub fn finish(self: *Self, _: void) void {
             if (self.observed.n != 99) @panic("wrong slot");
         }
     });
@@ -123,10 +126,11 @@ test "a read-only child binding wins over a mutable pointer in its parent" {
 test "an ordinary aggregate is still constructed recursively from visible providers" {
     const Options = struct { config: ex.Config, retries: usize = 5 };
     const nested = z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         opts: Options,
         ok: *bool,
-        pub fn push(self: *@This(), _: void, _: void) z.Flow {
+        pub fn push(self: *Self, _: void, _: void) z.Flow {
             self.ok.* = std.mem.eql(u8, self.opts.config.name, "nested") and self.opts.retries == 5;
             return .done;
         }
@@ -149,9 +153,10 @@ test "an infallible sink can consume a failed write as an item, leaving only acq
             return error.WriteFailed;
         }
         const result = z.stream(struct {
+            const Self = @This();
             pub const Output = z.End;
             handled: *bool,
-            pub fn push(self: *@This(), status: Status, _: void) z.Flow {
+            pub fn push(self: *Self, status: Status, _: void) z.Flow {
                 status catch {
                     self.handled.* = true;
                 };
@@ -170,9 +175,10 @@ test "an infallible sink can consume a failed write as an item, leaving only acq
 
 test "declaration order breaks ties only between ready resources and release reverses acquisition" {
     const Trace = struct {
+        const Self = @This();
         events: [4]u8 = undefined,
         len: usize = 0,
-        fn add(self: *@This(), ch: u8) void {
+        fn add(self: *Self, ch: u8) void {
             self.events[self.len] = ch;
             self.len += 1;
         }
@@ -193,8 +199,9 @@ test "declaration order breaks ties only between ready resources and release rev
         }
     }.make;
     const done = z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
-        pub fn push(_: *@This(), _: void, _: void) z.Flow {
+        pub fn push(_: *Self, _: void, _: void) z.Flow {
             return .done;
         }
     });

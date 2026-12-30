@@ -26,11 +26,12 @@ fn rows(items: []const u32, _: void) []const u32 {
 const source = z.pipe(.{ z.map(rows), z.flatten() });
 const sumPipe = z.pipe(.{ z.fold(0, add), stages.store });
 const takeWhile = z.stream(struct {
+    const Self = @This();
     pub const Output = u32;
     limit: Limit,
     stopped: bool = false,
 
-    pub fn push(self: *@This(), item: u32, dest: anytype) z.Flow {
+    pub fn push(self: *Self, item: u32, dest: anytype) z.Flow {
         if (!below(self.limit, item)) {
             // No unsigned value is below zero. Later pushes stay stopped.
             self.limit.value = 0;
@@ -40,11 +41,12 @@ const takeWhile = z.stream(struct {
     }
 });
 const skipWhile = z.stream(struct {
+    const Self = @This();
     pub const Output = u32;
     limit: Limit,
     skipping: bool = true,
 
-    pub fn push(self: *@This(), item: u32, dest: anytype) z.Flow {
+    pub fn push(self: *Self, item: u32, dest: anytype) z.Flow {
         if (self.skipping and below(self.limit, item)) return .more;
         self.skipping = false;
         return dest.push(item);
@@ -58,7 +60,7 @@ pub fn injected(comptime library: bool, items: []const u32, k: u32, max: u32, bi
     var result: u64 = 0;
     if (library) {
         const p = z.pipe(.{ z.flatten(), z.map(scale), z.filter(below), z.fold(0, sum), stages.store });
-        p.runOne(.{ l, &result, b, s }, items);
+        p.once(.{ l, &result, b, s }, items);
     } else {
         for (items) |x| {
             const y = scale(s, x);
@@ -76,7 +78,7 @@ pub fn takenWhile(comptime library: bool, items: []const u32, max: u32) u64 {
     const limit = Limit{ .value = max };
     var result: u64 = 0;
     if (library) {
-        z.pipe(.{ z.flatten(), takeWhile, sumPipe }).runOne(.{ limit, &result }, items);
+        z.pipe(.{ z.flatten(), takeWhile, sumPipe }).once(.{ limit, &result }, items);
     } else {
         for (items) |x| {
             if (!below(limit, x)) break;
@@ -98,7 +100,7 @@ pub fn skippedWhile(comptime library: bool, items: []const u32, max: u32) u64 {
     const limit = Limit{ .value = max };
     var result: u64 = 0;
     if (library) {
-        z.pipe(.{ z.flatten(), skipWhile, sumPipe }).runOne(.{ limit, &result }, items);
+        z.pipe(.{ z.flatten(), skipWhile, sumPipe }).once(.{ limit, &result }, items);
     } else {
         var skipping = true;
         for (items) |x| {
@@ -145,17 +147,19 @@ const Counter = struct {
 };
 
 const record = z.stream(struct {
+    const Self = @This();
     pub const Output = z.End;
     counter: *Counter,
-    pub fn push(self: *@This(), value: u64, _: void) z.Flow {
+    pub fn push(self: *Self, value: u64, _: void) z.Flow {
         self.counter.record(value);
         return .more;
     }
 });
 
 const discard = z.stream(struct {
+    const Self = @This();
     pub const Output = z.End;
-    pub fn push(_: *@This(), _: u32, _: void) z.Flow {
+    pub fn push(_: *Self, _: u32, _: void) z.Flow {
         return .more;
     }
 });
@@ -165,7 +169,7 @@ pub fn running(comptime library: bool, items: []const u32, seed: u64) u64 {
     var counter = Counter{ .value = seed };
     if (library) {
         const p = z.pipe(.{ z.flatten(), z.tap(Counter.note), stages.scan(0), record });
-        p.runOne(.{&counter}, items);
+        p.once(.{&counter}, items);
     } else {
         var total: u64 = 0;
         for (items) |x| {
@@ -184,7 +188,7 @@ export fn same_tap_scan(ptr: [*]const u32, len: usize, seed: u64) u64 {
 pub fn drained(comptime library: bool, items: []const u32, seed: u64) u64 {
     var counter = Counter{ .value = seed };
     if (library) {
-        z.pipe(.{ z.flatten(), z.tap(Counter.note), discard }).runOne(.{&counter}, items);
+        z.pipe(.{ z.flatten(), z.tap(Counter.note), discard }).once(.{&counter}, items);
     } else {
         for (items) |x| counter.note(x);
     }
@@ -234,11 +238,12 @@ export fn same_di_resources(ptr: [*]const u32, len: usize, seed: u64, k: u32) u6
 }
 
 const scaled = z.stream(struct {
+    const Self = @This();
     pub const Output = u32;
     items: []const u32,
     factor: Scale,
 
-    pub fn push(self: *@This(), _: void, dest: anytype) z.Flow {
+    pub fn push(self: *Self, _: void, dest: anytype) z.Flow {
         for (self.items) |x| {
             if (dest.push(scale(self.factor, x)) == .done) return .done;
         }
@@ -297,7 +302,7 @@ pub fn perItem(comptime library: bool, items: []const u32, seed: u64, k: u32) u6
             var owner: R = .{};
             const deps = owner.acquire(.{ factor, &counter }) catch unreachable;
             defer owner.release();
-            p.runOne(deps, x);
+            p.once(deps, x);
         }
     } else {
         for (items) |x| {
@@ -330,10 +335,11 @@ pub fn borrowed(comptime library: bool, items: []const u32) u64 {
     var result: u64 = 0;
     if (library) {
         const terminal = z.stream(struct {
+            const Self = @This();
             pub const Output = z.End;
             acc: *Total,
             bias: Bias,
-            pub fn push(self: *@This(), x: u32, _: void) z.Flow {
+            pub fn push(self: *Self, x: u32, _: void) z.Flow {
                 self.acc.add(self.bias, x);
                 return .more;
             }
@@ -341,7 +347,7 @@ pub fn borrowed(comptime library: bool, items: []const u32) u64 {
         var owner: z.resources(.{ z.value(bias), z.resource(Total.open, Total.close), z.input(*u64) }) = .{};
         const deps = owner.acquire(.{&result}) catch unreachable;
         defer owner.release();
-        var live = terminal.init(u32, deps, {});
+        var live = terminal.of(u32).init(deps, {});
         for (items) |x| if (live.push(x) == .done) break;
         live.finish();
     } else {

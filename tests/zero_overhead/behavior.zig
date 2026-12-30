@@ -212,3 +212,10 @@ test "each exported pipeline agrees with its loop on empty, short and overflowin
         try expectEqual(core.lastOdd(false, items), core.lastOdd(true, items));
     }
 }
+
+test "once matches loops for early stop and final emission" {
+    for (inputs) |items| {
+        try expectEqual(core.firstOdd(false, items), core.firstOdd(true, items));
+        try expectEqual(core.capturedSum(false, items), core.capturedSum(true, items));
+    }
+}

@@ -53,22 +53,24 @@ const Queue = struct {
 };
 
 const readApi = stream(struct {
+    const Self = @This();
     pub const Output = zrx.End;
     db: *const Database,
     report: *Report,
 
-    pub fn push(self: *@This(), _: void, _: void) zrx.Flow {
+    pub fn push(self: *Self, _: void, _: void) zrx.Flow {
         self.report.api = self.db.name;
         return .done;
     }
 });
 
 const readQueue = stream(struct {
+    const Self = @This();
     pub const Output = zrx.End;
     queue: *const Queue,
     report: *Report,
 
-    pub fn push(self: *@This(), _: void, _: void) zrx.Flow {
+    pub fn push(self: *Self, _: void, _: void) zrx.Flow {
         self.report.worker = self.queue.name;
         return .done;
     }

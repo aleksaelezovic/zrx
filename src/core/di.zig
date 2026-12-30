@@ -16,12 +16,13 @@ const Location = struct { scope: usize = 0, slot: usize };
 /// scope. A view holds one pointer regardless of how many ancestors exist.
 pub fn View(Values: type, comptime scopes: anytype, comptime here: usize, comptime declared: []const type) type {
     return struct {
+        const Self = @This();
         pub const zrx_view: Marker = .{};
         pub const scope = here;
         const Storage = opaque {};
         ptr: *align(@alignOf(Values)) Storage,
 
-        pub fn init(values: *Values) @This() {
+        pub fn init(values: *Values) Self {
             return .{ .ptr = @ptrCast(values) };
         }
 
@@ -53,7 +54,7 @@ pub fn View(Values: type, comptime scopes: anytype, comptime here: usize, compti
             return if (B.writable) *B.Provides else *const B.Provides;
         }
 
-        fn ref(self: @This(), comptime pos: Location) Pointer(pos) {
+        fn ref(self: Self, comptime pos: Location) Pointer(pos) {
             const values: *Values = @ptrCast(self.ptr);
             return &values[pos.scope][pos.slot];
         }
@@ -157,21 +158,7 @@ fn failure(comptime path: []const u8, comptime message: []const u8) noreturn {
     @compileError("inject " ++ path ++ " — " ++ message);
 }
 
-/// Build a new T from its fields. Only the fields can come from deps.
-pub fn Fresh(T: type) type {
-    return struct { value: T };
-}
-
 pub fn resolve(T: type, D: type, path: []const u8, stack: []const type) Plan {
-    // Match the exact wrapper type before considering any supplied values.
-    if (@typeInfo(T) == .@"struct") {
-        const members = @typeInfo(T).@"struct".field_types;
-        if (members.len == 1 and T == Fresh(members[0])) {
-            const U = members[0];
-            return .{ .fields = &.{fields(U, D, @typeName(U), stack)} };
-        }
-    }
-
     if (locate(D, T)) |i| return .{ .slot = i };
     if (pointer(T)) {
         const U = @typeInfo(T).pointer.child;

@@ -20,29 +20,32 @@ const stages = @import("stages.zig");
 
 fn run(Pipeline: type, items: anytype) u64 {
     var out: u64 = 0;
-    z.pipe(.{ z.flatten(), Pipeline }).runOne(.{&out}, items);
+    z.pipe(.{ z.flatten(), Pipeline }).once(.{&out}, items);
     return out;
 }
 
 const present = z.stream(struct {
+    const Self = @This();
     pub const Output = u32;
-    pub fn push(_: *@This(), maybe: ?u32, dest: anytype) z.Flow {
+    pub fn push(_: *Self, maybe: ?u32, dest: anytype) z.Flow {
         return dest.push(maybe orelse return .more);
     }
 });
 
 const checked = z.stream(struct {
+    const Self = @This();
     pub const Output = error{Invalid}!u32;
-    pub fn push(_: *@This(), result: error{Invalid}!?u32, dest: anytype) z.Flow {
+    pub fn push(_: *Self, result: error{Invalid}!?u32, dest: anytype) z.Flow {
         const maybe = result catch |err| return dest.push(err);
         return dest.push(maybe orelse return .more);
     }
 });
 
 const whileEven = z.stream(struct {
+    const Self = @This();
     pub const Output = u32;
     stopped: bool = false,
-    pub fn push(self: *@This(), x: u32, dest: anytype) z.Flow {
+    pub fn push(self: *Self, x: u32, dest: anytype) z.Flow {
         if (self.stopped or !even(x)) {
             self.stopped = true;
             return .done;
@@ -145,7 +148,7 @@ export fn same_filter_map_error(ptr: [*]const u32, len: usize) u64 {
 pub fn concatenated(comptime library: bool, items: []const u32, end: u32) u64 {
     if (library) {
         var result: u64 = 0;
-        var live = total.init(u32, .{&result}, {});
+        var live = total.of(u32).init(.{&result}, {});
         _ = live.push(7);
         for (items) |x| _ = live.push(x);
         var i: u32 = 0;
@@ -167,8 +170,9 @@ export fn same_concat_range(ptr: [*]const u32, len: usize, end: u32) u64 {
 
 pub fn iterated(comptime library: bool, items: []const u32) u64 {
     const Cursor = struct {
+        const Self = @This();
         slice: []const u32,
-        pub fn next(self: *@This()) ?u32 {
+        pub fn next(self: *Self) ?u32 {
             if (self.slice.len == 0) return null;
             defer self.slice = self.slice[1..];
             return self.slice[0];
@@ -177,7 +181,7 @@ pub fn iterated(comptime library: bool, items: []const u32) u64 {
     var it = Cursor{ .slice = items };
     if (library) {
         var result: u64 = 0;
-        var live = total.init(u32, .{&result}, {});
+        var live = total.of(u32).init(.{&result}, {});
         _ = live.push(7);
         while (it.next()) |x| _ = live.push(x);
         live.finish();
@@ -255,7 +259,7 @@ pub fn manual(comptime library: bool, items: []const u32) u64 {
 
     const p = z.pipe(.{ transformed, stages.take(u32, 3), total });
     var result: u64 = 0;
-    var root = p.init(u32, .{&result}, {});
+    var root = p.of(u32).init(.{&result}, {});
     for (items) |item| {
         if (root.push(item) == .done) break;
     }
@@ -342,8 +346,9 @@ export fn lean_batch_prefix(ptr: [*]const u32, len: usize) u64 {
 // A row can stop the stream before, after or partway through delivery.
 const Row = []const u32;
 const Expand = struct {
+    const Self = @This();
     pub const Output = u32;
-    pub fn push(_: *@This(), row: Row, out: anytype) z.Flow {
+    pub fn push(_: *Self, row: Row, out: anytype) z.Flow {
         if (row.len == 0) return .more;
         if (row[0] == 0xffff_ffff) return .done;
         if (row[0] == 0xffff_fffe) {
@@ -605,8 +610,9 @@ export fn same_wide_rows(ptr: [*]const u32, len: usize) u64 {
 pub fn generated(comptime library: bool, items: []const u32) u64 {
     if (library) {
         const generate = z.stream(struct {
+            const Self = @This();
             pub const Output = u32;
-            pub fn push(_: *@This(), x: u32, out: anytype) z.Flow {
+            pub fn push(_: *Self, x: u32, out: anytype) z.Flow {
                 for (0..1024) |i| {
                     const y = triple(x) +% @as(u32, @intCast(i));
                     if (out.push(y) == .done) return .done;

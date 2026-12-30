@@ -3,15 +3,16 @@ const z = @import("zrx");
 const t = std.testing;
 
 const Log = struct {
+    const Self = @This();
     bytes: [16]u8 = undefined,
     len: usize = 0,
     started: [2]bool = .{ false, false },
     fail_at: ?u8 = null,
-    fn append(self: *@This(), ch: u8) void {
+    fn append(self: *Self, ch: u8) void {
         self.bytes[self.len] = ch;
         self.len += 1;
     }
-    fn entries(self: *const @This()) []const u8 {
+    fn entries(self: *const Self) []const u8 {
         return self.bytes[0..self.len];
     }
 };
@@ -35,9 +36,10 @@ fn tracked(comptime ch: u8) type {
 
 fn mark(comptime index: usize) type {
     return z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         log: *Log,
-        pub fn push(self: *@This(), _: void, _: void) z.Flow {
+        pub fn push(self: *Self, _: void, _: void) z.Flow {
             self.log.started[index] = std.mem.eql(u8, "RAWN", self.log.entries());
             return .done;
         }
@@ -65,30 +67,33 @@ test "a failed grandchild releases earlier sibling and ancestors without startin
 
 test "a child borrows its parent's exact instance and releases it only once" {
     const Parent = struct {
+        const Self = @This();
         n: usize = 0,
-        fn open() @This() {
+        fn open() Self {
             return .{};
         }
-        fn close(answer: *usize, self: *@This()) void {
+        fn close(answer: *usize, self: *Self) void {
             answer.* += self.n;
         }
     };
     const Child = struct {
+        const Self = @This();
         p: *Parent,
-        fn open(p: *Parent) @This() {
+        fn open(p: *Parent) Self {
             p.n += 1;
             return .{ .p = p };
         }
-        fn close(p: *Parent, self: *@This()) void {
+        fn close(p: *Parent, self: *Self) void {
             if (p != self.p) @panic("copied parent");
             p.n += 10;
         }
     };
     const action = z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         p: *Parent,
         c: *Child,
-        pub fn push(self: *@This(), _: void, _: void) z.Flow {
+        pub fn push(self: *Self, _: void, _: void) z.Flow {
             if (self.c.p != self.p) @panic("copied parent");
             self.p.n += 100;
             return .done;
@@ -103,12 +108,12 @@ test "a child borrows its parent's exact instance and releases it only once" {
 
 test "terminate is sticky after an error, including a late successful result" {
     const sink = z.terminate();
-    var live = sink.init(error{Failed}!void, .{}, {});
+    var live = sink.of(error{Failed}!void).init(.{}, {});
     try t.expectEqual(z.Flow.more, live.push({}));
     try t.expectEqual(z.Flow.done, live.push(error.Failed));
     try t.expectEqual(z.Flow.done, live.push({}));
     live.finish();
-    var bare = z.terminate().init(error{Failed}, .{}, {});
+    var bare = z.terminate().of(error{Failed}).init(.{}, {});
     try t.expectEqual(z.Flow.done, bare.push(error.Failed));
     bare.finish();
 }

@@ -2,7 +2,7 @@ const std = @import("std");
 const z = @import("zrx");
 
 pub const Rows = struct { items: []const u32 };
-pub const Report = struct { total: u32 = 0, writes: usize = 0, flushes: usize = 0 };
+pub const Report = struct { total: u32 = 0, writes: usize = 0, finishes: usize = 0 };
 
 pub const pipeline = z.pipe(.{
     fromRows(),
@@ -20,6 +20,7 @@ fn processIo(init: std.process.Init) std.Io {
 
 pub fn fromRows() type {
     return z.stream(struct {
+        const Self = @This();
         pub const Output = u32;
         rows: *const Rows,
         io: std.Io,
@@ -28,7 +29,7 @@ pub fn fromRows() type {
             return rows.items;
         }
 
-        pub fn push(self: *@This(), _: void, dest: anytype) z.Flow {
+        pub fn push(self: *Self, _: void, dest: anytype) z.Flow {
             // Exercise the lifetime of an Io operation. Only the caller pushes.
             var result = self.io.async(read, .{self.rows});
             for (result.await(self.io)) |item| {
@@ -45,17 +46,18 @@ pub fn plus(a: u32, b: u32) u32 {
 
 pub fn save() type {
     return z.stream(struct {
+        const Self = @This();
         pub const Output = z.End;
         report: *Report,
 
-        pub fn push(self: *@This(), item: u32, _: void) z.Flow {
+        pub fn push(self: *Self, item: u32, _: void) z.Flow {
             self.report.total = item;
             self.report.writes += 1;
             return .more;
         }
 
-        pub fn flush(self: *@This(), _: void) void {
-            self.report.flushes += 1;
+        pub fn finish(self: *Self, _: void) void {
+            self.report.finishes += 1;
         }
     });
 }

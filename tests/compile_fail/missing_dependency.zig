@@ -7,5 +7,5 @@ test {
             return offset + x;
         }
     };
-    z.pipe(.{ z.map(F.add), ex.sink }).runOne(.{}, @as(u32, 1));
+    z.pipe(.{ z.map(F.add), ex.sink }).once(.{}, @as(u32, 1));
 }

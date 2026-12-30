@@ -176,18 +176,19 @@ pub fn Bundle(comptime scopes: []const Scope) type {
             }
             break :blk list;
         };
+        const Self = @This();
         pub const Deps = View(0);
         values: Values = undefined,
 
         // Only an owner chooses a view. Each consumer receives one handle
         // with its scope baked into the type.
-        pub fn view(self: *@This(), comptime scope: usize) View(scope) {
+        pub fn view(self: *Self, comptime scope: usize) View(scope) {
             return View(scope).init(&self.values);
         }
 
         /// Keep the owner at this address until release. Failure unwinds the
         /// acquired prefix, so only defer release after a successful acquire.
-        pub fn acquire(self: *@This(), inputs: anytype) Error!Deps {
+        pub fn acquire(self: *Self, inputs: anytype) Error!Deps {
             @setEvalBranchQuota(di.quota);
             const keys = comptime di.keys(di.Env(@TypeOf(inputs)));
 
@@ -219,11 +220,11 @@ pub fn Bundle(comptime scopes: []const Scope) type {
             return self.view(0);
         }
 
-        pub fn release(self: *@This()) void {
+        pub fn release(self: *Self) void {
             self.releasePrefix(steps.len);
         }
 
-        fn releasePrefix(self: *@This(), comptime n: usize) void {
+        fn releasePrefix(self: *Self, comptime n: usize) void {
             inline for (0..n) |j| {
                 const step = steps[n - j - 1];
                 const B = scopes[step.scope].members[step.slot];

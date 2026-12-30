@@ -19,7 +19,8 @@ dependencies and custom schedulers.
 - Prefer one spelling for a concept. Check whether existing primitives already
   express the behavior before adding an operator, option or public entry point.
   Keep public constructors lowercase and type names capitalized. Follow Zig
-  conventions internally. Group type assertions in a `comptime { ... }` block
+  conventions internally. Use lowercase names for stream declarations.
+  Alias `@This()` to `Self` for method signatures. Group type assertions in a `comptime { ... }` block
   at the top of the relevant function or loop, after any required declarations.
   Separate the block from the surrounding code with blank lines.
 - Keep [docs/BACKLOG.md](docs/BACKLOG.md) as the single list of deferred work
@@ -31,40 +32,42 @@ dependencies and custom schedulers.
 
 ## Streams and pipes
 
-- [stream.zig](src/core/stream.zig) uses one compile-time `Stream` declaration.
-  `genericStream(make, params)` defers `make(In, params)` until specialization.
-  The factory receives one comptime parameter and returns a raw spec.
-  `stream(Spec)` uses the same path via the trivial `fixed` factory.
-- `p.of(T)` validates the spec and exposes `Spec`, `Input`, `Output`, `meta`
-  and `init(deps, dest)`. It does no injection. Compose declarations in
-  `pipe` and `app`. Specialize only when an input is supplied.
-- A spec defines `pub fn push(self: *@This(), item: Input, dest: anytype) Flow`
-  and optionally `flush(self, dest) void`. Its item parameter and any explicit
-  `pub const Input` must match the supplied type. Declare `pub const Output`.
-  A source starts with a `void` event. A sink declares `End` and receives
-  `{}`. A `void` output still carries events.
+- [stream.zig](src/core/stream.zig) separates a generic `Declaration`, its
+  specialized `Stream` and a live `Instance`. `genericStream(make, params)`
+  defers `make(In, params)`. `stream(Spec)` wraps a fixed spec. Compose
+  declarations in `pipe` and `app`.
+- `p.of(T)` validates the concrete `Spec` and exposes `Input`, `Output`,
+  `Result`, `meta`, `init(deps, dest)`, `once` and `run`. Specialization
+  requires no dependencies and does no injection.
+- A spec declares `Output`, defines `push(self: *Self, item: In, dest: anytype) Flow`
+  and can define `finish(self: *Self, dest: anytype) void`. The item parameter
+  and any explicit `Input` must match the supplied type. A source starts with a
+  `void` event. A sink declares `End` and receives `{}`. A `void` output still
+  carries events.
 - [ops.zig](src/core/ops.zig) checks the final handler parameter against the
   input at specialization. Keep error-item and operator-specific checks here.
   `di.Bound(f, arity)` binds typed leading dependencies once. Trailing
-  parameters receive data and can be generic. A fold receives state and
-  item, then emits on flush.
+  parameters receive data and can be generic. A fold emits its state at finish.
 - [pipe.zig](src/core/pipe.zig) implements `sequence`, exported as `pipe`.
   Normalize nested tuples here. The original grouping lives in
   `p.params.children`. `Sequence(In, params)` is a normal spec factory.
   Resolve each input from the preceding output. Reject stages after a sink.
-  Each child gets fresh state. A temporary `Next` forwards output into the
-  rest of the sequence during a push or flush. Flush children in order.
+  Store child specs directly and borrow them through `initInstance` for
+  each call. Finish children in order.
 - [metadata.zig](src/core/metadata.zig) keeps labels on declarations.
   `withMeta(data)` replaces labels and preserves parameters.
   `stream(Spec)` reads defaults from the supplied spec. A generic factory's
   result cannot change declaration metadata. Keep labels out of instance types.
-- `Driver` shares `init(In, deps, dest)`, `runOne(deps, item)` and `run(deps)`.
-  `runOne` specializes on `@TypeOf(item)`, requires `End`, pushes once and
-  finishes. `run` supplies `{}` as a `void` item. Apps use this same check.
-- An `Instance` stores `spec` and `dest` by value. Pass a pointer to borrow a
-  caller's destination. A spec receives a push-only `Receiver` for the
-  duration of a call. Never retain it. The caller finishes any external
-  destination.
+- A declaration delegates `once(deps, item)` to `of(@TypeOf(item))` and
+  `run(deps)` to `of(void)`. The specialized stream owns execution.
+  `once` pushes one input and finishes even after `.done`. For open streams
+  `First` keeps the first emission, including one at finish, and answers
+  `.done`. An empty result is null. For sinks `once` returns void.
+  Only `void` to `End` streams can `run`.
+- `p.of(T).init(deps, dest)` creates a manually driven instance.
+  `Instance` stores `spec` and `dest` by value or borrows via pointers.
+  A spec receives a push-only `Receiver` for the duration of a call. Never
+  retain it. The caller finishes any external destination.
 - Stop producing when a push answers `.done`. A stage that decides to stop
   keeps answering `.done` if offered a final item. The caller invokes
   `finish()` once, including after `.done`.
@@ -75,9 +78,10 @@ dependencies and custom schedulers.
 ## Injection and resource ownership
 
 - [di.zig](src/core/di.zig) resolves types at compile time. Prefer an exact
-  dependency and otherwise construct structs recursively. Use `di.Fresh(T)` for the outer spec and
-  each child spec. It builds a new `T` from fields even when a matching
-  value is supplied. Preserve field defaults. A required optional needs a typed optional value, possibly null.
+  dependency and otherwise construct structs recursively. This also applies
+  to each spec. An exact spec value seeds each occurrence with a shallow copy.
+  When constructing from fields, preserve defaults. A required optional needs
+  a typed optional value, possibly null.
   Injection does no acquisition and calls no user constructors.
 - A value request copies. A pointer request needs stable storage. An acquired
   resource can supply mutable and const borrows. Constant and external value

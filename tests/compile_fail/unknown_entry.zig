@@ -1,5 +1,5 @@
 const z = @import("zrx");
 
 test {
-    _ = z.flatten().init(.{}, {});
+    _ = z.flatten().of([]const u32).init(.{});
 }

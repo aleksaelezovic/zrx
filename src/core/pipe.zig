@@ -38,34 +38,22 @@ fn Sequence(In: type, comptime params: anytype) type {
 
     const Rest = Sequence(First.Output, .{ .children = children[1..] });
     return struct {
-        pub const Input = In;
+        const Self = @This();
         pub const Output = Rest.Output;
-        first: di.Fresh(First.Spec),
-        rest: di.Fresh(Rest),
 
-        pub fn push(self: *@This(), item: Input, dest: anytype) streams.Flow {
-            var next = Next(@TypeOf(dest)){ .rest = &self.rest.value, .dest = dest };
-            return self.first.value.push(item, streams.receiver(First.Output, &next));
+        first: First.Spec,
+        rest: Rest,
+
+        pub fn push(self: *Self, item: In, dest: anytype) streams.Flow {
+            var next = streams.initInstance(First.Output, &self.rest, dest);
+            return self.first.push(item, next.asDest());
         }
 
-        pub fn flush(self: *@This(), dest: anytype) void {
-            if (@hasDecl(First.Spec, "flush")) {
-                var next = Next(@TypeOf(dest)){ .rest = &self.rest.value, .dest = dest };
-                self.first.value.flush(streams.receiver(First.Output, &next));
-            }
-            if (@hasDecl(Rest, "flush")) self.rest.value.flush(dest);
-        }
-
-        // Borrow the rest of the sequence and the destination for one call.
-        fn Next(D: type) type {
-            return struct {
-                rest: *Rest,
-                dest: D,
-
-                pub fn push(self: *@This(), item: First.Output) streams.Flow {
-                    return self.rest.push(item, self.dest);
-                }
-            };
+        pub fn finish(self: *Self, dest: anytype) void {
+            var next = streams.initInstance(First.Output, &self.rest, dest);
+            var head = streams.initInstance(In, &self.first, next.asDest());
+            head.finish();
+            next.finish();
         }
     };
 }

@@ -19,12 +19,13 @@ test "failure rolls back only successfully acquired resources" {
 
 test "a release-only dependency also contributes an edge" {
     const A = struct {
+        const Self = @This();
         t: *Trace,
-        fn start(t: *Trace) @This() {
+        fn start(t: *Trace) Self {
             t.emit('A');
             return .{ .t = t };
         }
-        fn stop(db: Database, _: *@This()) void {
+        fn stop(db: Database, _: *Self) void {
             db.trace.emit('a');
         }
     };
@@ -43,8 +44,9 @@ test "a release-only dependency also contributes an edge" {
 
 test "a dependency can have init without it being called" {
     const Pure = struct {
+        const Self = @This();
         config: Config,
-        pub fn init() @This() {
+        pub fn init() Self {
             @compileError("inject must never call a constructor");
         }
     };

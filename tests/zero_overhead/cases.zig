@@ -31,7 +31,7 @@ const total = z.pipe(.{
 pub fn sumScaled(comptime pipeline: bool, items: []const u32, by: u32) u64 {
     var sum: u64 = 0;
     if (pipeline) {
-        total.runOne(.{ Scale{ .by = by }, &sum }, items);
+        total.once(.{ Scale{ .by = by }, &sum }, items);
     } else {
         for (items) |n| {
             const v = n *% by;
@@ -74,7 +74,7 @@ pub fn untilZero(comptime pipeline: bool, items: []const u32) u64 {
     var sum: u64 = 0;
     if (pipeline) {
         const p = z.pipe(.{ z.flatten(), z.map(accumulate), z.terminate() });
-        p.runOne(.{&sum}, items);
+        p.once(.{&sum}, items);
     } else {
         for (items) |n| {
             if (n == 0) break;
@@ -92,8 +92,9 @@ fn remember(last: *u32, n: u32) void {
     last.* = n;
 }
 const discard = z.stream(struct {
+    const Self = @This();
     pub const Output = z.End;
-    pub fn push(_: *@This(), _: u32, _: void) z.Flow {
+    pub fn push(_: *Self, _: u32, _: void) z.Flow {
         return .more;
     }
 });
@@ -102,7 +103,7 @@ pub fn lastOdd(comptime pipeline: bool, items: []const u32) u32 {
     var last: u32 = 0;
     if (pipeline) {
         const p = z.pipe(.{ z.flatten(), z.filter(isOdd), z.tap(remember), discard });
-        p.runOne(.{&last}, items);
+        p.once(.{&last}, items);
     } else {
         for (items) |n| {
             if (n % 2 == 1) last = n;
@@ -113,4 +114,25 @@ pub fn lastOdd(comptime pipeline: bool, items: []const u32) u32 {
 
 export fn same_last_odd(ptr: [*]const u32, len: usize) u32 {
     return lastOdd(use_zrx, ptr[0..len]);
+}
+
+pub fn firstOdd(comptime pipeline: bool, items: []const u32) u32 {
+    if (pipeline) return z.pipe(.{ z.flatten(), z.filter(isOdd) }).once(.{}, items) orelse 0;
+    for (items) |item| if (isOdd(item)) return item;
+    return 0;
+}
+
+export fn same_first_odd(ptr: [*]const u32, len: usize) u32 {
+    return firstOdd(use_zrx, ptr[0..len]);
+}
+
+pub fn capturedSum(comptime pipeline: bool, items: []const u32) u64 {
+    if (pipeline) return z.pipe(.{ z.flatten(), z.fold(0, add) }).once(.{}, items).?;
+    var sum: u64 = 0;
+    for (items) |item| sum +%= item;
+    return sum;
+}
+
+export fn same_captured_sum(ptr: [*]const u32, len: usize) u64 {
+    return capturedSum(use_zrx, ptr[0..len]);
 }
