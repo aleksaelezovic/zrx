@@ -3,62 +3,13 @@ const z = @import("zrx");
 const expect = std.testing.expectEqual;
 const string = std.testing.expectEqualStrings;
 
-const Trace = struct {
-    data: [32]u8 = undefined,
-    len: usize = 0,
-    fail: bool = false,
-    fn emit(self: *Trace, c: u8) void {
-        self.data[self.len] = c;
-        self.len += 1;
-    }
-    fn entries(self: *Trace) []const u8 {
-        return self.data[0..self.len];
-    }
-};
-
-const Config = struct { amount: u32 };
-const Database = struct { trace: *Trace, amount: u32 };
-const Lookup = struct { db: Database };
-const Service = struct { read: Lookup, count: u32 = 0 };
-const Worker = struct { service: Service };
-const Final = struct { trace: *Trace };
-
-fn dbAcquire(trace: *Trace, config: Config) Database {
-    trace.emit('D');
-    return .{ .trace = trace, .amount = config.amount };
-}
-fn dbRelease(db: *Database) void {
-    db.trace.emit('d');
-}
-fn workerAcquire(service: Service) Worker {
-    service.read.db.trace.emit('W');
-    return .{ .service = service };
-}
-fn workerRelease(worker: Worker) void {
-    worker.service.read.db.trace.emit('w');
-}
-fn lastAcquire(worker: Worker) error{Refused}!Final {
-    const trace = worker.service.read.db.trace;
-    trace.emit('F');
-    if (trace.fail) return error.Refused;
-    return .{ .trace = trace };
-}
-fn lastRelease(item: *Final) void {
-    item.trace.emit('f');
-}
-
-// Declared in reverse order. The inner group needs a sibling's Database
-// through the two fields Service.read.db.
-const Inner = z.resources(.{
-    z.resource(lastAcquire, lastRelease),
-    z.resource(workerAcquire, workerRelease),
-});
-const App = z.resources(.{
-    Inner,
-    z.resource(dbAcquire, dbRelease),
-    z.value(Config{ .amount = 3 }),
-    z.input(*Trace),
-});
+const fixtures = @import("resource_fixture.zig");
+const Trace = fixtures.Trace;
+const Config = fixtures.Config;
+const Database = fixtures.Database;
+const App = fixtures.App;
+const dbAcquire = fixtures.dbAcquire;
+const dbRelease = fixtures.dbRelease;
 test "failure rolls back only successfully acquired resources" {
     var t: Trace = .{ .fail = true };
     var app: App = .{};
