@@ -13,13 +13,20 @@ fn isLive(D: type) bool {
 
 /// Both app(...) and direct .run(deps) require a complete stream.
 pub fn Runnable(comptime Decl: anytype) type {
-    if (@TypeOf(Decl) != type or @typeInfo(Decl) != .@"struct" or !@hasDecl(Decl, "Input") or !@hasDecl(Decl, "of"))
-        @compileError("expected a stream or pipe");
+    comptime {
+        if (@TypeOf(Decl) != type or @typeInfo(Decl) != .@"struct" or !@hasDecl(Decl, "Input") or !@hasDecl(Decl, "of"))
+            @compileError("expected a stream or pipe");
+    }
+
     const S = Decl.of(@as(?type, Decl.Input) orelse void);
-    if (S.Input != void)
-        @compileError("run needs void input, found " ++ @typeName(S.Input) ++ ". Prepend a source or push the input manually");
-    if (S.Output != End)
-        @compileError("run still emits " ++ @typeName(S.Output) ++ ". End the pipe with a sink");
+
+    comptime {
+        if (S.Input != void)
+            @compileError("run needs void input, found " ++ @typeName(S.Input) ++ ". Prepend a source or push the input manually");
+        if (S.Output != End)
+            @compileError("run still emits " ++ @typeName(S.Output) ++ ". End the pipe with a sink");
+    }
+
     return S;
 }
 
@@ -39,8 +46,12 @@ pub fn Pending(comptime known: ?type, comptime make: anytype, comptime args: any
         pub fn of(In: type) type {
             @setEvalBranchQuota(di.quota);
             const S = @call(.auto, make, .{In} ++ args);
-            if (S.Input != In)
-                @compileError("of requested " ++ @typeName(In) ++ " but push declares " ++ @typeName(S.Input) ++ ". Use the declared input or adapt it first");
+
+            comptime {
+                if (S.Input != In)
+                    @compileError("of requested " ++ @typeName(In) ++ " but push declares " ++ @typeName(S.Input) ++ ". Use the declared input or adapt it first");
+            }
+
             return if (@TypeOf(meta) == @TypeOf(null)) S else S.withMeta(meta);
         }
 
@@ -49,7 +60,9 @@ pub fn Pending(comptime known: ?type, comptime make: anytype, comptime args: any
         }
 
         pub fn init(_: anytype, _: anytype) noreturn {
-            @compileError("unknown input. Call .of(T) or put this operator after a source");
+            comptime {
+                @compileError("unknown input. Call .of(T) or put this operator after a source");
+            }
         }
 
         pub fn runOne(deps: anytype, item: anytype) void {
@@ -75,8 +88,11 @@ pub fn Concrete(Layout: type, comptime list: []const type, comptime meta: anytyp
         pub const zrx_meta = meta;
 
         pub fn of(In: type) type {
-            if (In != Input)
-                @compileError("expected input " ++ @typeName(Input) ++ ", received " ++ @typeName(In) ++ ". Supply the declared input or adapt it first");
+            comptime {
+                if (In != Input)
+                    @compileError("expected input " ++ @typeName(Input) ++ ", received " ++ @typeName(In) ++ ". Supply the declared input or adapt it first");
+            }
+
             return @This();
         }
 
@@ -89,7 +105,11 @@ pub fn Concrete(Layout: type, comptime list: []const type, comptime meta: anytyp
         }
 
         pub fn runOne(deps: anytype, item: Input) void {
-            if (Output != End) @compileError("runOne needs a terminated pipe. Add a sink");
+            comptime {
+                if (Output != End)
+                    @compileError("runOne needs a terminated pipe. Add a sink");
+            }
+
             var chain = init(deps, {});
             _ = chain.push(item);
             chain.finish();
@@ -99,24 +119,32 @@ pub fn Concrete(Layout: type, comptime list: []const type, comptime meta: anytyp
 
 /// Spec is the complete state of one occurrence.
 pub fn stream(Spec: type) type {
-    if (@typeInfo(Spec) != .@"struct" or !@hasDecl(Spec, "push") or @typeInfo(@TypeOf(Spec.push)) != .@"fn")
-        @compileError("stream expects a struct with pub fn push(self, item: Input, dest) Flow");
-    if (!@hasDecl(Spec, "Output") or @TypeOf(Spec.Output) != type)
-        @compileError("stream needs pub const Output. Use End for a sink");
-    if (@hasDecl(Spec, "flush")) {
-        if (@typeInfo(@TypeOf(Spec.flush)) != .@"fn" or @typeInfo(@TypeOf(Spec.flush)).@"fn".param_types.len != 2)
-            @compileError("use flush(self, dest) void");
-        const R = @typeInfo(@TypeOf(Spec.flush)).@"fn".return_type;
-        if (R != null and R.? != void)
-            @compileError("flush must return void. Send failures as items to the next operator");
+    comptime {
+        if (@typeInfo(Spec) != .@"struct" or !@hasDecl(Spec, "push") or @typeInfo(@TypeOf(Spec.push)) != .@"fn")
+            @compileError("stream expects a struct with pub fn push(self, item: Input, dest) Flow");
+        if (!@hasDecl(Spec, "Output") or @TypeOf(Spec.Output) != type)
+            @compileError("stream needs pub const Output. Use End for a sink");
+
+        if (@hasDecl(Spec, "flush")) {
+            if (@typeInfo(@TypeOf(Spec.flush)) != .@"fn" or @typeInfo(@TypeOf(Spec.flush)).@"fn".param_types.len != 2)
+                @compileError("use flush(self, dest) void");
+            const R = @typeInfo(@TypeOf(Spec.flush)).@"fn".return_type;
+            if (R != null and R.? != void)
+                @compileError("flush must return void. Send failures as items to the next operator");
+        }
+
+        const push = @typeInfo(@TypeOf(Spec.push)).@"fn";
+        if (push.param_types.len != 3 or push.return_type != Flow)
+            @compileError("use push(self, item: Input, dest) Flow");
+        const item = push.param_types[1] orelse
+            @compileError("declare the input type in push(self, item: Input, dest)");
+        if (item == End)
+            @compileError("End marks a sink. Use void for an event without data");
+        if (@hasDecl(Spec, "Input") and Spec.Input != item)
+            @compileError("stream Input must match the item parameter of push");
     }
-    const args = @typeInfo(@TypeOf(Spec.push)).@"fn".param_types;
-    if (args.len != 3 or @typeInfo(@TypeOf(Spec.push)).@"fn".return_type != Flow) @compileError("use push(self, item: Input, dest) Flow");
-    const In = args[1] orelse
-        @compileError("declare the input type in push(self, item: Input, dest)");
-    if (In == End) @compileError("End marks a sink. Use void for an event without data");
-    if (@hasDecl(Spec, "Input") and Spec.Input != In)
-        @compileError("stream Input must match the item parameter of push");
+
+    const In = @typeInfo(@TypeOf(Spec.push)).@"fn".param_types[1].?;
     const Layout = struct {
         pub const Input = In;
         pub const Output = Spec.Output;
@@ -126,9 +154,13 @@ pub fn stream(Spec: type) type {
         }
 
         pub fn Live(D: type) type {
-            if (Output == End and D != void) @compileError("a terminated pipe takes {} as its destination");
-            if (Output != End and !isLive(D) and @typeInfo(D) != .pointer)
-                @compileError("init expects a pointer to the caller's destination");
+            comptime {
+                if (Output == End and D != void)
+                    @compileError("a terminated pipe takes {} as its destination");
+                if (Output != End and !isLive(D) and @typeInfo(D) != .pointer)
+                    @compileError("init expects a pointer to the caller's destination");
+            }
+
             return struct {
                 pub const zrx_live: LiveMarker = .{};
                 state: Spec,

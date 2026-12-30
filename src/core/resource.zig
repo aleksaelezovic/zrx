@@ -17,7 +17,12 @@ pub fn input(T: type) type {
 /// A compile-time constant with a read-only slot.
 pub fn value(comptime v: anytype) type {
     const T = @TypeOf(v);
-    if (T == comptime_int or T == comptime_float) @compileError("give the constant a concrete type");
+
+    comptime {
+        if (T == comptime_int or T == comptime_float)
+            @compileError("give the constant a concrete type");
+    }
+
     return Leaf(false, struct {
         fn get() T {
             return v;
@@ -26,10 +31,18 @@ pub fn value(comptime v: anytype) type {
 }
 
 fn parameters(comptime f: anytype) []const type {
-    if (@typeInfo(@TypeOf(f)) != .@"fn") @compileError("resource expects an acquire function and a release function or null");
+    comptime {
+        if (@typeInfo(@TypeOf(f)) != .@"fn")
+            @compileError("resource expects an acquire function and a release function or null");
+        for (@typeInfo(@TypeOf(f)).@"fn".param_types) |param| {
+            if (param == null)
+                @compileError("use concrete resource parameters");
+        }
+    }
+
     const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
     var types: [params.len]type = undefined;
-    for (params, &types) |p, *T| T.* = p orelse @compileError("use concrete resource parameters");
+    for (params, &types) |p, *T| T.* = p.?;
     const result = types;
     return &result;
 }
@@ -44,13 +57,18 @@ fn Leaf(comptime mutable: bool, comptime acquire_fn: anytype, comptime release_f
     const Result = @typeInfo(@TypeOf(acquire_fn)).@"fn".return_type.?;
     const fallible = @typeInfo(Result) == .error_union;
     const T = if (fallible) @typeInfo(Result).error_union.payload else Result;
-    if (T == void) @compileError("acquire must return a resource");
     const releases = @TypeOf(release_fn) != @TypeOf(null);
     const end: []const type = if (releases) parameters(release_fn) else &.{};
     const by_ref = releases and end.len != 0 and (end[end.len - 1] == *T or end[end.len - 1] == *const T);
-    if (releases and (end.len == 0 or (!by_ref and end[end.len - 1] != T) or
-        @typeInfo(@TypeOf(release_fn)).@"fn".return_type != void))
-        @compileError("release must end in the resource or its pointer and return void");
+
+    comptime {
+        if (T == void)
+            @compileError("acquire must return a resource");
+        if (releases and (end.len == 0 or (!by_ref and end[end.len - 1] != T) or
+            @typeInfo(@TypeOf(release_fn)).@"fn".return_type != void))
+            @compileError("release must end in the resource or its pointer and return void");
+    }
+
     const cleanup: []const type = if (releases) end[0 .. end.len - 1] else &.{};
     return Group(&.{struct {
         pub const Provides = T;
@@ -90,11 +108,16 @@ pub fn isResource(comptime part: anytype) bool {
 /// Merge nested groups into a single scope. Order is determined at acquisition.
 pub fn resources(comptime parts: anytype) type {
     @setEvalBranchQuota(di.quota);
-    var members: []const type = &.{};
-    for (parts) |R| {
-        if (!isResource(R)) @compileError("resources expects resource declarations");
-        members = members ++ R.leaves;
+
+    comptime {
+        for (parts) |R| {
+            if (!isResource(R))
+                @compileError("resources expects resource declarations");
+        }
     }
+
+    var members: []const type = &.{};
+    for (parts) |R| members = members ++ R.leaves;
     return Group(members);
 }
 
@@ -102,16 +125,20 @@ const Step = struct { scope: usize, slot: usize };
 
 pub fn Bundle(comptime scopes: []const Scope) type {
     @setEvalBranchQuota(di.quota);
-    var all: []const type = &.{};
-    for (scopes) |scope| {
-        for (scope.members, 0..) |b, i| {
-            for (scope.members[0..i]) |prior| {
-                if (b.Provides == prior.Provides)
-                    @compileError("duplicate dependency " ++ @typeName(b.Provides) ++ " in one scope. Declare a single provider here or move one into a child app");
+
+    comptime {
+        for (scopes) |scope| {
+            for (scope.members, 0..) |b, i| {
+                for (scope.members[0..i]) |prior| {
+                    if (b.Provides == prior.Provides)
+                        @compileError("duplicate dependency " ++ @typeName(b.Provides) ++ " in one scope. Declare a single provider here or move one into a child app");
+                }
             }
         }
-        all = all ++ scope.members;
     }
+
+    var all: []const type = &.{};
+    for (scopes) |scope| all = all ++ scope.members;
     const declared = all;
     return struct {
         pub const zrx_resource: Mark = .{};
@@ -163,19 +190,24 @@ pub fn Bundle(comptime scopes: []const Scope) type {
         pub fn acquire(self: *@This(), inputs: anytype) Error!Deps {
             @setEvalBranchQuota(di.quota);
             const keys = comptime di.keys(di.Env(@TypeOf(inputs)));
+
             comptime {
                 for (keys) |T| {
                     for (declared) |B| {
                         if (B.external and B.Provides == T) break;
                     } else @compileError("undeclared input " ++ @typeName(T));
                 }
+                for (declared) |B| {
+                    if (B.external and std.mem.findScalar(type, keys, B.Provides) == null)
+                        @compileError("missing external input " ++ @typeName(B.Provides));
+                }
             }
+
             inline for (steps, 0..) |step, n| {
                 const B = scopes[step.scope].members[step.slot];
                 const dest = &self.values[step.scope][step.slot];
                 if (B.external) {
-                    const j = comptime std.mem.findScalar(type, keys, B.Provides) orelse
-                        @compileError("missing external input " ++ @typeName(B.Provides));
+                    const j = comptime std.mem.findScalar(type, keys, B.Provides).?;
                     dest.* = inputs[j];
                 } else {
                     dest.* = B.acquire(self.view(step.scope)) catch |err| {

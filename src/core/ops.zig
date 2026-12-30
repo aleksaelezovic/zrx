@@ -1,5 +1,6 @@
 //! Operators use the same push and flush contract as custom streams.
 const std = @import("std");
+const di = @import("di.zig");
 const operator = @import("stream.zig").operator;
 const stream = @import("stream.zig").stream;
 const Flow = @import("stream.zig").Flow;
@@ -10,12 +11,17 @@ pub fn map(comptime f: anytype) type {
 }
 
 fn Map(In: type, comptime f: anytype) type {
-    const F = Bound(f, 1, In);
-    const Out = F.Result(&.{In});
-    if (Out == void) @compileError("map needs a value, use tap for an effect");
+    const F = di.Bound(f, 1);
+
+    comptime {
+        checkInput(f, In);
+        if (F.Result(&.{In}) == void)
+            @compileError("map needs a value, use tap for an effect");
+    }
+
     const Spec = struct {
         pub const Input = In;
-        pub const Output = Out;
+        pub const Output = F.Result(&.{Input});
         transform: F,
 
         pub fn push(self: *@This(), item: Input, dest: anytype) Flow {
@@ -30,8 +36,14 @@ pub fn filter(comptime f: anytype) type {
 }
 
 fn Filter(In: type, comptime f: anytype) type {
-    const F = Bound(f, 1, In);
-    if (F.Result(&.{In}) != bool) @compileError("filter requires a bool predicate");
+    const F = di.Bound(f, 1);
+
+    comptime {
+        checkInput(f, In);
+        if (F.Result(&.{In}) != bool)
+            @compileError("filter requires a bool predicate");
+    }
+
     const Spec = struct {
         pub const Input = In;
         pub const Output = Input;
@@ -49,8 +61,14 @@ pub fn tap(comptime f: anytype) type {
 }
 
 fn Tap(In: type, comptime f: anytype) type {
-    const F = Bound(f, 1, In);
-    if (F.Result(&.{In}) != void) @compileError("tap requires a void effect");
+    const F = di.Bound(f, 1);
+
+    comptime {
+        checkInput(f, In);
+        if (F.Result(&.{In}) != void)
+            @compileError("tap requires a void effect");
+    }
+
     const Spec = struct {
         pub const Input = In;
         pub const Output = Input;
@@ -69,10 +87,17 @@ pub fn fold(comptime seed: anytype, comptime f: anytype) type {
 }
 
 fn Fold(In: type, comptime seed: anytype, comptime f: anytype) type {
-    const F = Bound(f, 2, In);
+    const F = di.Bound(f, 2);
     const State = F.inputs[0] orelse @TypeOf(seed);
-    if (State == comptime_int or State == comptime_float) @compileError("fold requires a typed seed or typed reducer state");
-    if (F.Result(&.{ State, In }) != State) @compileError("fold reducer must return its state type");
+
+    comptime {
+        checkInput(f, In);
+        if (State == comptime_int or State == comptime_float)
+            @compileError("fold requires a typed seed or typed reducer state");
+        if (F.Result(&.{ State, In }) != State)
+            @compileError("fold reducer must return its state type");
+    }
+
     const Spec = struct {
         pub const Input = In;
         pub const Output = State;
@@ -99,8 +124,12 @@ pub fn terminate() type {
 
 fn Terminate(In: type) type {
     const bare = @typeInfo(In) == .error_set;
-    if (!bare and (@typeInfo(In) != .error_union or @typeInfo(In).error_union.payload != void))
-        @compileError("terminate expects E!void or an error set. Handle successful values explicitly first");
+
+    comptime {
+        if (!bare and (@typeInfo(In) != .error_union or @typeInfo(In).error_union.payload != void))
+            @compileError("terminate expects E!void or an error set. Handle successful values explicitly first");
+    }
+
     const Spec = struct {
         pub const Input = In;
         pub const Output = End;
@@ -123,11 +152,14 @@ pub fn flatten() type {
 }
 
 fn Flatten(In: type) type {
-    const Element = ElementOf(In) orelse
-        @compileError("flatten expects an array, array pointer or slice");
+    comptime {
+        if (ElementOf(In) == null)
+            @compileError("flatten expects an array, array pointer or slice");
+    }
+
     const Spec = struct {
         pub const Input = In;
-        pub const Output = Element;
+        pub const Output = ElementOf(In).?;
 
         pub fn push(_: *@This(), items: Input, dest: anytype) Flow {
             for (items) |item| {
@@ -142,61 +174,24 @@ fn Flatten(In: type) type {
 // All handler-based operators take the item last, after dependencies and
 // any accumulator. Zig reflects an anytype parameter as null.
 fn inputOf(comptime f: anytype) ?type {
-    if (@typeInfo(@TypeOf(f)) != .@"fn") @compileError("expected a handler function with trailing data parameters");
+    comptime {
+        if (@typeInfo(@TypeOf(f)) != .@"fn")
+            @compileError("expected a handler function with trailing data parameters");
+        if (@typeInfo(@TypeOf(f)).@"fn".param_types.len == 0)
+            @compileError("handler has too few data parameters");
+    }
+
     const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
-    if (params.len == 0) @compileError("handler has too few data parameters");
     return params[params.len - 1];
 }
 
-/// Bind the leading parameters once. Trailing arguments come from the operator.
-fn Bound(comptime f: anytype, comptime arity: usize, In: type) type {
-    const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
-    if (params.len < arity) @compileError("handler has too few data parameters");
-    if (inputOf(f) == null and (@typeInfo(In) == .error_union or @typeInfo(In) == .error_set))
-        @compileError("unhandled error item: consume it with an explicitly typed handler");
-    const n = params.len - arity;
-    var leading: [n]type = undefined;
-    var keys: []const type = &.{};
-    for (params[0..n], 0..) |param, i| {
-        const T = param orelse @compileError("give leading dependency parameters a concrete type");
-        leading[i] = T;
-        if (std.mem.findScalar(type, keys, T) == null) keys = keys ++ [_]type{T};
+// Error items must be accepted explicitly, even if a generic handler
+// would otherwise compile for that input.
+fn checkInput(comptime f: anytype, In: type) void {
+    comptime {
+        if (inputOf(f) == null and (@typeInfo(In) == .error_union or @typeInfo(In) == .error_set))
+            @compileError("unhandled error item: consume it with an explicitly typed handler");
     }
-    const prefix = leading;
-    const unique = keys;
-
-    return struct {
-        const Self = @This();
-        pub const inputs = params[n..].*;
-        pub const needs = unique;
-
-        deps: @Tuple(needs),
-
-        pub fn Result(args: []const type) type {
-            const Args = @Tuple(prefix ++ args);
-            return @TypeOf(@call(.auto, f, sample(Args)));
-        }
-
-        pub fn call(
-            self: *const Self,
-            args: anytype,
-        ) Result(@typeInfo(@TypeOf(args)).@"struct".field_types) {
-            if (prefix.len == needs.len) return @call(.auto, f, self.deps ++ args);
-
-            // One slot per dependency, even when a parameter type repeats.
-            var values: @Tuple(&prefix) = undefined;
-            inline for (prefix, 0..) |T, i| {
-                values[i] = self.deps[comptime std.mem.findScalar(type, needs, T).?];
-            }
-            return @call(.auto, f, values ++ args);
-        }
-    };
-}
-
-// Only inside @TypeOf. A call expression preserves the argument type without
-// asking Zig to coerce a comptime undefined error into an error union.
-fn sample(T: type) T {
-    unreachable;
 }
 
 // Elem also accepts types that cannot be iterated, such as optional slices.

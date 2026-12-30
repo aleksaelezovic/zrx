@@ -5,14 +5,23 @@ const streams = @import("stream.zig");
 
 pub fn pipe(comptime ops: anytype) type {
     @setEvalBranchQuota(di.quota);
-    if (ops.len == 0) @compileError("pipe needs at least one operator");
+
+    comptime {
+        if (ops.len == 0)
+            @compileError("pipe needs at least one operator");
+    }
+
     var children: [ops.len]type = undefined;
     for (ops, &children) |op, *child| {
-        if (@TypeOf(op) == type and @typeInfo(op) == .@"struct" and @hasDecl(op, "of") and @hasDecl(op, "Input")) {
-            child.* = op;
-        } else if (@typeInfo(@TypeOf(op)) == .@"struct" and @typeInfo(@TypeOf(op)).@"struct".is_tuple) {
-            child.* = pipe(op);
-        } else @compileError("pipe expects a stream, operator or tuple of operators");
+        const is_stream = @TypeOf(op) == type and @typeInfo(op) == .@"struct" and @hasDecl(op, "of") and @hasDecl(op, "Input");
+        const is_tuple = @typeInfo(@TypeOf(op)) == .@"struct" and @typeInfo(@TypeOf(op)).@"struct".is_tuple;
+
+        comptime {
+            if (!is_stream and !is_tuple)
+                @compileError("pipe expects a stream, operator or tuple of operators");
+        }
+
+        child.* = if (is_stream) op else pipe(op);
     }
     const list = children;
     return streams.Pending(list[0].Input, Pipe, .{&list}, &list, null);
@@ -21,8 +30,11 @@ pub fn pipe(comptime ops: anytype) type {
 fn Pipe(In: type, comptime children: []const type) type {
     var Chain = children[0].of(In);
     for (children[1..]) |Next| {
-        if (Chain.Output == streams.End)
-            @compileError("pipe ends at its sink. Move the next operator before the sink");
+        comptime {
+            if (Chain.Output == streams.End)
+                @compileError("pipe ends at its sink. Move the next operator before the sink");
+        }
+
         Chain = Pair(Chain, Next.of(Chain.Output));
     }
     return streams.Concrete(Chain, children, .{});

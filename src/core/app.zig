@@ -26,7 +26,12 @@ pub fn app(comptime parts: anytype) type {
             .{ .stream = streams.Runnable(part) };
     }
     const tree = entries;
-    _ = localResources(&tree); // Check only this declaration, before it has a parent.
+
+    comptime {
+        // Check only this declaration, before it has a parent.
+        _ = localResources(&tree);
+    }
+
     return struct {
         pub const declaration: App = &tree;
         pub const plan = compileApp(declaration);
@@ -48,7 +53,11 @@ fn localResources(comptime node: App) type {
         .resource => |R| groups = groups ++ [_]type{R},
         else => {},
     };
-    if (groups.len == node.len) @compileError("app needs a stream. Use resources for resources alone");
+    comptime {
+        if (groups.len == node.len)
+            @compileError("app needs a stream. Use resources for resources alone");
+    }
+
     return r.resources(groups);
 }
 
@@ -106,13 +115,17 @@ const Builder = struct {
 
 fn execute(comptime plan: Plan, owner: *plan.Resources) !void {
     const jobs = plan.jobs;
+
+    comptime {
+        if (jobs.len > 1 and !di.has(@TypeOf(owner.view(plan.supervisor)), std.Io))
+            @compileError("app needs std.Io for concurrent streams. Provide it in their common app or an ancestor");
+    }
+
     if (jobs.len == 1) {
         const job = jobs[0];
         return job.Stream.run(owner.view(job.scope));
     }
     const supervisor = owner.view(plan.supervisor);
-    if (comptime !di.has(@TypeOf(supervisor), std.Io))
-        @compileError("app needs std.Io for concurrent streams. Provide it in their common app or an ancestor");
     const io = di.inject(std.Io, supervisor);
     var group: std.Io.Group = .init;
     inline for (jobs) |job| {

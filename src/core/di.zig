@@ -83,17 +83,25 @@ fn view(D: type) bool {
 
 pub fn Env(D: type) type {
     const T = if (@typeInfo(D) == .pointer and @typeInfo(D).pointer.size == .one) @typeInfo(D).pointer.child else D;
-    if (@typeInfo(T) != .@"struct" or !@typeInfo(T).@"struct".is_tuple)
-        @compileError("pass a dependency tuple or the result of acquire()");
+
+    comptime {
+        if (@typeInfo(T) != .@"struct" or !@typeInfo(T).@"struct".is_tuple)
+            @compileError("pass a dependency tuple or the result of acquire()");
+    }
+
     return T;
 }
 
 pub fn keys(E: type) []const type {
     const types = @typeInfo(E).@"struct".field_types;
-    for (types, 0..) |T, i| {
-        if (std.mem.findScalar(type, types[0..i], T)) |j|
-            @compileError(std.fmt.comptimePrint("duplicate dependency {s} in slots {d} and {d}. Supply one value per type or use distinct role types", .{ @typeName(T), j, i }));
+
+    comptime {
+        for (types, 0..) |T, i| {
+            if (std.mem.findScalar(type, types[0..i], T)) |j|
+                @compileError(std.fmt.comptimePrint("duplicate dependency {s} in slots {d} and {d}. Supply one value per type or use distinct role types", .{ @typeName(T), j, i }));
+        }
     }
+
     return types;
 }
 
@@ -127,7 +135,8 @@ pub const Plan = union(enum) {
     }
 };
 
-// Only used under @TypeOf to ask for the actual pointer type of a field.
+// Only used under @TypeOf. Preserve the exact argument type for generic
+// handlers (including error unions) and the actual pointer type of a field.
 fn sample(T: type) T {
     unreachable;
 }
@@ -173,16 +182,19 @@ pub fn resolve(T: type, D: type, path: []const u8, stack: []const type) Plan {
 }
 
 fn fields(T: type, D: type, path: []const u8, stack: []const type) Plan {
-    if (std.mem.findScalar(type, stack, T) != null)
-        failure(path, "cyclic dependency on " ++ @typeName(T) ++ ". Supply an existing value to break the cycle");
-    if (@typeInfo(T) != .@"struct") {
-        if (stack.len > 1 and !@typeInfo(stack[stack.len - 1]).@"struct".is_tuple) {
-            const parent = @typeName(stack[stack.len - 1]);
-            failure(path, "cannot construct " ++ parent ++ " because " ++ @typeName(T) ++ " is missing. Supply " ++ parent ++ " or its required fields in this scope");
+    comptime {
+        if (std.mem.findScalar(type, stack, T) != null)
+            failure(path, "cyclic dependency on " ++ @typeName(T) ++ ". Supply an existing value to break the cycle");
+        if (@typeInfo(T) != .@"struct") {
+            if (stack.len > 1 and !@typeInfo(stack[stack.len - 1]).@"struct".is_tuple) {
+                const parent = @typeName(stack[stack.len - 1]);
+                failure(path, "cannot construct " ++ parent ++ " because " ++ @typeName(T) ++ " is missing. Supply " ++ parent ++ " or its required fields in this scope");
+            }
+            if (@typeInfo(T) == .optional) failure(path, "missing " ++ @typeName(T) ++ ". Supply a typed optional, including null, or give the field a local default");
+            failure(path, "missing " ++ @typeName(T) ++ ". Supply it here or in a parent app");
         }
-        if (@typeInfo(T) == .optional) failure(path, "missing " ++ @typeName(T) ++ ". Supply a typed optional, including null, or give the field a local default");
-        failure(path, "missing " ++ @typeName(T) ++ ". Supply it here or in a parent app");
     }
+
     const s = @typeInfo(T).@"struct";
     var children: [s.field_types.len]?Plan = @splat(null);
     for (s.field_names, s.field_types, s.field_attrs, 0..) |name, F, attrs, i| {
@@ -198,9 +210,11 @@ fn fields(T: type, D: type, path: []const u8, stack: []const type) Plan {
 pub fn inject(T: type, deps: anytype) T {
     @setEvalBranchQuota(quota);
     const D = @TypeOf(deps);
+
     comptime {
         if (!view(D)) _ = keys(Env(D));
     }
+
     const plan = comptime resolve(T, D, @typeName(T), &.{});
     return plan.build(T, deps);
 }
@@ -209,9 +223,65 @@ pub fn inject(T: type, deps: anytype) T {
 pub fn state(Spec: type, deps: anytype) Spec {
     @setEvalBranchQuota(quota);
     const D = @TypeOf(deps);
+
     comptime {
         if (!view(D)) _ = keys(Env(D));
     }
+
     const plan = comptime fields(Spec, D, @typeName(Spec), &.{});
     return plan.build(Spec, deps);
+}
+
+/// Bind the leading parameters once. Trailing arguments come from the operator.
+pub fn Bound(comptime f: anytype, comptime arity: usize) type {
+    comptime {
+        if (@typeInfo(@TypeOf(f)) != .@"fn")
+            @compileError("expected a handler function with trailing data parameters");
+        const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
+        if (params.len < arity)
+            @compileError("handler has too few data parameters");
+        for (params[0 .. params.len - arity]) |param| {
+            if (param == null)
+                @compileError("give leading dependency parameters a concrete type");
+        }
+    }
+
+    const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
+    const n = params.len - arity;
+    var leading: [n]type = undefined;
+    var distinct: []const type = &.{};
+    for (params[0..n], 0..) |param, i| {
+        const T = param.?;
+        leading[i] = T;
+        if (std.mem.findScalar(type, distinct, T) == null) distinct = distinct ++ [_]type{T};
+    }
+    const prefix = leading;
+    const unique = distinct;
+
+    return struct {
+        const Self = @This();
+        pub const inputs = params[n..].*;
+        pub const needs = unique;
+
+        deps: @Tuple(needs),
+
+        pub fn Result(args: []const type) type {
+            const Args = @Tuple(prefix ++ args);
+            return @TypeOf(@call(.auto, f, sample(Args)));
+        }
+
+        pub fn call(
+            self: *const Self,
+            args: anytype,
+        ) Result(@typeInfo(@TypeOf(args)).@"struct".field_types) {
+            if (prefix.len == needs.len) return @call(.auto, f, self.deps ++ args);
+
+            // One slot per dependency, even when a parameter type repeats.
+            var values: @Tuple(&prefix) = undefined;
+            inline for (prefix, 0..) |T, i| {
+                values[i] = self.deps[comptime std.mem.findScalar(type, needs, T).?];
+            }
+            return @call(.auto, f, values ++ args);
+        }
+    };
 }
