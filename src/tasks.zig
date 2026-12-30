@@ -1,12 +1,11 @@
 //! Running several things together under one supervisor.
 const std = @import("std");
 const Io = std.Io;
-const di = @import("di.zig");
 
 /// The error set of running every member in the tuple type `Members`.
 pub fn Errors(comptime Members: type) type {
     var Set: type = Io.Cancelable || Io.ConcurrentError;
-    for (di.types(Members)) |Task| Set = Set || @typeInfo(Result(Task)).error_union.error_set;
+    for (@typeInfo(Members).@"struct".field_types) |Task| Set = Set || @typeInfo(Result(Task)).error_union.error_set;
     return Set;
 }
 
@@ -157,7 +156,7 @@ pub const Scope = struct {
     /// `Io.Group`). Members on different `Io`s are asked one `Io` after
     /// another: a group is told by joining it.
     pub fn run(scope: *Scope, io: Io, members: anytype) Errors(@TypeOf(members))!void {
-        const types = comptime di.types(@TypeOf(members));
+        const types = @typeInfo(@TypeOf(members)).@"struct".field_types;
         const n = types.len;
         const Results = comptime blk: {
             var list: [n]type = undefined;

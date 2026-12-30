@@ -23,3 +23,6 @@ pub const tap = ops.tap;
 pub const fold = ops.fold;
 pub const flatten = ops.flatten;
 pub const terminate = ops.terminate;
+
+pub const App = @import("core/app.zig").App;
+pub const app = @import("core/app.zig").app;
